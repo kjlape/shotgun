@@ -5,12 +5,23 @@ require "tmpdir"
 
 module Shotgun
   class CliRunTest < Minitest::Test
-    def test_run_refuses_compose_profile
+    FIXTURES = File.expand_path("../fixtures", __dir__)
+
+    def test_run_subcommand_prints_summary_like_default
+      out, err, status = Open3.capture3(exe, "run", File.join(FIXTURES, "plain-repo"), "--", "echo", "hi")
+      assert_match(/detected profile: repo/, out)
+      assert_match(/approvals: off/, out)
+      # argv passed with -- reaches the plan
+      refute_match(/not supported yet/, err)
+    end
+
+    def test_run_refuses_unsupported_profile
       Dir.mktmpdir do |dir|
-        FileUtils.touch File.join(dir, "app.desktop")
+        # force an unsupported profile via override
+        File.write File.join(dir, ".pi-sandbox"), 'profile = "bogus"'
         out, err, status = Open3.capture3(exe, "run", dir)
-        refute_equal 0, status.exitstatus
-        assert_match(/profile gui not supported yet/, err)
+        assert_equal 2, status.exitstatus
+        assert_match(/unknown profile/, err)
       end
     end
 

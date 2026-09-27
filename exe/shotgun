@@ -12,8 +12,32 @@ module Shotgun
       when "detect" then detect(argv)
       when "run" then run_cmd(argv)
       else
-        usage_error(command ? "unknown command: #{command}" : "no command given")
+        # default: shotgun <repo> [args…] — run is implicitly the agent command
+        repo_dir, args = split_args([command] + argv)
+        default_launch(repo_dir, args)
       end
+    end
+
+    def self.split_args(argv)
+      sep = argv.index("--")
+      pre = sep ? argv[0...sep] : argv
+      inner = sep ? argv[(sep + 1)..] : []
+      [pre.shift, inner]
+    end
+
+    def self.default_launch(repo_dir, args)
+      repo_dir or return usage_error("shotgun requires a repo directory")
+      plan = plan_for(repo_dir, args) or return 2
+      plan.summary.each { |line| puts line }
+      launch_plan(plan)
+    end
+
+    def self.run_cmd(argv)
+      repo_dir, args = split_args(argv)
+      repo_dir or return usage_error("run requires a repo directory")
+      plan = plan_for(repo_dir, args) or return 2
+      plan.summary.each { |line| puts line }
+      launch_plan(plan)
     end
 
     def self.detect(argv)
@@ -43,58 +67,23 @@ module Shotgun
       0
     end
 
-    def self.run_cmd(argv)
-      sep = argv.index("--")
-      pre = sep ? argv[0...sep] : argv
-      inner = sep ? argv[(sep + 1)..] : []
+    def self.plan_for(repo_dir, args)
+      Shotgun::Plan.for(repo_dir, args)
+    rescue Shotgun::Error => e
+      usage_error(e.message)
+      nil
+    end
 
-      dir = pre.shift or return usage_error("run requires a repo directory")
-
-      begin
-        facts = Shotgun::Scan.repo_facts(dir)
-        override = Shotgun::Override.load(dir)
-        profile, extra_paths = Shotgun::Override.resolve(Shotgun::Profile.detect(facts), override)
-        extra_paths = Shotgun::Paths.expand_and_validate(dir, extra_paths) if extra_paths.any?
-        abs = File.expand_path(dir)
-      rescue Shotgun::Error => e
-        return usage_error(e.message)
-      end
-
-      if !%w[repo compose].include?(profile)
-        warn "shotgun: profile #{profile} not supported yet"
-        return 2
-      end
-
-      if profile == "repo"
-        puts "detected profile: repo"
-      end
-      launch = RepoLaunch.new(
-        repo_dir: abs,
-        state_volume: Shotgun::Slug.state_volume(abs),
-        image: nil,
-        command: inner
-      )
-      pod_argv =
-        if profile == "compose"
-          puts "detected profile: compose"
-          puts "nested engine: podman (in-sandbox)"
-          Shotgun::ComposeLaunch.compose_args(launch)
-        else
-          Shotgun::Launch.podman_args(launch)
-        end
-
-      puts "mounting: #{abs} → /workspace"
-      puts "agent state: #{launch.state_volume}"
-      puts "launching…"
-      Shotgun::Runner.run(pod_argv)
+    def self.launch_plan(plan)
+      Shotgun::Runner.run(plan.argv)
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"
-      1
+      3
     end
 
     def self.usage_error(message)
       warn "shotgun: #{message}"
-      warn "usage: shotgun detect <repo> [--paths] | shotgun run <repo> [-- args]"
+      warn "usage: shotgun <repo> [args…] | shotgun detect <repo> [--paths] | shotgun run <repo> [-- args]"
       2
     end
   end

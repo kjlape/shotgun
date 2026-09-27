@@ -13,17 +13,23 @@ class Shotgun::Runner
       raise Shotgun::Error, "podman is not installed"
     end
 
+    exit_code = nil
     PTY.spawn(*argv) do |master, slave, pid|
       begin
-        $stdin.raw { |io| IO.copy_stream(io, master) }
+        if $stdin.tty?
+          $stdin.raw { |io| IO.copy_stream(io, master) }
+        else
+          IO.copy_stream($stdin, master)
+        end
       rescue Errno::EIO, IOError
         # container closed the PTY
       ensure
         master.close
       end
       _, status = Process.waitpid2(pid)
-      status.exitstatus || 1
+      exit_code = status.exitstatus || 1
     end
+    exit_code
   rescue Errno::ENOENT
     raise Shotgun::Error, "podman is not installed"
   rescue PTY::ChildExited => e

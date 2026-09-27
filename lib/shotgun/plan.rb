@@ -1,0 +1,53 @@
+require_relative "error"
+
+Plan = Struct.new(:profile, :argv, :summary, keyword_init: true)
+
+class Shotgun::Plan
+  # Runs: Scan.repo_facts → Profile.detect → Override.load → Override.resolve
+  # → Paths.expand_and_validate → dispatch to Launch.podman_args /
+  # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
+  # → builds summary lines in pitch order.
+  # @param repo_dir [String]  @param args [Array<String>] argv to run inside
+  # @return [Plan]
+  # @raise [Shotgun::Error] on any validation failure
+  def self.for(repo_dir, args)
+    facts = Shotgun::Scan.repo_facts(repo_dir)
+    override = Shotgun::Override.load(repo_dir)
+    profile, extra_paths = Shotgun::Override.resolve(Shotgun::Profile.detect(facts), override)
+    extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, extra_paths) if extra_paths.any?
+    abs = File.expand_path(repo_dir)
+
+    launch = RepoLaunch.new(
+      repo_dir: abs,
+      state_volume: Shotgun::Slug.state_volume(abs),
+      image: nil,
+      command: args
+    )
+
+    argv, extra_summary =
+      case profile
+      when "repo"
+        [Shotgun::Launch.podman_args(launch), []]
+      when "compose"
+        [Shotgun::ComposeLaunch.compose_args(launch), ["nested engine: podman (in-sandbox)"]]
+      when "gui"
+        [Shotgun::GUILaunch.gui_args(GUILaunch.new(repo_launch: launch, wayland_display: nil, xdg_runtime_dir: nil, allow_x11: false)),
+         ["wayland socket: #{ENV.fetch("WAYLAND_DISPLAY", "?")} (gui is weaker by design — see docs)"]]
+      when "gui-compose"
+        [Shotgun::ComposeLaunch.gui_compose_args(GUILaunch.new(repo_launch: launch, wayland_display: nil, xdg_runtime_dir: nil, allow_x11: false)),
+         ["wayland socket: #{ENV.fetch("WAYLAND_DISPLAY", "?")} (gui is weaker by design — see docs)",
+          "nested engine: podman (in-sandbox)"]]
+      end
+
+    summary = [
+      "detected profile: #{profile}",
+      *extra_summary,
+      "mounting: #{abs} → /workspace",
+      "agent state: #{launch.state_volume}",
+      "approvals: off",
+      "launching agent…"
+    ]
+
+    Plan.new(profile: profile, argv: argv, summary: summary)
+  end
+end
