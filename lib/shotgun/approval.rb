@@ -14,33 +14,42 @@ class Shotgun::Approval
   #             under an approved request asks again
   #   detected  the auto-detected profile, shown next to a pin
   #   paths     [[entry, host], ...] "~/..." entries and their resolved mounts
-  Request = Struct.new(:repo, :profile, :detected, :paths, keyword_init: true) do
+  #   git       whether .pi-sandbox grants the git capability (git = true)
+  Request = Struct.new(:repo, :profile, :detected, :paths, :git, keyword_init: true) do
+    # "git" goes in only when granted: approved? compares records exactly, so
+    # adding the key to every record would expire approvals saved before it
+    # existed and prompt every upgrading user again.
     # @return [Hash] exactly what an approval is compared against
     def to_record
-      {"profile" => profile, "paths" => paths}
+      base = {"profile" => profile, "paths" => paths}
+      git ? base.merge("git" => true) : base
     end
 
     # @return [Array<String>] the request, one privilege per line
     def lines
       pin = profile == detected ? "#{profile} (detected)" : "#{profile} (pinned; detected: #{detected})"
-      ["profile: #{pin}", *paths.map { |entry, host| "mount read/write: #{entry} → #{host}" }]
+      ["profile: #{pin}", *paths.map { |entry, host| "mount read/write: #{entry} → #{host}" },
+       *([GIT_LINE] if git)]
     end
   end
+
+  GIT_LINE = "git: host repo read-only at /host, agent commits in a private clone at /workspace"
 
   STORE = File.join(".config", "shotgun", "approvals.json") # under $HOME; see Paths::PROTECTED_DIRS
 
   # Collects what .pi-sandbox asks for beyond detection: a profile pin that
-  # differs from the detected profile, and "~/..." paths (repo-relative paths
-  # are already under /workspace and add nothing).
+  # differs from the detected profile, "~/..." paths (repo-relative paths
+  # are already under /workspace and add nothing), and the git capability.
   # @param repo_dir [String]  @param detected [String]  @param profile [String] resolved
   # @param raw [Array<String>] entries as written  @param hosts [Array<String>]
   #   the matching Paths.expand_and_validate result
+  # @param git [Boolean] Override#git; a grant is never silent, so it always asks
   # @return [Request, nil] nil when there is nothing beyond the default
-  def self.request(repo_dir, detected:, profile:, raw:, hosts:)
+  def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false)
     paths = raw.zip(hosts).select { |entry, _| entry.start_with?("~/") }
-    return nil if profile == detected && paths.empty?
+    return nil if profile == detected && paths.empty? && !git
 
-    Request.new(repo: File.realpath(repo_dir), profile: profile, detected: detected, paths: paths)
+    Request.new(repo: File.realpath(repo_dir), profile: profile, detected: detected, paths: paths, git: git)
   end
 
   # @return [String] the approval store under $HOME

@@ -22,9 +22,9 @@ class Shotgun::ApprovalTest < Minitest::Test
     FileUtils.rm_rf(@tmp)
   end
 
-  def request(profile: "repo", detected: "repo", raw: ["~/.bundle"])
+  def request(profile: "repo", detected: "repo", raw: ["~/.bundle"], git: false)
     hosts = Shotgun::Paths.expand_and_validate(@repo, raw)
-    Shotgun::Approval.request(@repo, detected: detected, profile: profile, raw: raw, hosts: hosts)
+    Shotgun::Approval.request(@repo, detected: detected, profile: profile, raw: raw, hosts: hosts, git: git)
   end
 
   # A terminal whose answer is typed ahead.
@@ -120,5 +120,30 @@ class Shotgun::ApprovalTest < Minitest::Test
     File.write(@store, "{nope")
     error = assert_raises(Shotgun::Error) { check(request, input: StringIO.new) }
     assert_match(/malformed approvals/, error.message)
+  end
+
+  def test_git_request_lines_and_record
+    req = request(raw: [], git: true)
+    assert_equal ["profile: repo (detected)",
+                  "git: host repo read-only at /host, agent commits in a private clone at /workspace"], req.lines
+    assert_equal({"profile" => "repo", "paths" => [], "git" => true}, req.to_record)
+    refute Shotgun::Approval.approved?(req, @store)
+    # an approval of the same request without the grant doesn't cover it
+    FileUtils.mkdir_p(File.dirname(@store))
+    File.write(@store, JSON.generate(@repo => {"profile" => "repo", "paths" => []}))
+    refute Shotgun::Approval.approved?(req, @store)
+    Shotgun::Approval.save(req, @store)
+    assert Shotgun::Approval.approved?(req, @store)
+    assert_equal "", check(req, input: StringIO.new)
+  end
+
+  def test_legacy_record_still_approved
+    bundle = File.join(@home, ".bundle")
+    FileUtils.mkdir_p(File.dirname(@store))
+    File.write(@store, JSON.generate(@repo => {"profile" => "compose", "paths" => [["~/.bundle", bundle]]}))
+    req = request(profile: "compose", detected: "repo", git: false)
+    refute req.to_record.key?("git")
+    assert Shotgun::Approval.approved?(req, @store)
+    assert_equal "", check(req, input: StringIO.new)
   end
 end

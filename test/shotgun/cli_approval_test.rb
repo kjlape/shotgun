@@ -64,6 +64,32 @@ module Shotgun
       assert_equal "compose\n", out
     end
 
+    def test_git_grant_needs_approval_before_launch
+      File.write(File.join(@repo, ".pi-sandbox"), "git = true\n")
+      out, err, status = Open3.capture3(env, exe, @repo)
+      assert_equal 2, status.exitstatus
+      assert_empty out
+      assert_match(%r{^  git: host repo read-only at /host, agent commits in a private clone at /workspace$}, err)
+      assert_match(/not approved/, err)
+      refute_match(/would run/, err)
+    end
+
+    def test_git_grant_launches_with_yolo
+      File.write(File.join(@repo, ".pi-sandbox"), "git = true\n")
+      out, err, status = Open3.capture3(env, exe, "--yolo", @repo, "echo", "hi")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/detected profile: repo/, out)
+      assert_match(/would run: .* echo hi$/, err)
+    end
+
+    def test_detect_refuses_git_on_a_compose_repo
+      fixture = File.expand_path("../fixtures/override_git_compose", __dir__)
+      out, err, status = Open3.capture3(env, exe, "detect", fixture)
+      assert_equal 2, status.exitstatus
+      assert_empty out
+      assert_match(/git = true needs the repo profile \(resolved: compose\)/, err)
+    end
+
     private
 
     def env

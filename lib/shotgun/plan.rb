@@ -19,7 +19,8 @@ class Shotgun::Plan
     detected = Shotgun::Profile.detect(facts)
     profile, raw_paths = Shotgun::Override.resolve(detected, override)
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
-    request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths, hosts: extra_paths)
+    request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
+                                                  hosts: extra_paths, git: override.git)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     forward = Shotgun::Harness.forwarding(Shotgun::Harness::AGENT)
     abs = File.expand_path(repo_dir)

@@ -136,6 +136,8 @@ class Shotgun::PlanTest < Minitest::Test
     assert_nil Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), []).request
     request = Shotgun::Plan.for(File.join(FIXTURES, "pinned-repo"), []).request
     assert_equal ["profile: compose (pinned; detected: repo)"], request.lines
+    request = Shotgun::Plan.for(File.join(FIXTURES, "override_git"), []).request
+    assert_equal ["profile: repo (detected)", Shotgun::Approval::GIT_LINE], request.lines
   end
 
   def test_bad_override_propagates_with_key_named
