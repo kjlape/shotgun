@@ -88,6 +88,13 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  def test_request_is_what_pi_sandbox_asks_beyond_detection
+    assert_nil Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), []).request
+    assert_nil Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), []).request
+    request = Shotgun::Plan.for(File.join(FIXTURES, "pinned-repo"), []).request
+    assert_equal ["profile: compose (pinned; detected: repo)"], request.lines
+  end
+
   def test_bad_override_propagates_with_key_named
     error = assert_raises(Shotgun::Error) do
       Shotgun::Plan.for(File.join(FIXTURES, "bad-override"), [])

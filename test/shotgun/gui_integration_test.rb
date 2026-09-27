@@ -26,7 +26,7 @@ class Shotgun::GuiIntegrationTest < Minitest::Test
       File.write File.join(dir, ".pi-sandbox"), 'profile = "gui-compose"'
       # the nested engine keeps its runroot under XDG_RUNTIME_DIR
       script = 'test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && podman ps >/dev/null && echo both-ok'
-      out, err, status = Open3.capture3(exe, "run", dir, "--", "sh", "-c", script)
+      out, err, status = Open3.capture3(exe, "run", "--yolo", dir, "--", "sh", "-c", script)
       assert_equal 0, status.exitstatus, out + err
       assert_match(/both-ok/, out)
     end

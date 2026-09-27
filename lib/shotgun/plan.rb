@@ -1,21 +1,25 @@
 require_relative "error"
 
-Plan = Struct.new(:profile, :argv, :summary, keyword_init: true)
+# request: the Approval::Request to approve before launch, nil when there is none
+Plan = Struct.new(:profile, :argv, :summary, :request, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → Profile.detect → Override.load → Override.resolve
-  # → Paths.expand_and_validate → Paths.mounts → GitDir.mount → dispatch to Launch.podman_args /
+  # → Paths.expand_and_validate → Approval.request → Paths.mounts → GitDir.mount → dispatch to Launch.podman_args /
   # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
   # → builds summary lines in pitch order.
   # @param repo_dir [String]  @param args [Array<String>] argv to run inside
+  # Plan.for only reports the request; the caller approves it (Approval.check).
   # @return [Plan]
   # @raise [Shotgun::Error] on any validation failure
   def self.for(repo_dir, args)
     facts = Shotgun::Scan.repo_facts(repo_dir)
     Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
-    profile, raw_paths = Shotgun::Override.resolve(Shotgun::Profile.detect(facts), override)
+    detected = Shotgun::Profile.detect(facts)
+    profile, raw_paths = Shotgun::Override.resolve(detected, override)
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
+    request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths, hosts: extra_paths)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     abs = File.expand_path(repo_dir)
     git_mount = Shotgun::GitDir.mount(abs)
@@ -55,6 +59,6 @@ class Shotgun::Plan
       "launching agent…"
     ]
 
-    Plan.new(profile: profile, argv: argv, summary: summary)
+    Plan.new(profile: profile, argv: argv, summary: summary, request: request)
   end
 end

@@ -75,6 +75,19 @@ class Shotgun::PathsTest < Minitest::Test
     refused("~/.local", /protected path/)
   end
 
+  def test_rejects_the_approval_store
+    refused("~/.config/shotgun", /protected path/)
+    refused("~/.config/shotgun/approvals.json", /protected path/)
+  end
+
+  def test_refuses_a_repo_that_reaches_a_protected_path
+    [File.join(@home, ".config"), File.join(@home, ".config", "shotgun")].each do |dir|
+      FileUtils.mkdir_p(dir)
+      error = assert_raises(Shotgun::Error, dir) { Shotgun::Paths.validate_repo(dir) }
+      assert_match(/protected path/, error.message)
+    end
+  end
+
   def test_mounts_home_entries_under_sandbox_home_and_skips_repo_relative
     FileUtils.mkdir_p(File.join(@home, ".bundle"))
     raw = ["~/.bundle", "tmp/"]

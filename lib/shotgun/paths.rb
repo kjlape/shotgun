@@ -6,12 +6,16 @@ class Shotgun::Paths
   # Validates the repo directory before it is mounted read/write at /workspace.
   # Symlinks are resolved so a link to $HOME is caught too.
   # @param repo_dir [String]
-  # @raise [Shotgun::Error] if the repo is /, $HOME, or an ancestor of $HOME
+  # @raise [Shotgun::Error] if the repo is /, $HOME, an ancestor of $HOME, or
+  #   reaches a PROTECTED_DIRS entry
   def self.validate_repo(repo_dir)
     home = self.home
     real = File.realpath(repo_dir)
     reason = home_exposure(real, home)
     raise Shotgun::Error, "refusing to mount #{repo_dir.inspect} as the repo: it is #{reason}" if reason
+
+    hit = protected_hit(real, home)
+    raise Shotgun::Error, "refusing to mount #{repo_dir.inspect} as the repo: it reaches ~/#{hit}, a protected path" if hit
   end
 
   # @return [String, nil] why mounting abs would expose $HOME, or nil if it wouldn't
@@ -33,15 +37,18 @@ class Shotgun::Paths
   # Paths under $HOME that no whitelist may reach, nor any ancestor of one
   # (so "~/.config" is refused because of "~/.config/gh"): credential stores,
   # the host agent's own state (~/.pi, which also shadows the state volume),
-  # and host podman storage (which also shadows the nested engine's).
+  # host podman storage (which also shadows the nested engine's), and
+  # shotgun's own approvals (Approval::STORE), which the sandbox must not forge.
   PROTECTED_DIRS = %w[
     .ssh .gnupg .aws .azure .kube .docker .password-store .netrc .git-credentials
     .config/gh .config/containers .local/share/keyrings
     .pi .local/share/containers
+    .config/shotgun
   ].freeze
 
   # Expands and validates extra host paths. .pi-sandbox is committed in the
-  # repo, so its entries are untrusted: only two forms are allowed.
+  # repo, so its entries are untrusted: only two forms are allowed, and "~/..."
+  # entries also need the user's approval before launch (Approval.check).
   #   "tmp/"      repo-relative; must stay inside the repo after symlinks resolve
   #   "~/.bundle" under a dot-directory of $HOME (not a sibling repo), never a
   #               protected path; symlinks (e.g. stow) may point anywhere

@@ -40,3 +40,25 @@ client app needs it.
 
 GUI client plus compose dependencies. Both of the above — Wayland socket and
 nested engine. The heavy profile; never the default.
+
+## Overrides and approval
+
+A repo can commit a `./.pi-sandbox` file to pin a profile or whitelist extra
+paths:
+
+```toml
+profile = "compose"
+paths = ["tmp/", "~/.bundle"]
+```
+
+`.pi-sandbox` sits in the writable `/workspace`, so the agent can edit it. Any
+request beyond the auto-detected default (a pinned profile that differs from
+detection, or a `~/...` path, which mounts read/write) needs your approval
+before launch. Shotgun prints the exact request and asks `[y/N]`. A yes is
+saved in `~/.config/shotgun/approvals.json`, keyed by the repo and the exact
+request (resolved profile plus each path and where it resolves), so the next
+launch doesn't ask. If anything in the request changes, including the detected
+profile under it, shotgun asks again. With no terminal to ask on, it refuses to
+launch. `shotgun --yolo <repo>` (or `shotgun run --yolo <repo>`) approves
+without asking and saves nothing. The approval store is a protected path: no
+whitelist or repo may reach `~/.config/shotgun`.

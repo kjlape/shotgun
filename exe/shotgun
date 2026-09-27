@@ -7,38 +7,63 @@ require_relative "../lib/shotgun"
 module Shotgun
   module CLI
     def self.dispatch(argv)
+      yolo = take_yolo(argv)
       command = argv.shift
       case command
       when "detect" then detect(argv)
-      when "run" then run_cmd(argv)
+      when "run" then run_cmd(argv, yolo: yolo)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
-        repo_dir, args = split_args([command] + argv)
-        default_launch(repo_dir, args)
+        default_launch([command] + argv, yolo: yolo)
       end
     end
 
-    # <repo> [--] [args…]: everything after the repo is the command, verbatim;
-    # an optional leading "--" is dropped (later ones belong to the command)
+    # Drops leading --yolo flags (approve .pi-sandbox requests without asking).
+    # Flags go before the repo; everything after it belongs to the command.
+    def self.take_yolo(argv)
+      yolo = false
+      while argv.first == "--yolo"
+        argv.shift
+        yolo = true
+      end
+      yolo
+    end
+
+    # [--yolo] <repo> [--] [args…]: everything after the repo is the command,
+    # verbatim; an optional leading "--" is dropped (later ones belong to the command)
     def self.split_args(argv)
+      yolo = take_yolo(argv)
       repo_dir, *inner = argv
       inner.shift if inner.first == "--"
-      [repo_dir, inner]
+      [repo_dir, inner, yolo]
     end
 
-    def self.default_launch(repo_dir, args)
+    def self.default_launch(argv, yolo: false)
+      repo_dir, args, flag = split_args(argv)
       repo_dir or return usage_error("shotgun requires a repo directory")
       plan = plan_for(repo_dir, args) or return 2
+      approve(plan, yolo: yolo || flag) or return 2
       plan.summary.each { |line| puts line }
       launch_plan(plan)
     end
 
-    def self.run_cmd(argv)
-      repo_dir, args = split_args(argv)
+    def self.run_cmd(argv, yolo: false)
+      repo_dir, args, flag = split_args(argv)
       repo_dir or return usage_error("run requires a repo directory")
       plan = plan_for(repo_dir, args) or return 2
+      approve(plan, yolo: yolo || flag) or return 2
       plan.summary.each { |line| puts line }
       launch_plan(plan)
+    end
+
+    # Asks the user to approve what .pi-sandbox requests (see Approval.check).
+    # @return [Boolean] false (after saying why) when the launch must not go ahead
+    def self.approve(plan, yolo:)
+      Shotgun::Approval.check(plan.request, yolo: yolo)
+      true
+    rescue Shotgun::Error => e
+      warn "shotgun: #{e.message}"
+      false
     end
 
     def self.detect(argv)
@@ -84,7 +109,7 @@ module Shotgun
 
     def self.usage_error(message)
       warn "shotgun: #{message}"
-      warn "usage: shotgun <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run <repo> [--] [args…]"
+      warn "usage: shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo] <repo> [--] [args…]"
       2
     end
   end
