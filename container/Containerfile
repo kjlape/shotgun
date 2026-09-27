@@ -5,7 +5,7 @@ FROM docker.io/library/alpine:3.24
 
 RUN apk add --no-cache \
       podman podman-docker podman-compose \
-      fuse3 shadow curl bash slirp4netns git \
+      fuse3 shadow curl bash slirp4netns git iptables \
       nodejs npm ripgrep fd
 
 # the agent. pi has no permission prompts at all — the sandbox is the policy,
