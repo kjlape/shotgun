@@ -30,7 +30,14 @@ class Shotgun::GuiComposeArgsTest < Minitest::Test
     mounts = args.each_cons(2).select { |f, _| f == "-v" }.map(&:last)
     assert_includes mounts, "/home/kjlape/dev/guiapp:/workspace:Z"
     assert_includes mounts, "shotgun-guiapp-abc123:/home/dev/.pi"
-    assert_includes mounts, "/run/user/1000/wayland-1:/run/user/host/wayland-1"
+    assert_includes mounts, "/run/user/1000/wayland-1:/run/user/dev/wayland-1"
+  end
+
+  # the nested engine keeps its runroot/netns state in the image's runtime dir
+  def test_runtime_dir_stays_the_nested_engines
+    args = Shotgun::ComposeLaunch.gui_compose_args(launch)
+    envs = args.each_cons(2).select { |f, _| f == "-e" }.map(&:last)
+    assert_equal ["XDG_RUNTIME_DIR=/run/user/dev"], envs.grep(/\AXDG_RUNTIME_DIR=/)
   end
 
   def test_command_tail_preserved

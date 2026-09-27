@@ -20,6 +20,18 @@ class Shotgun::GuiIntegrationTest < Minitest::Test
     end
   end
 
+  def test_gui_compose_keeps_wayland_socket_and_nested_engine
+    skip "needs a Wayland session" unless ENV["WAYLAND_DISPLAY"] && ENV["XDG_RUNTIME_DIR"]
+    Dir.mktmpdir do |dir|
+      File.write File.join(dir, ".pi-sandbox"), 'profile = "gui-compose"'
+      # the nested engine keeps its runroot under XDG_RUNTIME_DIR
+      script = 'test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && podman ps >/dev/null && echo both-ok'
+      out, err, status = Open3.capture3(exe, "run", dir, "--", "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/both-ok/, out)
+    end
+  end
+
   private
 
   def exe

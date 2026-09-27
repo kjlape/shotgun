@@ -19,9 +19,9 @@ class Shotgun::GUILaunchTest < Minitest::Test
     args = Shotgun::GUILaunch.gui_args(launch)
     assert_includes args, "-e"
     assert_includes args, "WAYLAND_DISPLAY=wayland-1"
-    assert_includes args, "XDG_RUNTIME_DIR=/run/user/host"
+    assert_includes args, "XDG_RUNTIME_DIR=/run/user/dev"
     sockets = args.each_cons(2).select { |f, v| f == "-v" && v.include?("wayland-1") }.map(&:last)
-    assert_equal ["/run/user/1000/wayland-1:/run/user/host/wayland-1"], sockets
+    assert_equal ["/run/user/1000/wayland-1:/run/user/dev/wayland-1"], sockets
   end
 
   def test_x11_mount_table
@@ -37,7 +37,7 @@ class Shotgun::GUILaunchTest < Minitest::Test
     assert_equal [
       "/home/kjlape/dev/guiapp:/workspace:Z",
       "shotgun-guiapp-abc123:/home/dev/.pi",
-      "/run/user/1000/wayland-1:/run/user/host/wayland-1",
+      "/run/user/1000/wayland-1:/run/user/dev/wayland-1",
       "/tmp/.X11-unix:/tmp/.X11-unix:ro"
     ], mounts
   end

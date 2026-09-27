@@ -4,11 +4,14 @@ GUILaunch = Struct.new(:repo_launch, :wayland_display, :xdg_runtime_dir, :allow_
                        keyword_init: true)
 
 class Shotgun::GUILaunch
-  HOST_RUNTIME_MOUNT = "/run/user/host"
+  # the image's XDG_RUNTIME_DIR (container/Containerfile). The socket goes into
+  # it rather than XDG_RUNTIME_DIR moving to the socket: the nested engine in
+  # gui-compose keeps its runroot and netns state there.
+  SANDBOX_RUNTIME_DIR = "/run/user/dev"
 
   # Adds to the base argv:
-  #   -e WAYLAND_DISPLAY -e XDG_RUNTIME_DIR=HOST_RUNTIME_MOUNT
-  #   -v $XDG_RUNTIME_DIR/<wayland_display>:HOST_RUNTIME_MOUNT/<wayland_display>
+  #   -e WAYLAND_DISPLAY -e XDG_RUNTIME_DIR=SANDBOX_RUNTIME_DIR
+  #   -v $XDG_RUNTIME_DIR/<wayland_display>:SANDBOX_RUNTIME_DIR/<wayland_display>
   #   -v /tmp/.X11-unix:/tmp/.X11-unix:ro            (only when allow_x11)
   # The Wayland socket is a documented hole (input/clipboard/surfaces);
   # the guarantee stays "cannot see other repos." Do not attempt brokered isolation.
@@ -25,8 +28,8 @@ class Shotgun::GUILaunch
 
     extra = [
       "-e", "WAYLAND_DISPLAY=#{wayland}",
-      "-e", "XDG_RUNTIME_DIR=#{HOST_RUNTIME_MOUNT}",
-      "-v", "#{File.join(runtime, wayland)}:#{File.join(HOST_RUNTIME_MOUNT, wayland)}"
+      "-e", "XDG_RUNTIME_DIR=#{SANDBOX_RUNTIME_DIR}",
+      "-v", "#{File.join(runtime, wayland)}:#{File.join(SANDBOX_RUNTIME_DIR, wayland)}"
     ]
     extra += ["-v", "/tmp/.X11-unix:/tmp/.X11-unix:ro"] if launch.allow_x11
 
