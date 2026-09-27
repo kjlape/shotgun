@@ -47,6 +47,28 @@ can never reach, so the agent can't forge where its work started or whether
 it was delivered. Session volumes outlive the session; shotgun doesn't clean
 them up.
 
+`shotgun deliver [<repo>]` (default `.`) collects every session that has
+ended and hasn't been delivered yet, and creates `shotgun/<session id>` in
+your repo at the commit the agent's clone had checked out. It never prompts
+and never touches a running session. Delivery:
+
+- **creates branches only.** It never moves an existing branch (a
+  `shotgun/<id>` that already exists elsewhere is refused, not
+  fast-forwarded), and never touches or checks out the branch you're on.
+- **runs nothing from the clone.** Host git reads the clone only as the
+  source of a `git fetch`, which runs none of the clone's hooks, fsmonitor or
+  upload-pack hook. Before fetching, shotgun refuses a clone whose `.git` is
+  a file or symlink, contains any symlink, or has a `commondir` or
+  `objects/info/alternates` redirect, so the fetch can't be pointed at
+  another repo on your machine. Every fetched object is fsck-checked.
+- **fetches nothing from remotes** (submodule recursion is off).
+- **is all or nothing until branches start landing.** If any session can't
+  be read, nothing is delivered; if creating a branch fails, the branches
+  already created are listed before the error.
+
+A session with no commits of its own, or whose volume is gone, is marked
+delivered without a word.
+
 **Guarantee:** a git-mode sandbox cannot write any part of the host repo,
 working tree or git data included.
 
