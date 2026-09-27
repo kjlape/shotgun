@@ -1,6 +1,8 @@
 require_relative "error"
 
 class Shotgun::Paths
+  SANDBOX_HOME = "/home/dev" # the image's dev user (container/Containerfile)
+
   # Validates the repo directory before it is mounted read/write at /workspace.
   # Symlinks are resolved so a link to $HOME is caught too.
   # @param repo_dir [String]
@@ -28,23 +30,26 @@ class Shotgun::Paths
     File.exist?(home) ? File.realpath(home) : home
   end
 
-  # Credential stores under $HOME that no whitelist may reach, nor any
-  # ancestor of one (so "~/.config" is refused because of "~/.config/gh").
-  CREDENTIAL_DIRS = %w[
+  # Paths under $HOME that no whitelist may reach, nor any ancestor of one
+  # (so "~/.config" is refused because of "~/.config/gh"): credential stores,
+  # the host agent's own state (~/.pi, which also shadows the state volume),
+  # and host podman storage (which also shadows the nested engine's).
+  PROTECTED_DIRS = %w[
     .ssh .gnupg .aws .azure .kube .docker .password-store .netrc .git-credentials
     .config/gh .config/containers .local/share/keyrings
+    .pi .local/share/containers
   ].freeze
 
   # Expands and validates extra host paths. .pi-sandbox is committed in the
   # repo, so its entries are untrusted: only two forms are allowed.
   #   "tmp/"      repo-relative; must stay inside the repo after symlinks resolve
   #   "~/.bundle" under a dot-directory of $HOME (not a sibling repo), never a
-  #               credential store; symlinks (e.g. stow) may point anywhere
-  #               that isn't $HOME, an ancestor of it, or a credential store
+  #               protected path; symlinks (e.g. stow) may point anywhere
+  #               that isn't $HOME, an ancestor of it, or protected
   # @param repo_dir [String]  @param raw [Array<String>]
   # @return [Array<String>] absolute whitelisted paths, symlinks resolved
   # @raise [Shotgun::Error] on "", absolute paths, "~user", $HOME or its
-  #   ancestors, credential stores, or paths escaping the allowed forms
+  #   ancestors, PROTECTED_DIRS, or paths escaping the allowed forms
   def self.expand_and_validate(repo_dir, raw)
     home = self.home
     repo = File.realpath(repo_dir)
@@ -73,9 +78,33 @@ class Shotgun::Paths
         raise Shotgun::Error, "paths: #{entry.inspect} is a symlink out of the repo (to #{real})"
       end
       refuse_home_exposure(real, home, entry)
-      [abs, real].each { |p| refuse_credentials(p, home, entry) }
+      [abs, real].each { |p| refuse_protected(p, home, entry) }
       real
     end
+  end
+
+  # Turns validated entries into bind mounts. "~/..." entries mount at the same
+  # place under the sandbox user's home; repo-relative entries are already
+  # visible under /workspace and need no mount. Missing host paths are skipped
+  # (podman refuses to bind a nonexistent source).
+  # @param raw [Array<String>] entries as written  @param hosts [Array<String>]
+  #   the matching expand_and_validate result
+  # @return [Array(Array<Array(String, String)>, Array<String>)] [mounts, skipped entries]
+  def self.mounts(raw, hosts)
+    home = self.home
+    mounts = []
+    skipped = []
+    raw.zip(hosts).each do |entry, host|
+      next unless entry.start_with?("~/")
+
+      unless File.exist?(host)
+        skipped << entry
+        next
+      end
+      rel = relative_to(File.expand_path(entry[2..], home), home)
+      mounts << [host, File.join(SANDBOX_HOME, rel)]
+    end
+    [mounts, skipped]
   end
 
   def self.refuse_home_exposure(abs, home, entry)
@@ -83,10 +112,10 @@ class Shotgun::Paths
     raise Shotgun::Error, "paths: refusing to whitelist #{reason} (#{entry.inspect})"
   end
 
-  def self.refuse_credentials(abs, home, entry)
+  def self.refuse_protected(abs, home, entry)
     rel = relative_to(abs, home) or return
-    hit = CREDENTIAL_DIRS.find { |c| rel == c || rel.start_with?("#{c}/") || c.start_with?("#{rel}/") }
-    raise Shotgun::Error, "paths: refusing to whitelist a credential store (#{entry.inspect} reaches ~/#{hit})" if hit
+    hit = PROTECTED_DIRS.find { |c| rel == c || rel.start_with?("#{c}/") || c.start_with?("#{rel}/") }
+    raise Shotgun::Error, "paths: refusing to whitelist a protected path (#{entry.inspect} reaches ~/#{hit})" if hit
   end
 
   # @return [String, nil] abs relative to dir ("" when equal), nil if outside it

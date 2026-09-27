@@ -66,10 +66,42 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  def test_whitelisted_paths_are_mounted_in_every_profile
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      FileUtils.mkdir_p(File.join(home, ".bundle"))
+      repo = File.join(tmp, "repo")
+      FileUtils.mkdir_p(repo)
+      bind = "#{home}/.bundle:/home/dev/.bundle:z"
+      with_env("HOME" => home, "WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+        Shotgun::PROFILES.each do |profile|
+          File.write(File.join(repo, ".pi-sandbox"),
+                     %(profile = "#{profile}"\npaths = ["~/.bundle", "~/.cache/gems", "tmp/"]))
+          plan = Shotgun::Plan.for(repo, [])
+          assert_equal 1, plan.argv.count(bind), profile
+          refute(plan.argv.any? { |a| a.include?(".cache/gems") || a.include?("/tmp:") }, profile)
+          assert_includes plan.summary, "mounting: #{home}/.bundle → /home/dev/.bundle"
+          assert_includes plan.summary, "skipping ~/.cache/gems: does not exist on the host"
+        end
+      end
+    end
+  end
+
   def test_bad_override_propagates_with_key_named
     error = assert_raises(Shotgun::Error) do
       Shotgun::Plan.for(File.join(FIXTURES, "bad-override"), [])
     end
     assert_match(/memory/, error.message)
+  end
+
+  private
+
+  def with_env(vars)
+    old = vars.to_h { |k, _| [k, ENV[k]] }
+    vars.each { |k, v| ENV[k] = v }
+    yield
+  ensure
+    old.each { |k, v| ENV[k] = v }
   end
 end

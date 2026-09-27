@@ -1,6 +1,7 @@
 require_relative "error"
 
-RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, keyword_init: true)
+# extra_mounts: [[host_path, container_path], ...] from Paths.mounts
+RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts, keyword_init: true)
 
 class Shotgun::Launch
   DEFAULT_IMAGE = "localhost/shotgun-agent:latest"
@@ -10,8 +11,11 @@ class Shotgun::Launch
   KEEP_ID = "--userns=keep-id:uid=#{AGENT_UID},gid=#{AGENT_UID}"
 
   # PodmanArgs emits: podman run --rm [-it] --userns=keep-id:uid=65535,gid=65535
-  #   -v <repo_dir>:/workspace:Z -v <state_volume>:/home/dev/.pi -w /workspace
-  #   <image> <command>. Exactly these mounts — never $HOME, never a socket.
+  #   -v <repo_dir>:/workspace:Z -v <state_volume>:/home/dev/.pi
+  #   [-v <host>:<container>:z per extra mount] -w /workspace <image> <command>.
+  #   Exactly these mounts — never $HOME, never a socket. Extra mounts use
+  #   shared :z so a whitelisted ~/.bundle stays usable by the host and
+  #   other sandboxes.
   #   -it only when both stdin and stdout are TTYs: podman refuses to allocate
   #   a tty when stdin is a pipe (Open3/minitest callers).
   # @param launch [RepoLaunch]
@@ -25,6 +29,7 @@ class Shotgun::Launch
       "podman", "run", *flags, KEEP_ID,
       "-v", "#{repo}:/workspace:Z",
       "-v", "#{launch.state_volume}:/home/dev/.pi",
+      *(launch.extra_mounts || []).flat_map { |host, target| ["-v", "#{host}:#{target}:z"] },
       "-w", "/workspace",
       image
     ]

@@ -62,11 +62,39 @@ class Shotgun::PathsTest < Minitest::Test
   end
 
   def test_rejects_credential_stores_and_their_ancestors
-    refused("~/.ssh", /credential store/)
-    refused("~/.ssh/id_ed25519", /credential store/)
-    refused("~/.config", /credential store/)
-    refused("~/.config/gh", /credential store/)
+    refused("~/.ssh", /protected path/)
+    refused("~/.ssh/id_ed25519", /protected path/)
+    refused("~/.config", /protected path/)
+    refused("~/.config/gh", /protected path/)
     assert_equal [File.join(@home, ".config", "rubocop")], validate("~/.config/rubocop")
+  end
+
+  def test_rejects_host_agent_state_and_podman_storage
+    refused("~/.pi", /protected path/)
+    refused("~/.local/share/containers", /protected path/)
+    refused("~/.local", /protected path/)
+  end
+
+  def test_mounts_home_entries_under_sandbox_home_and_skips_repo_relative
+    FileUtils.mkdir_p(File.join(@home, ".bundle"))
+    raw = ["~/.bundle", "tmp/"]
+    mounts, skipped = Shotgun::Paths.mounts(raw, validate(*raw))
+    assert_equal [[File.join(@home, ".bundle"), "/home/dev/.bundle"]], mounts
+    assert_empty skipped
+  end
+
+  def test_mounts_stow_symlink_at_the_dotted_name
+    target = File.join(@home, "dotfiles", "bundle")
+    FileUtils.mkdir_p(target)
+    File.symlink(target, File.join(@home, ".bundle"))
+    mounts, = Shotgun::Paths.mounts(["~/.bundle/"], validate("~/.bundle/"))
+    assert_equal [[target, "/home/dev/.bundle"]], mounts
+  end
+
+  def test_skips_missing_home_entries
+    mounts, skipped = Shotgun::Paths.mounts(["~/.bundle"], validate("~/.bundle"))
+    assert_empty mounts
+    assert_equal ["~/.bundle"], skipped
   end
 
   def test_rejects_relative_entries_escaping_the_repo
@@ -84,7 +112,7 @@ class Shotgun::PathsTest < Minitest::Test
     refused("~/.sneaky", /home directory/)
     FileUtils.mkdir_p(File.join(@home, ".ssh"))
     File.symlink(File.join(@home, ".ssh"), File.join(@home, ".keys"))
-    refused("~/.keys", /credential store/)
+    refused("~/.keys", /protected path/)
   end
 
   def test_follows_stow_style_symlinks_out_of_dot_directories

@@ -23,6 +23,16 @@ class Shotgun::LaunchTest < Minitest::Test
     ], args
   end
 
+  def test_extra_mounts_are_shared_label_binds_before_the_image
+    l = launch
+    l.extra_mounts = [["/home/kjlape/.bundle", "/home/dev/.bundle"]]
+    args = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(l) }
+    at = args.index("/home/kjlape/.bundle:/home/dev/.bundle:z")
+    refute_nil at
+    assert_equal "-v", args[at - 1]
+    assert_operator at, :<, args.index("localhost/shotgun-agent:latest")
+  end
+
   def test_adds_it_only_when_interactive
     Shotgun::Launch.stub(:interactive?, true) do
       assert_includes Shotgun::Launch.podman_args(launch), "-it"

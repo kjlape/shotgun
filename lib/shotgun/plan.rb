@@ -4,7 +4,7 @@ Plan = Struct.new(:profile, :argv, :summary, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → Profile.detect → Override.load → Override.resolve
-  # → Paths.expand_and_validate → dispatch to Launch.podman_args /
+  # → Paths.expand_and_validate → Paths.mounts → dispatch to Launch.podman_args /
   # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
   # → builds summary lines in pitch order.
   # @param repo_dir [String]  @param args [Array<String>] argv to run inside
@@ -14,15 +14,17 @@ class Shotgun::Plan
     facts = Shotgun::Scan.repo_facts(repo_dir)
     Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
-    profile, extra_paths = Shotgun::Override.resolve(Shotgun::Profile.detect(facts), override)
-    extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, extra_paths) if extra_paths.any?
+    profile, raw_paths = Shotgun::Override.resolve(Shotgun::Profile.detect(facts), override)
+    extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
+    mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     abs = File.expand_path(repo_dir)
 
     launch = RepoLaunch.new(
       repo_dir: abs,
       state_volume: Shotgun::Slug.state_volume(abs),
       image: nil,
-      command: args
+      command: args,
+      extra_mounts: mounts
     )
 
     argv, extra_summary =
@@ -44,6 +46,8 @@ class Shotgun::Plan
       "detected profile: #{profile}",
       *extra_summary,
       "mounting: #{abs} → /workspace",
+      *mounts.map { |host, target| "mounting: #{host} → #{target}" },
+      *skipped.map { |entry| "skipping #{entry}: does not exist on the host" },
       "agent state: #{launch.state_volume}",
       "approvals: off",
       "launching agent…"
