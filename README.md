@@ -1,0 +1,472 @@
+# Shotgun
+
+A Ruby CLI that launches an LLM coding agent (e.g. Pi) inside a **rootless Podman sandbox** whose only writable host path is the repository itself. The sandbox enforces a strict path whitelist and never exposes a host container socket — so even if the agent tries to escalate, the only thing it can touch is the repo.
+
+## Table of Contents
+
+1. [At a Glance](#at-a-glance)
+2. [Core Security Model](#core-security-model)
+3. [Capability Profiles](#capability-profiles)
+4. [Quick Start](#quick-start)
+5. [Using the Tool: Step-by-Step](#using-the-tool-step-by-step)
+6. [Safe Leverage Patterns](#safe-leverage-patterns)
+7. [Git Mode (Optional)](#git-mode)
+8. [Customizing via `.pi-sandbox`](#customizing-via-.pisandbox)
+9. [Integration & Testing](#integration--testing)
+10. [Architecture](#architecture)
+11. [Known Limitations](#known-limitations)
+12. [Contributing](#contributing)
+
+---
+
+## At a Glance
+
+```
+shotgun launch
+  ┌─────────────────────────────────────────────────────────┐
+  │  repo files scanned → capability profile detected        │
+  │  ──────────────────────────────                         │
+  │  repo / compose / gui / gui-compose                    │
+  │                                                         │
+  │  Podman sandbox launched (rootless, no host socket)       │
+  │  ─────────────────────────────────────────────────────── │
+  │  • /workspace  ← repo (read/write)                      │
+  │  • /home/dev/.pi ← agent state (named volume)           │
+  │  • Agent config ← read-only forward                    │
+  │  • No $HOME, no docker.sock, no sibling repos           │
+  └─────────────────────────────────────────────────────────┘
+```
+
+Shotgun is designed so you can **jump on a client repo and not watch it** — let the agent work, and trust the sandbox to keep it from touching anything else on your machine.
+
+### The Core Invariant
+
+> **The agent's process tree can read/write a whitelist of paths, and it cannot exec on the host namespace.**
+
+Everything else is a profile. No permission prompts; the jail *is* the policy.
+
+---
+
+## Core Security Model
+
+### Why This Design
+
+The trap with many LLM tooling setups: **a Docker/Podman socket is not a "tool." It is a second kernel API.**
+
+If the agent can talk to an engine that can bind-mount host paths:
+```
+docker run -v /:/host
+# or in compose: volumes: - /home/you/.ssh:/root/.ssh
+```
+...the whitelist is bypassed. That is a fundamental escape.
+
+**Shotgun avoids this entirely by using nested Podman.** The sandbox never mounts a host socket. Nested compose only binds-mounts paths that already exist *inside the parent sandbox*. Nothing from `$HOME`, no sibling repos, no `/var/run/docker.sock`.
+
+### What the Sandbox Cannot Do
+
+| Action | Why |
+|---|---|
+| Read `/` or `/etc` beyond forwarded config | Mounts are explicitly limited |
+| Write outside `/workspace` or `/home/dev/.pi` | Only those two paths are writable |
+| Access `$HOME` | Not mounted at all |
+| Reach host `docker.sock` / `podman.sock` | Never mounted |
+| Access sibling projects | Repo is the only writable host mount |
+| Use `--privileged` or escape namespaces | Rootless `userns` prevents this |
+| Touch `~/.config/shotgun/` | Protected path, outside any mount |
+
+### What the Sandbox Can Do
+
+| Action | How |
+|---|---|
+| Read/write the repo | `/workspace` bind mount |
+| Persist agent state | Named volume (`pi-agent`) at `/home/dev/.pi` |
+| Run a nested compose stack | Podman/Docker *inside* the sandbox |
+| Run native GUI (optional) | Wayland socket passthrough (see `gui` profile) |
+| Access read-only agent config | `~/.pi/models.json`, `skills/`, `themes/`, `extensions/` |
+
+---
+
+## Capability Profiles
+
+Shotgun auto-detects a profile from repo files, or you can pin one with `.pi-sandbox`.
+
+| Profile | Detection | Extra Reach | When to Use |
+|---|---|---|---|
+| `repo` | Default | `/workspace` + agent state | Vanilla Rails, plain Node, tests, TUI CLIs |
+| `compose` | `compose.{yml,yaml}` or pinned | Nested Podman engine + fuse | Projects with `docker compose`, polyglot stacks |
+| `gui` | `.desktop` / GUI markers + pinned | Wayland socket + optional X11 | Native GUI apps, native desktop tools |
+| `gui-compose` | Both compose + gui markers | Both of the above | Rare; GUI client + compose deps |
+
+### Profile Detection Heuristics
+
+- **`repo`**: Default profile. Applied when no compose files or GUI markers exist.
+- **`compose`**: Detected from `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml`. A lone `Dockerfile`/`Containerfile` does **not** trigger compose mode — that's usually a deploy artifact.
+- **`gui`**: Detected from `.desktop` files, or GUI dependency markers (e.g. `Cargo.toml` with `winit`/`gtk`/`qt`, `*.xcodeproj`).
+- **`gui-compose`**: Rare. Both compose markers and GUI markers present.
+
+---
+
+## Quick Start
+
+### Installation
+
+```bash
+# 1. Ruby 3.2+ and Bundler installed?
+#    Install from the Gemfile:
+bundle install
+
+# 2. Build the agent image (needed for real launches):
+podman build -t localhost/shotgun-agent:latest container/
+
+# 3. Verify:
+bundle exec rake                           # runs the full unit suite (~7s)
+```
+
+### First Launch
+
+```bash
+# Scan what profile a repo would use (dry run):
+bundle exec exe/shotgun detect path/to/repo --paths
+
+# Launch (default command: `pi`):
+bundle exec exe/shotgun path/to/repo
+
+# Launch with a specific command inside the sandbox:
+bundle exec exe/shotgun path/to/repo rake db:migrate
+
+# Launch without asking for approvals (use with caution):
+bundle exec exe/shotgun --yolo path/to/repo
+
+# See the podman command WITHOUT launching:
+SHOTGUN_NO_LAUNCH=1 bundle exec exe/shotgun path/to/repo
+```
+
+---
+
+## Using the Tool: Step-by-Step
+
+### Scenario 1: Standard Web Application (Rails, Node, etc.)
+
+This is the **`repo`** profile — the safest and most common use case.
+
+```bash
+# 1. Scan the repo to confirm what will happen
+bundle exec exe/shotgun detect path/to/rails-app --paths
+# Expected output: repo, mounts: /workspace (repo)
+
+# 2. Launch the agent
+bundle exec exe/shotgun path/to/rails-app
+
+# Inside the sandbox, Pi can:
+#   - Read/write any file in /workspace (your repo)
+#   - Run bundle, rails, rspec, npm, go test, etc.
+#   - Access pi's models.json, skills, themes, extensions
+#
+# What Pi CANNOT do:
+#   - Read ~/.ssh/id_ed25519 (not mounted)
+#   - Touch a sibling project
+#   - Access docker.sock
+```
+
+**Security guarantee:** The agent cannot write outside the repo and cannot exec against a host container engine.
+
+---
+
+### Scenario 2: Polyglot Stack with Docker Compose
+
+When your project uses `docker compose`, use the **`compose`** profile.
+
+```bash
+# 1. Detect — should show "compose"
+bundle exec exe/shotgun detect path/to/polyglot-stack --paths
+
+# 2. Launch
+bundle exec exe/shotgun path/to/polyglot-stack
+
+# Inside the sandbox:
+#   - The repo is at /workspace (read/write)
+#   - A NESTED podman engine is inside the sandbox
+#   - The agent's `docker`/`compose` talks to that nested engine
+#   - `docker compose run my-service` works
+#   - volumes: ./app:/app works (binds into the sandbox)
+#   - volumes: /home/you/.ssh:/root/.ssh FAILS (path doesn't exist inside sandbox)
+```
+
+**Critical insight:** The whitelist survives compose. Any `volumes:` entry can only bind-mount paths that exist *inside the sandbox*. If the path doesn't exist in `/workspace` or `/home/dev`, compose rejects it.
+
+---
+
+### Scenario 3: Native GUI Applications
+
+If you need the agent to run a native GUI tool (rare; TUI apps need nothing special), use the **`gui`** profile.
+
+```bash
+# 1. Detect — look for GUI markers
+bundle exec exe/shotgun detect path/to/native-tool --paths
+# Look for: "Detected: gui"
+
+# 2. Launch (requires Wayland session)
+bundle exec exe/shotgun path/to/native-tool
+```
+
+The GUI profile mounts your Wayland socket into the sandbox. **This is a hole by design** (input, clipboard, surfaces reach the compositor). The guarantee is: *cannot see other repos* — NOT: *cannot pester the compositor*.
+
+---
+
+### Scenario 4: Customizing with `.pi-sandbox`
+
+Projects can ship a `./.pi-sandbox` file (TOML) to pin a profile and whitelist extra paths:
+
+```toml
+# ./.pi-sandbox
+profile = "compose"
+paths = [
+    "tmp/",        # repo-relative — safe, always allowed
+    "~/.bundle",   # home-relative — needs approval before first launch
+]
+```
+
+**Important:** `.pi-sandbox` lives in the writable `/workspace`, so the agent can edit it. Any request **beyond** the auto-detected default (a pinned profile that differs from detection, or a `~/...` path) needs your **one-time approval** before launch. Shotgun prints the exact request and asks `[y/N]`. A yes is saved in `~/.config/shotgun/approvals.json` (a protected path the sandbox cannot reach).
+
+---
+
+## Safe Leverage Patterns
+
+### Pattern 1: "Jump and Forget"
+
+```bash
+# Client gave you a repo. You want the agent to work on it.
+# No babysitting required:
+
+bundle exec exe/shotgun client-repo
+# The sandbox launches. Pi is isolated. Your $HOME is untouched.
+# Check back later. If things look right, deliver:
+bundle exec exe/shotgun deliver
+```
+
+### Pattern 2: Iterative Work with Git Mode
+
+When you need the agent to commit and you want those commits on your host repo:
+
+```bash
+# 1. Enable git mode (one-time approval needed)
+#    This creates a private clone inside the sandbox and
+#    keeps your host repo read-only at /host.
+
+# 2. Launch — the repo will prompt for git mode approval
+bundle exec exe/shotgun path/to/repo
+
+# 3. Inside the sandbox, the agent can commit freely.
+#    Edits go to /workspace (a session volume), not /host.
+
+# 4. When done, land the work on your host repo:
+bundle exec exe/shotgun deliver path/to/repo
+# Creates shotgun/<session-id> branches in your host repo.
+```
+
+### Pattern 3: Multiple Sessions in Parallel
+
+```bash
+# Launch multiple agents on the same repo:
+# Each gets its own session volume, its own branch.
+bundle exec exe/shotgun path/to/repo
+# ... agent 1 works ...
+
+bundle exec exe/shotgun path/to/repo
+# ... agent 2 works (different session) ...
+
+# Deliver all of them at once:
+bundle exec exe/shotgun deliver path/to/repo
+```
+
+### Pattern 4: Development / Debugging
+
+When you're building or testing the sandbox itself:
+
+```bash
+# 1. Run the unit suite (~7s)
+bundle exec rake
+
+# 2. Preview argv changes without launching podman
+SHOTGUN_NO_LAUNCH=1 exe/shotgun path/to/repo
+# stderr shows the full podman command
+
+# 3. Run integration tests (requires podman + agent image)
+SHOTGUN_INTEGRATION=1 bundle exec rake
+```
+
+---
+
+## Git Mode (Optional)
+
+When git mode is enabled (`git = true` in `.pi-sandbox`), the sandbox layout changes:
+
+| Mount | What It Is | Permissions |
+|---|---|---|
+| `/host` | Your actual checkout | **Read-only** |
+| `/workspace` | Private session clone | Read/write (named volume) |
+| `/home/dev` | Linked worktree common dir | Read-only |
+
+The agent starts on a branch `shotgun/<session-id>` at the commit you checked out. `origin` is `/host`. Everything the agent does stays in `/workspace`.
+
+### `shotgun deliver`
+
+Host-side command that collects **ended** sessions and creates `shotgun/<id>` branches on your host repo:
+
+- Creates branches **only** — never moves an existing one
+- Never touches the branch you're currently on
+- Runs `git fetch` only as the host user (no hooks, no fsmonitor)
+- Validates clones: refuses symlinks, redirects, temp refs
+- Fetched objects are fsck-checked
+- Empty sessions or gone volumes → delivered silently
+- **All or nothing** until branches start landing
+
+```bash
+# Deliver all pending sessions
+bundle exec exe/shotgun deliver
+
+# Deliver for a specific repo
+bundle exec exe/shotgun deliver path/to/repo
+```
+
+---
+
+## Customizing via `.pi-sandbox`
+
+### Pinning a Profile
+
+```toml
+profile = "compose"
+```
+
+This overrides auto-detection. The agent won't launch with this profile until you approve it once.
+
+### Whitelisting Extra Paths
+
+```toml
+paths = [
+    "tmp/",            # repo-relative — always allowed
+    "~/.bundle",       # home-relative — needs approval
+    "~/.ssh",          # home-relative — needs approval (risky!)
+]
+```
+
+Every path is validated against:
+- No `/` or `$HOME` or home ancestors
+- No protected paths (`~/.config/shotgun/`, etc.)
+- Repo-relative paths are resolved and checked
+
+---
+
+## Integration & Testing
+
+### Running Tests
+
+```bash
+bundle exec rake                    # Full unit suite (~7s)
+bundle exec ruby -Itest test/shotgun/scan_test.rb  # One file
+bundle exec ruby -Itest test/shotgun/scan_test.rb -n /cargo/  # Matching tests
+SHOTGUN_INTEGRATION=1 bundle exec rake  # Real podman launches (needs image)
+```
+
+### Fixing a Sandbox Escape
+
+1. Write the test first — a repro in `bugs/*.md` translates directly into one
+2. Update `lib/shotgun/paths.rb` with the check
+3. If what the sandbox can reach changes, update `docs/profiles.md`
+4. Run `bundle exec rake` before committing
+
+---
+
+## Architecture
+
+### Launch Pipeline
+
+```
+Scan.repo_facts
+  │
+  │ → repo files → RepoFacts
+Paths.validate_repo
+  │
+  │ → refuse /, $HOME, home ancestors, protected paths
+Override.load
+  │
+  │ → parse ./.pi-sandbox
+Profile.detect
+  │
+  │ → RepoFacts → "repo" | "compose" | "gui" | "gui-compose"
+Override.resolve
+  │
+  │ → pinned profile wins over detection
+Paths.expand_and_validate
+  │
+  │ → vet .pi-sandbox paths
+Approval.request
+  │
+  │ → what .pi-sandbox asks for beyond detection (or nil)
+Paths.mounts
+  │
+  │ → ~/… entries → bind mounts under /home/dev
+Harness.forwarding
+  │
+  │ → vetted agent config → read-only mounts
+GitDir.mount / .guards
+  │
+  │ → worktree common dir; read-only hooks/config
+  │
+Launch / ComposeLaunch / GUILaunch
+  │
+  │ → build argv for the profile
+→ summary lines
+```
+
+### Key Files
+
+| File | Responsibility |
+|---|---|
+| `exe/shotgun` | CLI dispatch, detection, launching, delivery |
+| `lib/shotgun/plan.rb` | Pipeline orchestration and summary text |
+| `lib/shotgun/scan.rb` | Detection heuristics |
+| `lib/shotgun/profile.rb` | Profile definitions and detection mapping |
+| `lib/shotgun/paths.rb` | **Security core:** home checks, protected dirs |
+| `lib/shotgun/approval.rb` | User prompts and `approvals.json` storage |
+| `lib/shotgun/harness.rb` | Agent config forward list (audit comments inside) |
+| `lib/shotgun/launch.rb` | Base `repo` podman argv |
+| `lib/shotgun/compose_launch.rb` | Nested-engine argv |
+| `lib/shotgun/gui_launch.rb` | Wayland socket extras |
+| `lib/shotgun/deliver.rb` | Host-side commit landing |
+| `container/Containerfile` | Agent image definition |
+
+---
+
+## Known Limitations
+
+1. **Nested compose I/O:** Slightly uglier than host Docker; file watchers can be flaky across overlay. This trade is in scope.
+2. **Native GUI isolation:** The weakest profile. Wayland is a hole by design (input, clipboard, surfaces). Treat `gui` as "cannot see other repos," not "cannot pester the compositor."
+3. **SELinux:** `:Z` may bite on Fedora/RHEL-alikes. Requires `--security-opt seccomp=unconfined` on some systems.
+4. **No GPU passthrough:** Not yet. GPU access requires additional device mounting beyond current design.
+5. **Port publishing:** Nested compose publishes ports inside the parent unless explicitly published further. Use host container ports for the parent's published ports.
+6. **Agent state persistence:** Session volumes outlive sessions; shotgun doesn't clean them up. Manual cleanup of old `/home/dev/.pi` volumes if needed.
+
+---
+
+## Contributing
+
+1. **Find the file** in the table in `docs/ARCHITECTURE.md`
+2. **Match local style** — each public method has doc comments with `@param`, `@return`, `@raise`
+3. **Update docs if behavior changes:**
+   - Changes to sandbox reach → `docs/profiles.md`
+   - New forwarded config → audit comment in `lib/shotgun/harness.rb`
+4. **Run `bundle exec rake`** before committing
+5. **One logical change per commit** — lowercase imperative subject, e.g. `mount git hooks read-only in sandbox`
+
+---
+
+## Resources
+
+- [Architecture](docs/ARCHITECTURE.md) — How everything works, file by file
+- [Workflow](docs/WORKFLOW.md) — Build, test, commit conventions
+- [Profiles](docs/profiles.md) — User-facing security guarantees per profile
+- [Design rationale](idea.md) — Why nested Podman, why no host socket
+- [Bugs](bugs/) — Known sandbox escapes and fixes
+- [Enhancements](enhancements/) — Proposed features
