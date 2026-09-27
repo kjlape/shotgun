@@ -10,11 +10,11 @@ class Shotgun::LaunchTest < Minitest::Test
     )
   end
 
-  # non-interactive (no -it); the tty case is covered below
+  # non-interactive (no -t); the tty case is covered below
   def test_emits_exact_flags
     args = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(launch) }
     assert_equal [
-      "podman", "run", "--rm", "--userns=keep-id:uid=65535,gid=65535",
+      "podman", "run", "--rm", "-i", "--userns=keep-id:uid=65535,gid=65535",
       "-v", "/home/kjlape/dev/client:/workspace:Z",
       "-v", "shotgun-client-abc123:/home/dev/.pi",
       "-w", "/workspace",
@@ -33,12 +33,13 @@ class Shotgun::LaunchTest < Minitest::Test
     assert_operator at, :<, args.index("localhost/shotgun-agent:latest")
   end
 
-  def test_adds_it_only_when_interactive
+  def test_adds_t_only_when_interactive
     Shotgun::Launch.stub(:interactive?, true) do
-      assert_includes Shotgun::Launch.podman_args(launch), "-it"
+      assert_includes Shotgun::Launch.podman_args(launch), "-t"
     end
     Shotgun::Launch.stub(:interactive?, false) do
-      refute_includes Shotgun::Launch.podman_args(launch), "-it"
+      refute_includes Shotgun::Launch.podman_args(launch), "-t"
+      assert_includes Shotgun::Launch.podman_args(launch), "-i"
     end
   end
 

@@ -1,14 +1,13 @@
 require_relative "error"
 
 class Shotgun::Runner
-  # Execs podman with the given argv under a PTY.
+  # Runs podman with our stdio inherited. podman -t owns the terminal: it sets
+  # raw mode, forwards window size and SIGWINCH, and exits with the container.
+  # With -i, piped stdin (and its EOF) reaches the container.
   # @param argv [Array<String>]
   # @return [Integer] container exit code
   # @raise [Shotgun::Error] if podman is not installed or fails to start
   def self.run(argv)
-    require "pty"
-    require "io/console"
-
     if ENV["SHOTGUN_NO_LAUNCH"] # test hook: print summary + argv, don't launch
       require "shellwords"
       warn "shotgun: would run: #{Shellwords.join(argv)}"
@@ -19,40 +18,17 @@ class Shotgun::Runner
       raise Shotgun::Error, "podman is not installed"
     end
 
-    exit_code = nil
-    PTY.spawn(*argv) do |master, slave, pid|
-      slave.close # parent only needs the master end
-
-      # forward container output (PTY merges stderr) to our stdout.
-      # do NOT close master early — the read raises EIO once the child exits.
-      reader = Thread.new do
-        IO.copy_stream(master, $stdout)
-      rescue IOError, Errno::EIO
-        # child exited; PTY master drained
-      end
-
-      begin
-        if $stdin.tty?
-          $stdin.raw { |io| IO.copy_stream(io, master) }
-        else
-          IO.copy_stream($stdin, master)
-        end
-      rescue Errno::EIO, IOError
-        # container closed the PTY
-      end
-
+    pid = Process.spawn(*argv)
+    # Ctrl-C reaches podman directly (same process group; it proxies the
+    # signal to the container) — don't die before it does
+    previous = trap("INT", "IGNORE")
+    begin
       _, status = Process.waitpid2(pid)
-      exit_code = status.exitstatus || 1
-      begin
-        master.close
-      rescue IOError
-      end
-      reader.join
+    ensure
+      trap("INT", previous)
     end
-    exit_code
+    status.exitstatus || 128 + status.termsig.to_i
   rescue Errno::ENOENT
     raise Shotgun::Error, "podman is not installed"
-  rescue PTY::ChildExited => e
-    e.status.exitstatus || 1
   end
 end

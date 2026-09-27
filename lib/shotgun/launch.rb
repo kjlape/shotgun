@@ -10,21 +10,21 @@ class Shotgun::Launch
   AGENT_UID = 65535
   KEEP_ID = "--userns=keep-id:uid=#{AGENT_UID},gid=#{AGENT_UID}"
 
-  # PodmanArgs emits: podman run --rm [-it] --userns=keep-id:uid=65535,gid=65535
+  # PodmanArgs emits: podman run --rm -i [-t] --userns=keep-id:uid=65535,gid=65535
   #   -v <repo_dir>:/workspace:Z -v <state_volume>:/home/dev/.pi
   #   [-v <host>:<container>:z per extra mount] -w /workspace <image> <command>.
   #   Exactly these mounts — never $HOME, never a socket. Extra mounts use
   #   shared :z so a whitelisted ~/.bundle stays usable by the host and
   #   other sandboxes.
-  #   -it only when both stdin and stdout are TTYs: podman refuses to allocate
-  #   a tty when stdin is a pipe (Open3/minitest callers).
+  #   -i always, so piped stdin and its EOF reach the command; -t only when
+  #   both stdin and stdout are TTYs (podman refuses a tty on a piped stdin).
   # @param launch [RepoLaunch]
   # @return [Array<String>]
   def self.podman_args(launch)
     image = launch.image || DEFAULT_IMAGE
     repo = File.expand_path(launch.repo_dir)
-    flags = ["--rm"]
-    flags << "-it" if interactive?
+    flags = ["--rm", "-i"]
+    flags << "-t" if interactive?
     args = [
       "podman", "run", *flags, KEEP_ID,
       "-v", "#{repo}:/workspace:Z",
