@@ -35,6 +35,6 @@ class Shotgun::GuiComposeArgsTest < Minitest::Test
 
   def test_command_tail_preserved
     args = Shotgun::ComposeLaunch.gui_compose_args(launch)
-    assert_equal ["--", "echo", "hi"], args[-3..]
+    assert_equal ["echo", "hi"], args[-2..]
   end
 end

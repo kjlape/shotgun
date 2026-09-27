@@ -20,8 +20,9 @@ class Shotgun::Launch
       "-w", "/workspace",
       image
     ]
+    # podman takes everything after the image as the command; no -- separator
+    # (a post-image "--" is treated as a literal command by the OCI runtime)
     unless launch.command.nil? || launch.command.empty?
-      args << "--"
       args.concat(launch.command)
     end
     args

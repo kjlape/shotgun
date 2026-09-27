@@ -18,7 +18,7 @@ class Shotgun::LaunchTest < Minitest::Test
       "-v", "shotgun-client-abc123:/home/dev/.pi",
       "-w", "/workspace",
       "localhost/shotgun-agent:latest",
-      "--", "echo", "hi"
+      "echo", "hi"
     ], args
   end
 

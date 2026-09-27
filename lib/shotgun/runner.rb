@@ -9,12 +9,24 @@ class Shotgun::Runner
     require "pty"
     require "io/console"
 
+    return 0 if ENV["SHOTGUN_NO_LAUNCH"] # test hook: print summary only
+
     unless system("podman", "--version", out: File::NULL, err: File::NULL)
       raise Shotgun::Error, "podman is not installed"
     end
 
     exit_code = nil
     PTY.spawn(*argv) do |master, slave, pid|
+      slave.close # parent only needs the master end
+
+      # forward container output (PTY merges stderr) to our stdout.
+      # do NOT close master early — the read raises EIO once the child exits.
+      reader = Thread.new do
+        IO.copy_stream(master, $stdout)
+      rescue IOError, Errno::EIO
+        # child exited; PTY master drained
+      end
+
       begin
         if $stdin.tty?
           $stdin.raw { |io| IO.copy_stream(io, master) }
@@ -23,11 +35,15 @@ class Shotgun::Runner
         end
       rescue Errno::EIO, IOError
         # container closed the PTY
-      ensure
-        master.close
       end
+
       _, status = Process.waitpid2(pid)
       exit_code = status.exitstatus || 1
+      begin
+        master.close
+      rescue IOError
+      end
+      reader.join
     end
     exit_code
   rescue Errno::ENOENT

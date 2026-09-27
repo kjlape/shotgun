@@ -1,0 +1,31 @@
+# Shotgun agent image — the sandbox's userland.
+# Storage and nested-engine config live here, not in launcher flags
+# (see slices/shotgun-sandbox-launcher/04-compose-nested-engine.md).
+FROM docker.io/library/alpine:3.20
+
+RUN apk add --no-cache \
+      podman podman-docker podman-compose \
+      fuse3 shadow curl bash
+
+# dev user; --userns=keep-id maps the host uid onto it
+RUN addgroup -g 1000 dev \
+ && adduser -D -u 1000 -G dev -h /home/dev dev \
+ && mkdir -p /home/dev/.local/share/containers \
+ && chown -R dev:dev /home/dev
+
+# subuids/subgids for the *nested* rootless engine, expressed in the sandbox's
+# own namespace ids: the launcher maps sandbox uid 65537..131072 back to the
+# host user's subuid range, so nested newuidmap writes 1..65536 -> 65537..131072.
+# newuidmap validates these against /etc/subuid, so they must match.
+RUN echo "dev:65537:65536" > /etc/subuid \
+ && echo "dev:65537:65536" > /etc/subgid \
+ && chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap \
+ && mkdir -p /run/user/dev/containers/run /run/user/dev/podman \
+ && chown -R dev:dev /run/user/dev
+# nested engine: vfs (no overlay mount needed), storage under the agent home
+RUN mkdir -p /home/dev/.config/containers
+COPY storage.conf /home/dev/.config/containers/storage.conf
+RUN chown -R dev:dev /home/dev/.config
+
+USER dev
+WORKDIR /workspace

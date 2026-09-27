@@ -29,11 +29,23 @@ class Shotgun::ComposeLaunchTest < Minitest::Test
     refute_includes joined, "/var/run/docker.sock"
   end
 
+  def test_replaces_keep_id_with_range_maps
+    args = Shotgun::ComposeLaunch.compose_args(launch)
+    refute_includes args.join(" "), "keep-id"
+    assert_includes args, "--uidmap"
+    assert_includes args, "1000:0:1"
+    assert_includes args, "65537:1:65536"
+    assert_includes args, "--gidmap"
+    assert_includes args, "65537:1:65536"
+  end
+
   def test_superset_of_base_repo_argv
     args = Shotgun::ComposeLaunch.compose_args(launch)
-    (base_args - [launch.image]).each do |a|
+    (base_args - [launch.image, "--userns=keep-id"]).each do |a|
       assert_includes args, a, "missing base arg: #{a.inspect}"
     end
+    # keep-id is deliberately replaced by explicit range maps
+    refute_includes args.join(" "), "keep-id"
     assert_includes args, "/home/kjlape/dev/client:/workspace:Z"
     assert_includes args, "shotgun-client-abc123:/home/dev/.pi"
   end
@@ -41,6 +53,6 @@ class Shotgun::ComposeLaunchTest < Minitest::Test
   def test_image_still_last_flag_before_command
     args = Shotgun::ComposeLaunch.compose_args(launch)
     idx = args.index(launch.image)
-    assert_equal ["--", "echo", "hi"], args[(idx + 1)..]
+    assert_equal ["echo", "hi"], args[(idx + 1)..]
   end
 end
