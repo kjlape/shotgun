@@ -1,6 +1,33 @@
 require_relative "error"
 
 class Shotgun::Paths
+  # Validates the repo directory before it is mounted read/write at /workspace.
+  # Symlinks are resolved so a link to $HOME is caught too.
+  # @param repo_dir [String]
+  # @raise [Shotgun::Error] if the repo is /, $HOME, or an ancestor of $HOME
+  def self.validate_repo(repo_dir)
+    home = self.home
+    real = File.realpath(repo_dir)
+    reason = home_exposure(real, home)
+    raise Shotgun::Error, "refusing to mount #{repo_dir.inspect} as the repo: it is #{reason}" if reason
+  end
+
+  # @return [String, nil] why mounting abs would expose $HOME, or nil if it wouldn't
+  def self.home_exposure(abs, home)
+    if abs == home
+      "the home directory"
+    elsif abs == "/" || home.start_with?("#{abs}/")
+      "an ancestor of the home directory"
+    end
+  end
+
+  # @return [String] $HOME, absolute and with symlinks resolved when it exists
+  def self.home
+    home = ENV["HOME"] or raise Shotgun::Error, "paths: HOME is not set"
+    home = File.expand_path(home)
+    File.exist?(home) ? File.realpath(home) : home
+  end
+
   # Expands and validates extra host paths.
   # @param repo_dir [String]  @param raw [Array<String>]
   # @return [Array<String>] absolute whitelisted paths

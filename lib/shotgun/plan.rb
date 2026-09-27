@@ -3,7 +3,7 @@ require_relative "error"
 Plan = Struct.new(:profile, :argv, :summary, keyword_init: true)
 
 class Shotgun::Plan
-  # Runs: Scan.repo_facts → Profile.detect → Override.load → Override.resolve
+  # Runs: Scan.repo_facts → Paths.validate_repo → Profile.detect → Override.load → Override.resolve
   # → Paths.expand_and_validate → dispatch to Launch.podman_args /
   # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
   # → builds summary lines in pitch order.
@@ -12,6 +12,7 @@ class Shotgun::Plan
   # @raise [Shotgun::Error] on any validation failure
   def self.for(repo_dir, args)
     facts = Shotgun::Scan.repo_facts(repo_dir)
+    Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
     profile, extra_paths = Shotgun::Override.resolve(Shotgun::Profile.detect(facts), override)
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, extra_paths) if extra_paths.any?

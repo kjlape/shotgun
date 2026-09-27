@@ -1,5 +1,6 @@
 require_relative "../test_helper"
 require "fileutils"
+require "tmpdir"
 
 class Shotgun::PlanTest < Minitest::Test
   FIXTURES = File.expand_path("../fixtures", __dir__)
@@ -42,6 +43,27 @@ class Shotgun::PlanTest < Minitest::Test
     # consistency: values used in summary appear in argv
     assert_includes plan.argv.join(" "), Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))
     assert_includes plan.argv.join(" "), "/workspace"
+  end
+
+  def test_refuses_home_as_repo
+    error = assert_raises(Shotgun::Error) { Shotgun::Plan.for(ENV["HOME"], []) }
+    assert_match(/home directory/, error.message)
+  end
+
+  def test_refuses_root_and_home_ancestors_as_repo
+    ["/", File.dirname(File.expand_path(ENV["HOME"]))].each do |dir|
+      error = assert_raises(Shotgun::Error, dir) { Shotgun::Plan.for(dir, []) }
+      assert_match(/ancestor of the home directory/, error.message)
+    end
+  end
+
+  def test_refuses_symlink_to_home_as_repo
+    Dir.mktmpdir do |tmp|
+      link = File.join(tmp, "repo")
+      File.symlink(ENV["HOME"], link)
+      error = assert_raises(Shotgun::Error) { Shotgun::Plan.for(link, []) }
+      assert_match(/home directory/, error.message)
+    end
   end
 
   def test_bad_override_propagates_with_key_named
