@@ -5,14 +5,21 @@ FROM docker.io/library/alpine:3.20
 
 RUN apk add --no-cache \
       podman podman-docker podman-compose \
-      fuse3 shadow curl bash slirp4netns git
+      fuse3 shadow curl bash slirp4netns git \
+      nodejs npm ripgrep fd
+
+# the agent. pi has no permission prompts at all — the sandbox is the policy,
+# which is what the launcher's "approvals: off" promises.
+ARG PI_VERSION=0.73.1
+RUN npm install -g --omit=dev "@mariozechner/pi-coding-agent@${PI_VERSION}" \
+ && npm cache clean --force
 
 # dev user; uid 65535 — must sit OUTSIDE the nested engine's id range (1..65534)
 # and match ComposeLaunch::DEV_UID. The own-uid slot maps here so repo files
 # keep dev ownership.
 RUN addgroup -g 65535 dev \
  && adduser -D -u 65535 -G dev -h /home/dev dev \
- && mkdir -p /home/dev/.local/share/containers \
+ && mkdir -p /home/dev/.local/share/containers /home/dev/.pi \
  && chown -R dev:dev /home/dev
 
 # subuids/subgids for the *nested* rootless engine, expressed in the sandbox's
@@ -40,4 +47,4 @@ COPY entrypoint.sh /usr/local/bin/shotgun-entrypoint
 USER dev
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/shotgun-entrypoint"]
-CMD ["/bin/sh"]
+CMD ["pi"]

@@ -32,6 +32,17 @@ class Shotgun::RunIntegrationTest < Minitest::Test
     end
   end
 
+  def test_image_ships_the_agent_as_its_default_command
+    out, err, status = Open3.capture3("podman", "image", "inspect", "--format", "{{json .Config.Cmd}}", Shotgun::Launch::DEFAULT_IMAGE)
+    assert_equal 0, status.exitstatus, err
+    assert_equal %(["pi"]), out.strip
+    Dir.mktmpdir do |dir|
+      out, err, status = Open3.capture3(exe, dir, "pi", "--version")
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/^\d+\.\d+\.\d+$/, out + err) # pi prints its version on stderr
+    end
+  end
+
   def test_git_works_in_a_linked_worktree
     Dir.mktmpdir do |tmp|
       main = File.join(tmp, "client")
