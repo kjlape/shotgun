@@ -60,18 +60,28 @@ module Shotgun
         return usage_error(e.message)
       end
 
-      if profile != "repo"
+      if !%w[repo compose].include?(profile)
         warn "shotgun: profile #{profile} not supported yet"
         return 2
       end
 
+      if profile == "repo"
+        puts "detected profile: repo"
+      end
       launch = RepoLaunch.new(
         repo_dir: abs,
         state_volume: Shotgun::Slug.state_volume(abs),
         image: nil,
         command: inner
       )
-      pod_argv = Shotgun::Launch.podman_args(launch)
+      pod_argv =
+        if profile == "compose"
+          puts "detected profile: compose"
+          puts "nested engine: podman (in-sandbox)"
+          Shotgun::ComposeLaunch.compose_args(launch)
+        else
+          Shotgun::Launch.podman_args(launch)
+        end
 
       puts "mounting: #{abs} → /workspace"
       puts "agent state: #{launch.state_volume}"
