@@ -9,6 +9,7 @@ module Shotgun
 
     def test_run_subcommand_prints_summary_like_default
       out, err, status = Open3.capture3(no_launch_env, exe, "run", File.join(FIXTURES, "plain-repo"), "--", "echo", "hi")
+      assert_equal 0, status.exitstatus, err
       assert_match(/detected profile: repo/, out)
       assert_match(/approvals: off/, out)
       # argv passed with -- reaches the plan
@@ -19,7 +20,7 @@ module Shotgun
       Dir.mktmpdir do |dir|
         # force an unsupported profile via override
         File.write File.join(dir, ".pi-sandbox"), 'profile = "bogus"'
-        out, err, status = Open3.capture3(no_launch_env, exe, "run", dir)
+        _out, err, status = Open3.capture3(no_launch_env, exe, "run", dir)
         assert_equal 2, status.exitstatus
         assert_match(/unknown profile/, err)
       end
