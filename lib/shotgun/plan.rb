@@ -21,6 +21,7 @@ class Shotgun::Plan
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths, hosts: extra_paths)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
+    forward = Shotgun::Harness.forwarding(Shotgun::Harness::AGENT)
     abs = File.expand_path(repo_dir)
     git_mount = Shotgun::GitDir.mount(abs)
     git_guards = Shotgun::GitDir.guards(abs)
@@ -30,7 +31,7 @@ class Shotgun::Plan
       state_volume: Shotgun::Slug.state_volume(abs),
       image: nil,
       command: args,
-      extra_mounts: [*mounts, *([git_mount] if git_mount), *git_guards]
+      extra_mounts: [*mounts, *([git_mount] if git_mount), *git_guards, *forward.mounts]
     )
 
     argv, extra_summary =
@@ -56,6 +57,7 @@ class Shotgun::Plan
       *(["mounting: #{git_mount[0]} → #{git_mount[1]} (git worktree)"] if git_mount),
       *(["read-only: git hooks and config"] if git_guards.any?),
       *skipped.map { |entry| "skipping #{entry}: does not exist on the host" },
+      *forward.summary_lines,
       "agent state: #{launch.state_volume}",
       "approvals: off",
       "launching agent…"

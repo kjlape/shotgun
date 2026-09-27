@@ -37,17 +37,55 @@ class Shotgun::PlanTest < Minitest::Test
   end
 
   def test_summary_order_and_consistency
-    plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
-    assert_equal [
-      "detected profile: repo",
-      "mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace",
-      "agent state: #{Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))}",
-      "approvals: off",
-      "launching agent…"
-    ], plan.summary
-    # consistency: values used in summary appear in argv
-    assert_includes plan.argv.join(" "), Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))
-    assert_includes plan.argv.join(" "), "/workspace"
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
+        assert_equal [
+          "detected profile: repo",
+          "mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace",
+          "agent state: #{Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))}",
+          "approvals: off",
+          "launching agent…"
+        ], plan.summary
+        # consistency: values used in summary appear in argv
+        assert_includes plan.argv.join(" "), Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))
+        assert_includes plan.argv.join(" "), "/workspace"
+      end
+    end
+  end
+
+  def test_forwards_vetted_agent_config_read_only_in_every_profile
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      agent = File.join(home, ".pi", "agent")
+      FileUtils.mkdir_p(agent)
+      File.write(File.join(agent, "models.json"), "{}")
+      skills = File.join(home, ".agents", "skills")
+      FileUtils.mkdir_p(skills)
+      target = File.join(home, "dev", "dotfiles", "skills", "omarchy")
+      FileUtils.mkdir_p(target)
+      File.symlink(target, File.join(skills, "omarchy"))
+      repo = File.join(tmp, "repo")
+      FileUtils.mkdir_p(repo)
+      bind = "#{target}:/home/dev/.agents/skills/omarchy:ro"
+
+      with_env("HOME" => home, "WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+        Shotgun::PROFILES.each do |profile|
+          File.write(File.join(repo, ".pi-sandbox"), %(profile = "#{profile}"\n))
+          plan = Shotgun::Plan.for(repo, [])
+          assert_equal profile, plan.profile, profile
+          assert plan.argv.include?(bind), profile
+          # never the host's sessions, npm, or trust — those live on the state volume
+          refute(plan.argv.join(" ").include?("/sessions") ||
+            plan.argv.join(" ").include?("/npm") ||
+            plan.argv.join(" ").include?("trust.json"), profile)
+          assert_includes plan.summary, "forwarding (read-only): ~/.pi/agent/models.json, ~/.agents/skills (1)", profile
+          assert_includes plan.summary, "skipping ~/.pi/agent/auth.json: does not exist on the host", profile
+        end
+      end
+    end
   end
 
   def test_refuses_home_as_repo

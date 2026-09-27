@@ -7,9 +7,10 @@ state. The profile decides what extra reach, if any, the sandbox gets.
 ## `repo`
 
 The default. Repo mounted read/write at `/workspace`; agent state in a named
-volume. Nothing else from `$HOME`, no host container socket. TUI apps need
-nothing special beyond a real PTY. Standard container-to-host networking
-reaches host-published ports — use this when a stack already runs on the host.
+volume. Nothing else from `$HOME` is writable, no host container socket. TUI
+apps need nothing special beyond a real PTY. Standard container-to-host
+networking reaches host-published ports — use this when a stack already runs
+on the host.
 
 The git dir's `hooks/` and `config` (and `config.worktree` files, when
 `extensions.worktreeConfig` is on) are mounted read-only, as is a linked
@@ -17,8 +18,29 @@ worktree's `.git` file, so the agent can't plant code for host git to run.
 Git inside the sandbox can still commit, but commands that write config
 (`git remote add`, `git push -u`) fail there; run them on the host.
 
-**Guarantee:** the agent cannot read `$HOME` (SSH keys, sibling repos) and
-cannot exec against a host container engine.
+**Guarantee:** the agent cannot write outside the repo (or read `$HOME` beyond
+the vetted list below) and cannot exec against a host container engine.
+
+## Forwarded agent config
+
+Whatever agent runs in the image needs its configuration, so a small vetted
+set of paths is forwarded read-only on every launch (`lib/shotgun/harness.rb`
+is the source of truth — this section summarizes its audit):
+
+- pi: `models.json`, `auth.json`, `settings.json`; the skills locations
+  (`~/.agents/skills`, `~/.pi/agent/skills`), `themes/`, `extensions/`,
+  `prompts/`.
+
+`auth.json` is the practicality concession: without it the sandboxed agent
+cannot make a single model call. Everything else on the list is inert
+configuration or instructions. Credentials, SSH keys, git credentials, the
+host agent's sessions and trust decisions, and podman/docker config are
+protected paths and never forwarded. What is not on the list does not go
+over; edits happen there first and are re-audited before forwarding.
+
+Stow-style symlinked skill entries are resolved and mounted individually
+(dangling entries are skipped), and every symlink is checked: a link that
+resolves to `$HOME`, its ancestors, or a protected path refuses the launch.
 
 ## `compose`
 

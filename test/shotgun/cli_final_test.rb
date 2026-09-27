@@ -1,12 +1,19 @@
 require_relative "../test_helper"
+require "fileutils"
 require "open3"
+require "tmpdir"
 
 module Shotgun
   class CliFinalTest < Minitest::Test
     FIXTURES = File.expand_path("../fixtures", __dir__)
 
     def test_pitch_transcript_reproduces
-      out, err, status = Open3.capture3(no_launch_env, exe, File.join(FIXTURES, "plain-repo"))
+      # scratch HOME so the machine's real agent config (~/.pi, ~/.agents)
+      # never leaks into the expected transcript (Harness.forwarding)
+      Dir.mktmpdir do |tmp|
+        home = File.join(tmp, "home")
+        FileUtils.mkdir_p(home)
+        out, err, status = Open3.capture3(no_launch_env.merge("HOME" => home), exe, File.join(FIXTURES, "plain-repo"))
       # runner fails without podman → runtime exit 3, but transcript must be exact first
       assert_equal <<~EXPECTED, out
         detected profile: repo
@@ -16,6 +23,7 @@ module Shotgun
         launching agent…
       EXPECTED
       assert_equal 0, status.exitstatus, err # SHOTGUN_NO_LAUNCH dry-run
+      end
     end
 
     def test_bad_override_exits_2_with_parser_message
