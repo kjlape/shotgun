@@ -113,9 +113,14 @@ class Shotgun::Paths
   end
 
   def self.refuse_protected(abs, home, entry)
-    rel = relative_to(abs, home) or return
-    hit = PROTECTED_DIRS.find { |c| rel == c || rel.start_with?("#{c}/") || c.start_with?("#{rel}/") }
+    hit = protected_hit(abs, home)
     raise Shotgun::Error, "paths: refusing to whitelist a protected path (#{entry.inspect} reaches ~/#{hit})" if hit
+  end
+
+  # @return [String, nil] the PROTECTED_DIRS entry abs is, is under, or contains
+  def self.protected_hit(abs, home)
+    rel = relative_to(abs, home) or return
+    PROTECTED_DIRS.find { |c| rel == c || rel.start_with?("#{c}/") || c.start_with?("#{rel}/") }
   end
 
   # @return [String, nil] abs relative to dir ("" when equal), nil if outside it

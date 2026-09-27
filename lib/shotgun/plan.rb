@@ -4,7 +4,7 @@ Plan = Struct.new(:profile, :argv, :summary, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → Profile.detect → Override.load → Override.resolve
-  # → Paths.expand_and_validate → Paths.mounts → dispatch to Launch.podman_args /
+  # → Paths.expand_and_validate → Paths.mounts → GitDir.mount → dispatch to Launch.podman_args /
   # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
   # → builds summary lines in pitch order.
   # @param repo_dir [String]  @param args [Array<String>] argv to run inside
@@ -18,13 +18,14 @@ class Shotgun::Plan
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     abs = File.expand_path(repo_dir)
+    git_mount = Shotgun::GitDir.mount(abs)
 
     launch = RepoLaunch.new(
       repo_dir: abs,
       state_volume: Shotgun::Slug.state_volume(abs),
       image: nil,
       command: args,
-      extra_mounts: mounts
+      extra_mounts: [*mounts, *([git_mount] if git_mount)]
     )
 
     argv, extra_summary =
@@ -47,6 +48,7 @@ class Shotgun::Plan
       *extra_summary,
       "mounting: #{abs} → /workspace",
       *mounts.map { |host, target| "mounting: #{host} → #{target}" },
+      *(["mounting: #{git_mount[0]} → #{git_mount[1]} (git worktree)"] if git_mount),
       *skipped.map { |entry| "skipping #{entry}: does not exist on the host" },
       "agent state: #{launch.state_volume}",
       "approvals: off",

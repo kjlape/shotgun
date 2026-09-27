@@ -32,6 +32,24 @@ class Shotgun::RunIntegrationTest < Minitest::Test
     end
   end
 
+  def test_git_works_in_a_linked_worktree
+    Dir.mktmpdir do |tmp|
+      main = File.join(tmp, "client")
+      wt = File.join(tmp, "client-feature")
+      git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+      system(*git, "init", "-q", "-b", "main", main, exception: true)
+      system(*git, "-C", main, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
+      system(*git, "-C", main, "worktree", "add", "-q", wt, exception: true)
+
+      script = "git status --short --branch && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m inside"
+      out, err, status = Open3.capture3(exe, "run", wt, "--", "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/## client-feature/, out)
+      log, = Open3.capture2("git", "-C", main, "log", "--format=%s", "client-feature")
+      assert_equal %w[inside init], log.split
+    end
+  end
+
   private
 
   def exe

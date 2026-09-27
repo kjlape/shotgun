@@ -5,7 +5,7 @@ FROM docker.io/library/alpine:3.20
 
 RUN apk add --no-cache \
       podman podman-docker podman-compose \
-      fuse3 shadow curl bash slirp4netns
+      fuse3 shadow curl bash slirp4netns git
 
 # dev user; uid 65535 — must sit OUTSIDE the nested engine's id range (1..65534)
 # and match ComposeLaunch::DEV_UID. The own-uid slot maps here so repo files
