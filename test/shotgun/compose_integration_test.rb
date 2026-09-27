@@ -33,6 +33,17 @@ class Shotgun::ComposeIntegrationTest < Minitest::Test
     end
   end
 
+  def test_docker_api_is_served_on_docker_host
+    Dir.mktmpdir do |dir|
+      File.write File.join(dir, "compose.yml"), "services: {}\n"
+      # Docker-API clients (docker-compose v2, testcontainers) dial DOCKER_HOST
+      script = 'curl -sf --unix-socket "${DOCKER_HOST#unix:}" http://d/_ping'
+      out, err, status = Open3.capture3(exe, "run", dir, "--", "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/OK\z/, out)
+    end
+  end
+
   def test_host_path_mount_fails_inside_sandbox
     Dir.mktmpdir do |dir|
       File.write File.join(dir, "docker-compose.yml"), <<~YML
