@@ -2,7 +2,7 @@
 status: in_progress
 pitched: 2026-09-26
 started: 2026-09-26
-completed: ~
+completed: 2026-09-26
 audited: ~
 slices: slices/shotgun-sandbox-launcher/
 ---
