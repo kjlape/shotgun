@@ -11,7 +11,12 @@ class Shotgun::PlanTest < Minitest::Test
       "compose-repo" => "compose",
       "gui-repo" => "gui",
       "gui-compose-repo" => "gui-compose",
-      "pinned-repo" => "compose"
+      "pinned-repo" => "compose",
+      "cargo-gui-repo" => "gui",
+      "cargo-gui-table-repo" => "gui",
+      "cargo-cli-repo" => "repo",
+      "dockerfile-repo" => "repo",
+      "dockerfile-compose-repo" => "compose"
     }.each do |fixture, expected|
       plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [])
       assert_equal expected, plan.profile, fixture

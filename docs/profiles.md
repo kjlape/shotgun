@@ -22,6 +22,12 @@ any `volumes:` entry can only bind-mount paths that exist inside the sandbox.
 `volumes: ./app:/app` works; `volumes: /home/you/.ssh:/root/.ssh` has nothing
 to mount.
 
+Detected when the repo root has a compose file (`compose.yml`,
+`compose.yaml`, `docker-compose.yml`, `docker-compose.yaml`). A lone
+`Dockerfile`/`Containerfile` doesn't count — it is usually a deploy artifact
+(`rails new` ships one). To build images in the sandbox anyway, pin
+`profile = "compose"` in `.pi-sandbox`.
+
 **Guarantee:** the whitelist survives compose. Accept slightly uglier I/O and
 occasionally flaky file watchers — that trade is in scope, hardening parity
 with a host engine is not.

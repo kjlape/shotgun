@@ -39,20 +39,51 @@ class Shotgun::ScanTest < Minitest::Test
     end
   end
 
-  def test_detects_container_build_files_as_compose
+  def test_lone_container_build_file_is_not_compose
     %w[Containerfile Dockerfile Dockerfile.dev app.Containerfile].each do |name|
       in_tmp_repo do |dir|
         FileUtils.touch File.join(dir, name)
-        assert_equal true, Shotgun::Scan.repo_facts(dir).has_compose_file, name
+        assert_equal false, Shotgun::Scan.repo_facts(dir).has_compose_file, name
       end
     end
   end
 
-  def test_ignores_lookalike_names
+  def test_dockerfile_with_compose_file_is_compose
     in_tmp_repo do |dir|
-      FileUtils.touch File.join(dir, "Dockerfiles.md")
-      FileUtils.touch File.join(dir, "notes-Containerfile")
-      assert_equal false, Shotgun::Scan.repo_facts(dir).has_compose_file
+      FileUtils.touch File.join(dir, "Dockerfile")
+      FileUtils.touch File.join(dir, "compose.yml")
+      assert_equal true, Shotgun::Scan.repo_facts(dir).has_compose_file
+    end
+  end
+
+  def test_detects_gui_crate_in_cargo_toml
+    {
+      "bare key" => %([dependencies]\ngtk = "0.18"\n),
+      "workspace dep" => %([dependencies]\ngtk.workspace = true\n),
+      "dependency table" => %([dependencies.iced]\nversion = "0.12"\n),
+      "target-specific" => %([target.'cfg(unix)'.dependencies]\neframe = "0.27"\n),
+      "target-specific table" => %([target.'cfg(unix)'.dependencies.slint]\nversion = "1"\n),
+      "workspace root" => %([workspace]\nmembers = ["app"]\n\n[workspace.dependencies]\nrelm4 = "0.8"\n),
+      "renamed" => %([dependencies]\nui = { package = "gtk4", version = "0.8" }\n)
+    }.each do |label, toml|
+      in_tmp_repo do |dir|
+        File.write File.join(dir, "Cargo.toml"), toml
+        assert_equal true, Shotgun::Scan.repo_facts(dir).has_gui_markers, label
+      end
+    end
+  end
+
+  def test_non_gui_cargo_toml_has_no_gui_markers
+    in_tmp_repo do |dir|
+      File.write File.join(dir, "Cargo.toml"), %([package]\nname = "gtk-cli-helper"\ndescription = "not gtk"\n\n[dependencies]\nclap = "4"\n)
+      assert_equal false, Shotgun::Scan.repo_facts(dir).has_gui_markers
+    end
+  end
+
+  def test_malformed_cargo_toml_has_no_gui_markers
+    in_tmp_repo do |dir|
+      File.write File.join(dir, "Cargo.toml"), %([dependencies\ngtk = \n)
+      assert_equal false, Shotgun::Scan.repo_facts(dir).has_gui_markers
     end
   end
 

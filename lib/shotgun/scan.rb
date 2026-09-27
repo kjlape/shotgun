@@ -1,17 +1,15 @@
 require_relative "error"
 require_relative "profile"
+require "toml-rb"
 
 class Shotgun::Scan
   COMPOSE_FILES = %w[compose.yml compose.yaml docker-compose.yml docker-compose.yaml].freeze
   GUI_MANIFESTS = %w[package.json Cargo.toml meson.build].freeze
   GUI_DEPS = {
     "package.json" => %w[electron gtk3 gtk4 qt libadwaita wx],
-    "Cargo.toml" => %w[gtk slint iced egui tauri druid relm4]
+    "Cargo.toml" => %w[gtk gtk4 libadwaita slint iced egui eframe tauri druid relm4]
   }.freeze
   GUI_DIRS = %w[data desktop].freeze
-  # container build files suggest compose too: building/running the image
-  # needs the nested engine (Containerfile, Dockerfile, Dockerfile.dev, app.Containerfile)
-  CONTAINERFILE = /\A(?:(?:Container|Docker)file(?:\..+)?|.+\.(?:Container|Docker)file)\z/
   # app-bundle markers: packaging configs that only exist for desktop apps
   BUNDLE_FILES = %w[
     AppImageBuilder.yml AppImageBuilder.yaml
@@ -31,7 +29,9 @@ class Shotgun::Scan
 
     entries = Dir.entries(dir)
 
-    has_compose = entries.any? { |e| COMPOSE_FILES.include?(e) || e.match?(CONTAINERFILE) }
+    # only a compose file counts: a lone Dockerfile/Containerfile is usually a
+    # deploy artifact (rails new ships one); pin profile = "compose" to opt in
+    has_compose = entries.any? { |e| COMPOSE_FILES.include?(e) }
 
     desktop_entry = entries.any? { |e| e.end_with?(".desktop") } ||
       GUI_DIRS.any? do |d|
@@ -44,8 +44,12 @@ class Shotgun::Scan
       next false unless File.file?(path)
       next false unless GUI_DEPS.key?(m)
 
-      content = File.read(path)
-      GUI_DEPS[m].any? { |dep| content.match?(/["']#{Regexp.escape(dep)}["']/) }
+      if m == "Cargo.toml"
+        cargo_deps(path).intersect?(GUI_DEPS[m])
+      else
+        content = File.read(path)
+        GUI_DEPS[m].any? { |dep| content.match?(/["']#{Regexp.escape(dep)}["']/) }
+      end
     end
 
     bundle = BUNDLE_FILES.any? { |f| File.file?(File.join(dir, f)) } || flatpak_manifest?(dir)
@@ -57,6 +61,20 @@ class Shotgun::Scan
       has_gui_markers: has_gui,
       name: File.basename(File.expand_path(dir))
     )
+  end
+
+  # crate names from [dependencies], [workspace.dependencies] and
+  # [target.<cfg>.dependencies], including renamed deps (ui = { package = "gtk4" });
+  # malformed TOML reads as no deps
+  def self.cargo_deps(path)
+    toml = TomlRB.load_file(path)
+    tables = [toml["dependencies"], toml.dig("workspace", "dependencies")]
+    tables += (toml["target"] || {}).values.map { |t| t["dependencies"] if t.is_a?(Hash) }
+    tables.grep(Hash).flat_map do |deps|
+      deps.map { |name, spec| (spec.is_a?(Hash) && spec["package"].is_a?(String)) ? spec["package"] : name }
+    end
+  rescue TomlRB::Error
+    []
   end
 
   def self.flatpak_manifest?(dir)
