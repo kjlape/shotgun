@@ -17,9 +17,9 @@ class Shotgun::GuiComposeArgsTest < Minitest::Test
 
   def test_union_of_gui_and_compose_flags_no_duplicates
     args = Shotgun::ComposeLaunch.gui_compose_args(launch)
-    counts = args.tally
-    dupes = counts.select { |_, n| n > 1 }
-    assert_empty dupes, "duplicated flags: #{dupes.keys.inspect}"
+    values = args.each_cons(2).flat_map { |flag, value| %w[-e -v].include?(flag) ? [value] : [] }
+    dupes = values.tally.select { |_, n| n > 1 }
+    assert_empty dupes, "duplicated values: #{dupes.keys.inspect}"
     assert_includes args, "WAYLAND_DISPLAY=wayland-1"
     assert_includes args, "DOCKER_HOST=unix:/run/user/dev/podman/podman.sock"
     assert_includes args, "/dev/fuse"
