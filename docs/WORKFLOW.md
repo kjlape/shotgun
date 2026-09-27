@@ -1,0 +1,54 @@
+# Development workflow
+
+## Setup
+
+- Ruby ≥ 3.2 and Bundler: `bundle install`. Runtime deps: `toml-rb`. Test deps: `minitest`, `rake`.
+- Rootless Podman, needed only for integration tests and real launches.
+- Agent image, needed only for integration tests and real launches:
+  ```sh
+  podman build -t localhost/shotgun-agent:latest container/
+  ```
+  Rebuild after any change under `container/`.
+
+## Running
+
+```sh
+exe/shotgun detect <repo> [--paths]      # print the detected profile (and whitelisted paths)
+exe/shotgun [--yolo] <repo> [--] [cmd…]  # launch (default cmd: pi)
+SHOTGUN_NO_LAUNCH=1 exe/shotgun <repo> sh # print summary + "would run: podman …" on stderr, no launch
+```
+
+`SHOTGUN_NO_LAUNCH` is the fastest way to see the argv a change produces.
+
+## Testing
+
+```sh
+bundle exec rake                                           # full unit suite (~7s)
+bundle exec ruby -Itest test/shotgun/scan_test.rb          # one file
+bundle exec ruby -Itest test/shotgun/scan_test.rb -n /cargo/  # matching tests
+SHOTGUN_INTEGRATION=1 bundle exec rake                     # also run real podman launches
+```
+
+- Tests live in `test/shotgun/<module>_test.rb`, one file per `lib/shotgun/<module>.rb`. The `cli_*_test.rb` files shell out to `exe/shotgun`.
+- Fixture repos are in `test/fixtures/<scenario>/`. Add a directory there for each new detection or override case.
+- `*_integration_test.rb` skip unless `SHOTGUN_INTEGRATION=1` is set and podman is installed. They need the image built. Run them after changing `launch.rb`, `compose_launch.rb`, `gui_launch.rb`, `runner.rb`, or `container/`.
+- Tests that touch `$HOME`, like the approval, paths and harness tests, point it at a tmpdir. Don't let them touch the real one.
+- Write the test first when fixing an escape. The repro in the matching `bugs/*.md` file usually translates directly into one.
+
+## Making a change
+
+1. Find the file in the table in [ARCHITECTURE.md](ARCHITECTURE.md).
+2. Match the local style. Each public class method has a doc comment with `@param`, `@return` and `@raise`, and the comments explain *why* (kernel, podman or SELinux quirks). Keep those comments accurate when behavior changes.
+3. If what the sandbox can reach changes, update `docs/profiles.md`. If you add forwarded config, update the audit comment in `lib/shotgun/harness.rb`.
+4. Run `bundle exec rake` before committing.
+
+## Commits
+
+- One logical change per commit, with a lowercase imperative subject that describes the behavior, e.g. `mount git hooks and config read-only in the sandbox`.
+- Develop on a branch. Worktrees go under `worktrees/`, which is gitignored.
+
+## Tracking work
+
+- **Bugs:** `bugs/<slug>.md` with a title, `**Severity:** … · **Where:** file:line`, then a description, **Repro**, **Impact**, and **Fix direction**. Delete the file in the commit that fixes the bug.
+- **Enhancements:** `enhancements/<slug>.md` with **Priority**, **Where**, **Scenario**, **Proposal**, and **Open questions**.
+- **Larger features:** use a Shape Up pitch in `pitches/<slug>.md` (frontmatter `status`), broken into vertical slices under `slices/<slug>/` (`00-overview.md` plus numbered slice files).

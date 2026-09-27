@@ -1,0 +1,75 @@
+# Architecture
+
+Shotgun turns a repo directory into one `podman run …` command, then execs it. Almost everything is pure functions that build argv arrays. Only `Runner`, `Approval` (it prompts and writes a file) and `GitDir.guards` (it creates missing hooks/config) touch the outside world.
+
+## Launch pipeline
+
+`exe/shotgun` (the `Shotgun::CLI` module lives there, not in `lib/`) parses args and calls `Plan.for(repo, args)`. `Plan.for` in `lib/shotgun/plan.rb` is the whole pipeline in order:
+
+```
+Scan.repo_facts          repo files → RepoFacts (has_compose_file, has_gui_markers)
+Paths.validate_repo      refuse /, $HOME, home ancestors, protected paths
+Override.load            parse ./.pi-sandbox (TOML: profile, paths)
+Profile.detect           RepoFacts → "repo" | "compose" | "gui" | "gui-compose"
+Override.resolve         a pinned profile wins over detection
+Paths.expand_and_validate  vet .pi-sandbox paths (repo-relative or ~/.dotdir only)
+Approval.request         what .pi-sandbox asks for beyond detection (or nil)
+Paths.mounts             ~/… entries → bind mounts under /home/dev
+Harness.forwarding       vetted agent config → read-only mounts
+GitDir.mount / .guards   worktree common dir; read-only hooks/config
+→ Launch / ComposeLaunch / GUILaunch  build argv for the profile
+→ summary lines
+```
+
+The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt), prints the summary, and calls `Runner.run(argv)`.
+
+## Files
+
+| File | Responsibility | Edit when… |
+|---|---|---|
+| `exe/shotgun` | CLI dispatch: `detect`, `run`, default launch, `--yolo`, exit codes (2 usage/refusal, 3 launch failure) | adding flags or subcommands |
+| `lib/shotgun.rb` | require list | adding a module |
+| `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
+| `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
+| `lib/shotgun/profile.rb` | `PROFILES`, `RepoFacts`, the facts → profile mapping | adding a profile |
+| `lib/shotgun/override.rb` | `.pi-sandbox` parsing and validation | adding an override key |
+| `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS` | changing anything a mount can reach |
+| `lib/shotgun/approval.rb` | approval requests, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
+| `lib/shotgun/harness.rb` | vetted list of host agent config forwarded read-only (with audit notes) | forwarding new agent config |
+| `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config guards | git-related escapes |
+| `lib/shotgun/launch.rb` | base `repo` argv: keep-id userns, `/workspace`, state volume, `-i`/`-t` | changing base mounts or flags |
+| `lib/shotgun/compose_launch.rb` | nested-engine argv: uid/gid maps, fuse, tun, seccomp, `DOCKER_HOST`; `gui_compose_args` | nested Podman issues |
+| `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
+| `lib/shotgun/runner.rb` | spawns podman on the inherited TTY; `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
+| `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
+| `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, `dev` user uid 65535 | changing the sandbox userland |
+| `container/{storage,containers}.conf` | nested engine: vfs storage, slirp4netns networking | nested engine config |
+| `container/entrypoint.sh` | starts the nested podman API socket when `DOCKER_HOST` is set | — |
+
+## How profiles compose
+
+Each profile layer inserts flags before the image name in the argv the layer below produced:
+
+- `repo`: `Launch.podman_args`
+- `compose`: `repo` with `--userns=keep-id` swapped for explicit `UID_MAPS`, plus devices, seccomp/unmask, and `DOCKER_HOST`
+- `gui`: `repo` plus the Wayland env and socket mount
+- `gui-compose`: `compose` plus the `gui` extras, deduplicated
+
+Tests pin argv shape, so check flag ordering when you change these.
+
+## Invariants (don't break these)
+
+- The only read/write host mounts are the repo (`/workspace`, `:Z`), the named state volume (`/home/dev/.pi`), and `~/.dotdir` paths the user approved.
+- No host container socket, ever. Compose talks only to the nested engine.
+- `.pi-sandbox` lives in the writable workspace, so it's untrusted. Anything beyond detection goes through `Approval`.
+- Every path, including forwarded config and symlink targets, is checked with `Paths.home_exposure` and `Paths.protected_hit`.
+- UID 65535 has to match in three places: `Launch::AGENT_UID`, `ComposeLaunch::DEV_UID`, and the Containerfile. The comment block in `compose_launch.rb` explains why.
+- Errors are raised as `Shotgun::Error` (`lib/shotgun/error.rb`). The CLI prints them as `shotgun: <msg>`.
+
+## Other docs
+
+- `docs/profiles.md`: user-facing guarantees and override syntax
+- `idea.md`: the original design rationale (why nested Podman, why no host socket)
+- `bugs/`: known sandbox escapes and bugs, with repro and fix direction
+- `enhancements/`: proposed features
+- `pitches/` and `slices/`: Shape Up planning history for the initial build
