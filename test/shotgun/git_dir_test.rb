@@ -135,4 +135,66 @@ class Shotgun::GitDirTest < Minitest::Test
     assert_operator binds.index("#{common}/hooks:#{common}/hooks:ro"), :>, at
     assert_operator binds.index("#{common}/config:#{common}/config:ro"), :>, at
   end
+
+  def test_head
+    head = IO.popen(["git", "-C", @main, "rev-parse", "HEAD"], &:read).strip
+    assert_match(/\A\h{40}\z/, head)
+    assert_equal head, Shotgun::GitDir.head(@main)
+
+    empty = File.join(@tmp, "empty")
+    git("init", "-q", empty)
+    error = assert_raises(Shotgun::Error) { Shotgun::GitDir.head(empty) }
+    assert_match(/git = true needs a git repo with at least one commit/, error.message)
+
+    plain = File.join(@tmp, "plain")
+    FileUtils.mkdir_p(plain)
+    assert_raises(Shotgun::Error) { Shotgun::GitDir.head(plain) }
+    # a subdirectory of a repo is not a repo of its own
+    sub = File.join(@main, "sub")
+    FileUtils.mkdir_p(sub)
+    assert_raises(Shotgun::Error) { Shotgun::GitDir.head(sub) }
+  end
+
+  def test_identity
+    with_env("GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_SYSTEM" => "/dev/null", "GIT_CONFIG_NOSYSTEM" => "1") do
+      assert_equal({name: nil, email: nil}, Shotgun::GitDir.identity(@main))
+      git("-C", @main, "config", "user.email", "local@example.com")
+      assert_equal({name: nil, email: "local@example.com"}, Shotgun::GitDir.identity(@main))
+      git("-C", @main, "config", "user.name", "Local Dev")
+      assert_equal({name: "Local Dev", email: "local@example.com"}, Shotgun::GitDir.identity(@main))
+      git("-C", @main, "config", "user.name", "")
+      assert_nil Shotgun::GitDir.identity(@main)[:name]
+    end
+  end
+
+  def test_mount_under_host_root
+    wt = File.join(@tmp, "client-feature")
+    git("-C", @main, "worktree", "add", "-q", wt)
+    common = File.join(@main, ".git")
+    # an absolute gitdir: line stays where it is, under any root
+    assert_equal [common, common], Shotgun::GitDir.mount(wt, root: "/host")
+
+    rel = File.join(@tmp, "client-rel")
+    git("-C", @main, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", rel)
+    if File.read(File.join(rel, ".git")).include?("gitdir: ..")
+      assert_equal [common, "/client/.git"], Shotgun::GitDir.mount(rel, root: "/host")
+      # a deeper root translates the relative path under it
+      assert_equal [common, "/sandbox/client/.git"], Shotgun::GitDir.mount(rel, root: "/sandbox/host")
+    end
+
+    repo = File.join(@tmp, "odd")
+    FileUtils.mkdir_p(repo)
+    File.write(File.join(repo, ".git"), "gitdir: #{@tmp}\n")
+    assert_raises(Shotgun::Error) { Shotgun::GitDir.mount(repo, root: "/host") }
+  end
+
+  private
+
+  def with_env(vars)
+    old = vars.to_h { |k, _| [k, ENV[k]] }
+    vars.each { |k, v| ENV[k] = v }
+    yield
+  ensure
+    old.each { |k, v| ENV[k] = v }
+  end
 end

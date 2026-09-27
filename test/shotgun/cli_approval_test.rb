@@ -65,6 +65,7 @@ module Shotgun
     end
 
     def test_git_grant_needs_approval_before_launch
+      git_init(@repo)
       File.write(File.join(@repo, ".pi-sandbox"), "git = true\n")
       out, err, status = Open3.capture3(env, exe, @repo)
       assert_equal 2, status.exitstatus
@@ -72,14 +73,16 @@ module Shotgun
       assert_match(%r{^  git: host repo read-only at /host, agent commits in a private clone at /workspace$}, err)
       assert_match(/not approved/, err)
       refute_match(/would run/, err)
+      refute File.exist?(File.join(@home, ".config", "shotgun", "sessions")), "no session record before approval"
     end
 
     def test_git_grant_launches_with_yolo
+      git_init(@repo)
       File.write(File.join(@repo, ".pi-sandbox"), "git = true\n")
       out, err, status = Open3.capture3(env, exe, "--yolo", @repo, "echo", "hi")
       assert_equal 0, status.exitstatus, err
       assert_match(/detected profile: repo/, out)
-      assert_match(/would run: .* echo hi$/, err)
+      assert_match(/would run: .* shotgun-setup echo hi$/m, err)
     end
 
     def test_detect_refuses_git_on_a_compose_repo
@@ -91,6 +94,12 @@ module Shotgun
     end
 
     private
+
+    def git_init(repo)
+      git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+      system(*git, "init", "-q", "-b", "main", repo, exception: true)
+      system(*git, "-C", repo, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
+    end
 
     def env
       {"SHOTGUN_NO_LAUNCH" => "1", "HOME" => @home}

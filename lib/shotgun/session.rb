@@ -1,0 +1,154 @@
+require_relative "error"
+require_relative "paths"
+require_relative "slug"
+require_relative "harness"
+require "fileutils"
+require "json"
+require "securerandom"
+require "shellwords"
+require "time"
+
+# A git-mode session (.pi-sandbox `git = true`): the agent works in a private
+# clone of the read-only host checkout, in a named volume of its own, on the
+# branch shotgun/<id>. The host keeps one record per session so a later
+# `shotgun deliver` knows where the work is and where it started.
+class Shotgun::Session
+  DIR = File.join(".config", "shotgun", "sessions") # under $HOME; see Paths::PROTECTED_DIRS
+  LABEL = "shotgun.session"
+  KEYS = %w[id repo volume branch base started delivered].freeze
+
+  # Not an authorship marker (see the pitch's No Gos): only a default so the
+  # agent's first commit can't fail with "unable to auto-detect email address"
+  # when the host has no identity configured.
+  FALLBACK_NAME = "shotgun"
+  FALLBACK_EMAIL = "shotgun@localhost.invalid"
+
+  # Unique to the second plus 16 random bits, so parallel launches in the
+  # same second still get different branches: "20260927-084215-k3f9".
+  # @param time [Time]  @param suffix [String] 4 hex chars (SecureRandom.hex(2))
+  # @return [String]
+  def self.id(time = Time.now, suffix = SecureRandom.hex(2))
+    "#{time.strftime("%Y%m%d-%H%M%S")}-#{suffix}"
+  end
+
+  # @param id [String]  @return [String] "shotgun/<id>"
+  def self.branch(id)
+    "shotgun/#{id}"
+  end
+
+  # One volume per session, named after the repo's state volume, so sessions
+  # never share a clone: "shotgun-clientrails-a1b2c3-20260927-084215-k3f9".
+  # @param repo_dir [String]  @param id [String]
+  # @return [String]
+  def self.volume(repo_dir, id)
+    "#{Shotgun::Slug.state_volume(repo_dir)}-#{id}"
+  end
+
+  # Records live on the host under ~/.config/shotgun (a PROTECTED_DIRS entry)
+  # so the agent can't edit base or delivered, or point a record at another
+  # volume.
+  # @param repo_dir [String]  @param home [String]
+  # @return [String] ~/.config/shotgun/sessions/<Slug.state_volume(repo_dir)>
+  def self.dir(repo_dir, home: Shotgun::Paths.home)
+    File.join(home, DIR, Shotgun::Slug.state_volume(repo_dir))
+  end
+
+  # @param repo_dir [String]  @param id [String]
+  # @param base [String] full SHA of the host HEAD at launch; deliver counts
+  #   the agent's commits from here
+  # @param started [Time]
+  # @return [Hash] {"id", "repo", "volume", "branch", "base", "started" (iso8601), "delivered" => false}
+  def self.new_record(repo_dir, id:, base:, started: Time.now)
+    abs = File.expand_path(repo_dir)
+    {
+      "id" => id,
+      "repo" => abs,
+      "volume" => volume(abs, id),
+      "branch" => branch(id),
+      "base" => base,
+      "started" => started.iso8601,
+      "delivered" => false
+    }
+  end
+
+  # Writes record to <dir>/<id>.json atomically (tmp + rename, 0600; dir
+  # 0700), like Approval.save, so a reader never sees half a record.
+  # @param dir [String] from Session.dir  @param record [Hash]
+  # @return [String] the record's path
+  # @raise [Shotgun::Error] when the record can't be written
+  def self.write(dir, record)
+    FileUtils.mkdir_p(dir, mode: 0o700)
+    path = File.join(dir, "#{record.fetch("id")}.json")
+    tmp = "#{path}.#{Process.pid}.tmp"
+    File.write(tmp, JSON.pretty_generate(record) + "\n", perm: 0o600)
+    File.rename(tmp, path)
+    path
+  rescue SystemCallError => e
+    raise Shotgun::Error, "cannot write session record in #{dir}: #{e.message}"
+  end
+
+  # @param dir [String] from Session.dir
+  # @return [Array<Hash>] every parseable record in dir, newest "started" first;
+  #   malformed files and records missing a key are skipped; [] when dir is absent
+  def self.all(dir)
+    records = Dir.glob(File.join(dir, "*.json")).filter_map do |path|
+      record = JSON.parse(File.read(path))
+      record if record.is_a?(Hash) && KEYS.all? { |k| record.key?(k) }
+    rescue JSON::ParserError, SystemCallError
+      nil
+    end
+    records.sort_by { |r| r["started"].to_s }.reverse
+  end
+
+  # Sessions ready for delivery: not delivered and not running. Pure; the
+  # running ids come from running_ids. Shared by deliver and the launch
+  # notice, which is why it lives here.
+  # @param records [Array<Hash>]  @param running [Array<String>] session ids
+  # @return [Array<Hash>]
+  def self.pending(records, running:)
+    records.reject { |r| r["delivered"] || running.include?(r["id"]) }
+  end
+
+  # Ids of containers still carrying the session label. A session whose
+  # launcher was killed still counts as running while its container lives,
+  # and as ended once it's gone (the container runs with --rm), so the
+  # launcher never has to write an "ended" mark.
+  # @return [Array<String>]
+  # @raise [Shotgun::Error] "podman is not installed" (same as Runner), or when
+  #   podman ps fails: guessing "nothing running" could deliver half a session
+  def self.running_ids
+    out = IO.popen(["podman", "ps", "--filter", "label=#{LABEL}",
+                    "--format", "{{index .Labels \"#{LABEL}\"}}"], err: File::NULL, &:read)
+    raise Shotgun::Error, "podman ps failed; can't tell which sessions are still running" unless $?.success?
+
+    out.split("\n").map(&:strip).reject(&:empty?).uniq
+  rescue Errno::ENOENT
+    raise Shotgun::Error, "podman is not installed"
+  end
+
+  # Wraps the agent command so the clone exists before the agent starts:
+  # clone /host (read-only) into the session volume at /workspace, switch to
+  # shotgun/<id> at the launch-time base, and give the clone an identity.
+  # --no-hardlinks because /host is read-only and on another filesystem
+  # anyway; --no-checkout because switch checks out base right after. The
+  # values are Shellwords-escaped into the script; the command goes through
+  # "$@" untouched. name/email come from GitDir.identity, read on the host
+  # (values only, never a mount); nil falls back to FALLBACK_NAME/EMAIL.
+  # @param id [String]  @param base [String] 40-hex SHA
+  # @param name [String, nil]  @param email [String, nil]
+  # @param command [Array<String>] the agent command; empty → [Harness::AGENT]
+  # @return [Array<String>]
+  def self.setup_command(id:, base:, name:, email:, command:)
+    command = [Shotgun::Harness::AGENT] if command.nil? || command.empty?
+    script = <<~SH
+      set -e
+      git clone --quiet --no-checkout --no-hardlinks /host /workspace
+      cd /workspace
+      git switch --quiet -c #{Shellwords.escape(branch(id))} #{Shellwords.escape(base)}
+      git config user.name #{Shellwords.escape(name || FALLBACK_NAME)}
+      git config user.email #{Shellwords.escape(email || FALLBACK_EMAIL)}
+      exec "$@"
+    SH
+    ["sh", "-c", script, "shotgun-setup", *command]
+  end
+end

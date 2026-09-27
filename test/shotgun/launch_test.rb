@@ -78,4 +78,27 @@ class Shotgun::LaunchTest < Minitest::Test
     assert_includes args, "localhost/shotgun-agent:latest"
     refute_includes args, "--"
   end
+
+  def test_workspace_volume_args
+    l = launch
+    l.workspace_volume = "shotgun-client-abc123-20260927-084215-abcd"
+    l.labels = {"shotgun.session" => "20260927-084215-abcd"}
+    args = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(l) }
+    assert_equal [
+      "podman", "run", "--rm", "-i", "--userns=keep-id:uid=65535,gid=65535",
+      "-v", "/home/kjlape/dev/client:/host:ro,z",
+      "-v", "shotgun-client-abc123-20260927-084215-abcd:/workspace",
+      "--label", "shotgun.session=20260927-084215-abcd",
+      "-v", "shotgun-client-abc123:/home/dev/.pi",
+      "-w", "/workspace",
+      "localhost/shotgun-agent:latest",
+      "echo", "hi"
+    ], args
+    refute(args.any? { |a| a.end_with?(":/workspace:Z") })
+
+    # unset: today's argv
+    plain = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(launch) }
+    assert_includes plain, "/home/kjlape/dev/client:/workspace:Z"
+    refute_includes plain, "--label"
+  end
 end

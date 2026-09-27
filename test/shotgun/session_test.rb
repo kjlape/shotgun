@@ -1,0 +1,122 @@
+require_relative "../test_helper"
+require "fileutils"
+require "json"
+require "tmpdir"
+
+class Shotgun::SessionTest < Minitest::Test
+  def setup
+    @tmp = File.realpath(Dir.mktmpdir)
+    @home = File.join(@tmp, "home")
+    @repo = File.join(@tmp, "client")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+  end
+
+  def test_id_format_and_uniqueness
+    time = Time.new(2026, 9, 27, 8, 42, 15)
+    assert_equal "20260927-084215-k3f9", Shotgun::Session.id(time, "k3f9")
+    assert_match(/\A\d{8}-\d{6}-\h{4}\z/, Shotgun::Session.id)
+    refute_equal Shotgun::Session.id(time, "0001"), Shotgun::Session.id(time, "0002")
+  end
+
+  def test_names_derive_from_the_id_and_the_repo
+    id = "20260927-084215-abcd"
+    assert_equal "shotgun/#{id}", Shotgun::Session.branch(id)
+    assert_equal "#{Shotgun::Slug.state_volume(@repo)}-#{id}", Shotgun::Session.volume(@repo, id)
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    assert_equal File.join(@home, ".config", "shotgun", "sessions", Shotgun::Slug.state_volume(@repo)), dir
+    assert Shotgun::Paths.protected_hit(dir, @home), "records must sit where the sandbox can't reach"
+  end
+
+  def test_record_round_trip
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    assert_equal [], Shotgun::Session.all(dir)
+
+    old = Shotgun::Session.new_record(@repo, id: "20260927-084215-aaaa", base: "a" * 40,
+                                             started: Time.new(2026, 9, 27, 8, 42, 15))
+    new = Shotgun::Session.new_record(@repo, id: "20260927-114002-bbbb", base: "b" * 40,
+                                             started: Time.new(2026, 9, 27, 11, 40, 2))
+    assert_equal({"id" => "20260927-084215-aaaa", "repo" => @repo,
+                  "volume" => Shotgun::Session.volume(@repo, "20260927-084215-aaaa"),
+                  "branch" => "shotgun/20260927-084215-aaaa", "base" => "a" * 40,
+                  "started" => Time.new(2026, 9, 27, 8, 42, 15).iso8601, "delivered" => false}, old)
+    path = Shotgun::Session.write(dir, old)
+    Shotgun::Session.write(dir, new)
+    assert_equal File.join(dir, "20260927-084215-aaaa.json"), path
+    assert_equal 0o600, File.stat(path).mode & 0o777
+    assert_equal 0o700, File.stat(dir).mode & 0o777
+
+    File.write(File.join(dir, "broken.json"), "{nope")
+    File.write(File.join(dir, "array.json"), "[]")
+    File.write(File.join(dir, "nobase.json"), JSON.generate(old.reject { |k, _| k == "base" }))
+    assert_equal [new, old], Shotgun::Session.all(dir)
+  end
+
+  def test_pending
+    records = [
+      {"id" => "a", "delivered" => false},
+      {"id" => "b", "delivered" => true},
+      {"id" => "c", "delivered" => false}
+    ]
+    assert_equal %w[a c], Shotgun::Session.pending(records, running: []).map { |r| r["id"] }
+    assert_equal %w[a], Shotgun::Session.pending(records, running: %w[c x]).map { |r| r["id"] }
+  end
+
+  def test_setup_command
+    base = "c" * 40
+    argv = Shotgun::Session.setup_command(id: "20260927-084215-abcd", base: base,
+                                          name: "O'Brien Dev", email: "ob@example.com", command: ["echo", "hi"])
+    assert_equal ["sh", "-c"], argv.first(2)
+    script = argv[2]
+    assert_equal ["shotgun-setup", "echo", "hi"], argv[3..]
+    assert_match(/^set -e$/, script)
+    assert_includes script, "git clone --quiet --no-checkout --no-hardlinks /host /workspace"
+    assert_includes script, "git switch --quiet -c shotgun/20260927-084215-abcd #{base}"
+    assert_includes script, "git config user.name O\\'Brien\\ Dev"
+    assert_includes script, "git config user.email ob@example.com"
+    assert_equal %(exec "$@"), script.lines.last.strip
+
+    # the escaped name survives a real shell
+    out = IO.popen(["sh", "-c", "set -- #{script[/user\.name (.+)$/, 1]}; printf %s \"$1\""], &:read)
+    assert_equal "O'Brien Dev", out
+
+    fallback = Shotgun::Session.setup_command(id: "x", base: base, name: nil, email: nil, command: [])
+    assert_includes fallback[2], "git config user.name #{Shotgun::Session::FALLBACK_NAME}"
+    assert_includes fallback[2], "git config user.email #{Shotgun::Session::FALLBACK_EMAIL}"
+    assert_equal ["shotgun-setup", "pi"], fallback[3..]
+  end
+
+  def test_running_ids_reads_the_session_label
+    bin = File.join(@tmp, "bin")
+    FileUtils.mkdir_p(bin)
+    fake = File.join(bin, "podman")
+    File.write(fake, "#!/bin/sh\necho \"$*\" > #{@tmp}/args\nprintf 'a\\n\\nb\\na\\n'\n")
+    File.chmod(0o755, fake)
+    with_path(bin) { assert_equal %w[a b], Shotgun::Session.running_ids }
+    assert_match(/ps --filter label=shotgun.session --format \{\{index .Labels "shotgun.session"\}\}/,
+                 File.read(File.join(@tmp, "args")))
+
+    File.write(fake, "#!/bin/sh\nexit 125\n")
+    error = with_path(bin) { assert_raises(Shotgun::Error) { Shotgun::Session.running_ids } }
+    assert_match(/podman ps failed/, error.message)
+  end
+
+  def test_running_ids_without_podman
+    Dir.mktmpdir do |empty|
+      error = with_path(empty) { assert_raises(Shotgun::Error) { Shotgun::Session.running_ids } }
+      assert_match(/podman is not installed/, error.message)
+    end
+  end
+
+  private
+
+  def with_path(dir)
+    old = ENV["PATH"]
+    ENV["PATH"] = dir
+    yield
+  ensure
+    ENV["PATH"] = old
+  end
+end

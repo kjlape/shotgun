@@ -136,8 +136,52 @@ class Shotgun::PlanTest < Minitest::Test
     assert_nil Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), []).request
     request = Shotgun::Plan.for(File.join(FIXTURES, "pinned-repo"), []).request
     assert_equal ["profile: compose (pinned; detected: repo)"], request.lines
-    request = Shotgun::Plan.for(File.join(FIXTURES, "override_git"), []).request
-    assert_equal ["profile: repo (detected)", Shotgun::Approval::GIT_LINE], request.lines
+    Dir.mktmpdir do |tmp|
+      repo = git_fixture(tmp)
+      request = Shotgun::Plan.for(repo, []).request
+      assert_equal ["profile: repo (detected)", Shotgun::Approval::GIT_LINE], request.lines
+    end
+  end
+
+  def test_git_mode_mounts_and_summary
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(repo, ["echo", "hi"])
+        session = plan.session
+        id = session["id"]
+        head = IO.popen(["git", "-C", repo, "rev-parse", "HEAD"], &:read).strip
+        assert_equal head, session["base"]
+        assert_equal false, session["delivered"]
+        assert_equal "#{Shotgun::Slug.state_volume(repo)}-#{id}", session["volume"]
+
+        joined = plan.argv.join(" ")
+        assert_includes plan.argv, "#{repo}:/host:ro,z"
+        assert_includes plan.argv, "#{session["volume"]}:/workspace"
+        assert_includes plan.argv, "shotgun.session=#{id}"
+        refute_includes joined, ":/workspace:Z"
+        refute_includes joined, "/.git/hooks", "no GitDir.guards binds in git mode"
+        refute_includes joined, "/.git:/workspace/.git"
+        # the agent command runs after the clone setup
+        assert_equal ["shotgun-setup", "echo", "hi"], plan.argv.last(3)
+
+        assert_includes plan.summary, "read-only: #{repo} → /host"
+        assert_includes plan.summary, "private clone: session #{id} → /workspace (branch shotgun/#{id})"
+        refute(plan.summary.any? { |l| l.start_with?("mounting: #{repo}") })
+        refute_includes plan.summary, "read-only: git hooks and config"
+        refute File.exist?(Shotgun::Session.dir(repo)), "the record is written by the CLI, after approval"
+
+        # without git the plan is today's
+        File.write(File.join(repo, ".pi-sandbox"), "git = false\n")
+        plain = Shotgun::Plan.for(repo, ["echo", "hi"])
+        assert_nil plain.session
+        assert_includes plain.argv, "#{repo}:/workspace:Z"
+        assert_includes plain.summary, "mounting: #{repo} → /workspace"
+        assert_includes plain.summary, "read-only: git hooks and config"
+        assert_equal ["echo", "hi"], plain.argv.last(2)
+      end
+    end
   end
 
   def test_bad_override_propagates_with_key_named
@@ -148,6 +192,16 @@ class Shotgun::PlanTest < Minitest::Test
   end
 
   private
+
+  # A copy of the override_git fixture as a git repo with one commit.
+  def git_fixture(tmp)
+    repo = File.join(File.realpath(tmp), "gitrepo")
+    FileUtils.cp_r(File.join(FIXTURES, "override_git"), repo)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    system(*git, "init", "-q", "-b", "main", repo, exception: true)
+    system(*git, "-C", repo, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
+    repo
+  end
 
   def with_env(vars)
     old = vars.to_h { |k, _| [k, ENV[k]] }

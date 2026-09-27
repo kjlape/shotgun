@@ -100,7 +100,13 @@ module Shotgun
       nil
     end
 
+    # Writes git mode's session record first (after approval, and under
+    # SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must know about
+    # every session volume a launch could have put commits in.
     def self.launch_plan(plan)
+      if (record = plan.session)
+        Shotgun::Session.write(Shotgun::Session.dir(record["repo"]), record)
+      end
       Shotgun::Runner.run(plan.argv)
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"

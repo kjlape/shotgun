@@ -17,6 +17,8 @@ Approval.request         what .pi-sandbox asks for beyond detection (or nil)
 Paths.mounts             ~/… entries → bind mounts under /home/dev
 Harness.forwarding       vetted agent config → read-only mounts
 GitDir.mount / .guards   worktree common dir; read-only hooks/config
+  (git = true: GitDir.mount under /host, read-only; no guards;
+   Session id/record, GitDir.head/identity, Session.setup_command)
 → Launch / ComposeLaunch / GUILaunch  build argv for the profile
 → summary lines
 ```
@@ -41,6 +43,7 @@ The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt)
 | `lib/shotgun/compose_launch.rb` | nested-engine argv: uid/gid maps, fuse, tun, seccomp, `DOCKER_HOST`; `gui_compose_args` | nested Podman issues |
 | `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
 | `lib/shotgun/runner.rb` | spawns podman on the inherited TTY; `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
+| `lib/shotgun/session.rb` | git mode (`git = true`): session ids, branch and volume names, host-side records under `~/.config/shotgun/sessions/`, pending/running sessions, the pre-agent clone script | changing git-mode sessions or delivery inputs |
 | `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
 | `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, `dev` user uid 65535 | changing the sandbox userland |
 | `container/{storage,containers}.conf` | nested engine: vfs storage, slirp4netns networking | nested engine config |
@@ -60,6 +63,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 ## Invariants (don't break these)
 
 - The only read/write host mounts are the repo (`/workspace`, `:Z`), the named state volume (`/home/dev/.pi`), and `~/.dotdir` paths the user approved.
+- In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes the session record after approval and before launch.
 - No host container socket, ever. Compose talks only to the nested engine.
 - `.pi-sandbox` lives in the writable workspace, so it's untrusted. Anything beyond detection goes through `Approval`.
 - Every path, including forwarded config and symlink targets, is checked with `Paths.home_exposure` and `Paths.protected_hit`.

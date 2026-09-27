@@ -2,7 +2,11 @@ require_relative "error"
 
 # extra_mounts: [[host_path, container_path(, options)], ...] from Paths.mounts
 #   and GitDir; options default to "z"
-RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts, keyword_init: true)
+# workspace_volume: git mode's per-session volume (Session.volume); when set,
+#   the repo is bound read-only at /host and this volume is /workspace
+# labels: {key => value} container labels, e.g. {Session::LABEL => id}
+RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts,
+                        :workspace_volume, :labels, keyword_init: true)
 
 class Shotgun::Launch
   DEFAULT_IMAGE = "localhost/shotgun-agent:latest"
@@ -19,6 +23,10 @@ class Shotgun::Launch
   #   other sandboxes; GitDir.guards pass their own (ro/rw, no relabel).
   #   -i always, so piped stdin and its EOF reach the command; -t only when
   #   both stdin and stdout are TTYs (podman refuses a tty on a piped stdin).
+  #   Git mode (workspace_volume set) swaps the repo bind for
+  #   -v <repo_dir>:/host:ro,z -v <workspace_volume>:/workspace [--label k=v]:
+  #   nothing of the host repo is writable, and the shared z (not Z) keeps
+  #   parallel sessions on one repo from relabeling each other out of it.
   # @param launch [RepoLaunch]
   # @return [Array<String>]
   def self.podman_args(launch)
@@ -28,7 +36,7 @@ class Shotgun::Launch
     flags << "-t" if interactive?
     args = [
       "podman", "run", *flags, KEEP_ID,
-      "-v", "#{repo}:/workspace:Z",
+      *workspace_args(repo, launch),
       "-v", "#{launch.state_volume}:/home/dev/.pi",
       *(launch.extra_mounts || []).flat_map { |host, target, opts = "z"| ["-v", "#{host}:#{target}:#{opts}"] },
       "-w", "/workspace",
@@ -40,6 +48,14 @@ class Shotgun::Launch
       args.concat(launch.command)
     end
     args
+  end
+
+  # @return [Array<String>] the /workspace (and in git mode /host) mounts and labels
+  def self.workspace_args(repo, launch)
+    return ["-v", "#{repo}:/workspace:Z"] unless launch.workspace_volume
+
+    ["-v", "#{repo}:/host:ro,z", "-v", "#{launch.workspace_volume}:/workspace",
+     *(launch.labels || {}).flat_map { |k, v| ["--label", "#{k}=#{v}"] }]
   end
 
   # True when the run is interactive (both ends are TTYs)

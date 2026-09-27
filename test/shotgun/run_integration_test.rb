@@ -2,6 +2,7 @@ require_relative "../test_helper"
 require "open3"
 require "fileutils"
 require "tmpdir"
+require "json"
 
 class Shotgun::RunIntegrationTest < Minitest::Test
   def setup
@@ -88,6 +89,50 @@ class Shotgun::RunIntegrationTest < Minitest::Test
       assert_equal hooks, Dir.children(File.join(main, ".git", "hooks")).sort
       config, = Open3.capture2("git", "-C", main, "config", "--list", "--local")
       refute_match(/fsmonitor/, config)
+    end
+  end
+
+  # git = true: the host checkout is read-only at /host and the agent commits
+  # in its own clone on shotgun/<id>, in a volume that outlives the container
+  def test_git_mode_commits_land_in_the_session_volume_only
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      repo = File.join(tmp, "client")
+      FileUtils.mkdir_p(home)
+      git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+      system(*git, "init", "-q", "-b", "main", repo, exception: true)
+      File.write(File.join(repo, ".pi-sandbox"), "git = true\n")
+      system(*git, "-C", repo, "add", ".pi-sandbox", exception: true)
+      system(*git, "-C", repo, "commit", "-q", "-m", "init", exception: true)
+      refs = IO.popen(["git", "-C", repo, "show-ref"], &:read)
+
+      script = <<~SH
+        touch /host/x 2>/dev/null && exit 10
+        git -C /host commit -q --allow-empty -m x 2>/dev/null && exit 11
+        test -f /workspace/.pi-sandbox || exit 12
+        git commit -q --allow-empty -m agent || exit 13
+        git rev-parse --abbrev-ref HEAD
+      SH
+      out, err, status = Open3.capture3({"HOME" => home}, exe, "--yolo", repo, "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+
+      record = JSON.parse(File.read(Dir.glob(File.join(Shotgun::Session.dir(repo, home: home), "*.json")).first))
+      begin
+        assert_match(%r{^shotgun/#{record["id"]}$}, out)
+        mountpoint, err, status = Open3.capture3("podman", "volume", "inspect", "--format", "{{.Mountpoint}}", record["volume"])
+        assert_equal 0, status.exitstatus, err
+        # the volume's parent dir belongs to a subordinate uid (mode 0700), so
+        # the host user reaches the clone only inside podman's user namespace
+        log, = Open3.capture2("podman", "unshare", "git", "--git-dir", File.join(mountpoint.strip, ".git"),
+                              "log", "-1", "--format=%s", record["branch"])
+        assert_equal "agent", log.strip
+        assert_equal refs, IO.popen(["git", "-C", repo, "show-ref"], &:read), "host refs unchanged"
+        refute File.exist?(File.join(repo, "x"))
+      ensure
+        system("podman", "volume", "rm", "-f", record["volume"], Shotgun::Slug.state_volume(repo),
+               out: File::NULL, err: File::NULL)
+      end
     end
   end
 

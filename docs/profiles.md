@@ -21,6 +21,35 @@ Git inside the sandbox can still commit, but commands that write config
 **Guarantee:** the agent cannot write outside the repo (or read `$HOME` beyond
 the vetted list below) and cannot exec against a host container engine.
 
+### `repo` with `git = true`
+
+A repo can ask for git mode in `.pi-sandbox` (`git = true`). Like a profile
+pin, it needs your one-time approval before launch, and it is refused on any
+profile but `repo`. In git mode the sandbox is laid out differently:
+
+- **`/host` is your checkout, read-only.** The working tree and its git data
+  (and a linked worktree's common git dir) are all read-only, so the agent
+  can read history, branches and your uncommitted files but can't write,
+  delete or plant anything there. Nothing is pinned piecemeal: none of the
+  host repo is writable.
+- **`/workspace` is the agent's private clone,** in a named volume of its own
+  (`<state volume>-<session id>`), new on every launch. It starts at the
+  commit your checkout had at launch, on the branch `shotgun/<session id>`,
+  with the `user.name`/`user.email` your own commits in this repo would get
+  (or a `shotgun` placeholder when you have none). `origin` is `/host`.
+- **Work reaches your repo only as commits, through `shotgun deliver`.** The
+  agent's edits don't show up live in your checkout, and its uncommitted
+  files stay in the session volume.
+
+Shotgun keeps a record of each session (its volume, branch and starting
+commit) under `~/.config/shotgun/sessions/`, a protected path the sandbox
+can never reach, so the agent can't forge where its work started or whether
+it was delivered. Session volumes outlive the session; shotgun doesn't clean
+them up.
+
+**Guarantee:** a git-mode sandbox cannot write any part of the host repo,
+working tree or git data included.
+
 ## Forwarded agent config
 
 Whatever agent runs in the image needs its configuration, so a small vetted

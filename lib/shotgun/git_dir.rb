@@ -11,15 +11,17 @@ class Shotgun::GitDir
   # the path the .git file names, so mount the common dir there. It is the
   # same repository, never a sibling one.
   # @param repo_dir [String] absolute repo path
+  # @param root [String] where the repo sits in the sandbox: /workspace, or
+  #   /host in git mode; a relative gitdir: line is translated against it
   # @return [Array(String, String), nil] [host, container] bind, or nil when
   #   .git is a directory, absent, or points inside the repo
   # @raise [Shotgun::Error] on a malformed .git file or a git dir that would
   #   expose $HOME or a protected path
-  def self.mount(repo_dir)
+  def self.mount(repo_dir, root: WORKSPACE)
     dotgit = File.join(repo_dir, ".git")
     return nil unless File.file?(dotgit)
 
-    host, container = common_dir(dotgit)
+    host, container = common_dir(dotgit, root: root)
     return nil if Shotgun::Paths.relative_to(host, repo_dir)
 
     unless File.directory?(File.join(host, "objects"))
@@ -84,18 +86,59 @@ class Shotgun::GitDir
     guards
   end
 
+  # @param root [String] the repo's path in the sandbox
   # @return [Array(String, String)] [host, container] paths of the common git
   #   dir a .git file leads to
-  def self.common_dir(dotgit)
+  def self.common_dir(dotgit, root: WORKSPACE)
     gitdir = File.read(dotgit)[/\Agitdir: (.+)$/, 1]&.strip or
       raise Shotgun::Error, "#{dotgit}: expected a \"gitdir: <path>\" line"
     repo_dir = File.dirname(dotgit)
     host_gitdir = File.expand_path(gitdir, repo_dir)
-    container_gitdir = File.expand_path(gitdir, WORKSPACE)
+    container_gitdir = File.expand_path(gitdir, root)
 
     commondir = File.join(host_gitdir, "commondir")
     common = File.file?(commondir) ? File.read(commondir).strip : "."
     [File.expand_path(common, host_gitdir), File.expand_path(common, container_gitdir)]
+  end
+
+  # Host git must not pick up a GIT_DIR or GIT_WORK_TREE the launcher itself
+  # inherited (e.g. when started from a git hook): it would read another repo.
+  CLEAN_ENV = {"GIT_DIR" => nil, "GIT_WORK_TREE" => nil, "GIT_COMMON_DIR" => nil}.freeze
+
+  # The commit the host checkout has at launch; the clone starts here and
+  # deliver counts the agent's commits from it. `git rev-parse` runs no hooks
+  # or fsmonitor. The repo dir itself must hold .git: a subdirectory of some
+  # other repo would resolve that repo's HEAD, and /host couldn't be cloned.
+  # @param repo_dir [String]  @return [String] 40-hex SHA
+  # @raise [Shotgun::Error] "git = true needs a git repo with at least one commit"
+  def self.head(repo_dir)
+    error = "git = true needs a git repo with at least one commit"
+    raise Shotgun::Error, "#{error} (no .git in #{repo_dir})" unless File.exist?(File.join(repo_dir, ".git"))
+
+    out = IO.popen(CLEAN_ENV, ["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                   err: File::NULL, &:read).strip
+    raise Shotgun::Error, error unless $?.success? && out.match?(/\A\h{40}(\h{24})?\z/)
+
+    out
+  rescue Errno::ENOENT
+    raise Shotgun::Error, "git = true needs git installed on the host"
+  end
+
+  # The identity the user's own commits in this repo would get:
+  #   git -C <repo_dir> config --get user.name / user.email
+  # This resolves system, global, includeIf and repo-local config, so a
+  # per-repo email is honored. It reads values only and, like `rev-parse`,
+  # runs no hooks or fsmonitor.
+  # @param repo_dir [String]
+  # @return [Hash] {name: String|nil, email: String|nil}, nil when unset or empty
+  def self.identity(repo_dir)
+    %w[name email].to_h do |key|
+      value = IO.popen(CLEAN_ENV, ["git", "-C", repo_dir, "config", "--get", "user.#{key}"],
+                       err: File::NULL, &:read).strip
+      [key.to_sym, value.empty? ? nil : value]
+    end
+  rescue Errno::ENOENT
+    {name: nil, email: nil}
   end
 
   # Reads the flag with `git config --file`, which runs nothing from the repo.
