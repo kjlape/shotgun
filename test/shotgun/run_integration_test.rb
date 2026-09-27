@@ -61,6 +61,36 @@ class Shotgun::RunIntegrationTest < Minitest::Test
     end
   end
 
+  # the agent can still commit, but can't plant hooks or config for host git,
+  # nor move .git aside to plant a fresh one
+  def test_git_hooks_and_config_are_read_only
+    Dir.mktmpdir do |tmp|
+      main = File.join(tmp, "client")
+      wt = File.join(tmp, "client-feature")
+      git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+      system(*git, "init", "-q", "-b", "main", main, exception: true)
+      system(*git, "-C", main, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
+      system(*git, "-C", main, "worktree", "add", "-q", wt, exception: true)
+      hooks = Dir.children(File.join(main, ".git", "hooks")).sort # the host's init template may add some
+
+      { main => "/workspace/.git", wt => File.join(main, ".git") }.each do |repo, gitdir|
+        script = <<~SH
+          git -c user.name=t -c user.email=t@t commit -q --allow-empty -m inside || exit 10
+          touch #{gitdir}/hooks/pre-commit 2>/dev/null && exit 11
+          echo x >> #{gitdir}/config 2>/dev/null && exit 12
+          git config core.fsmonitor 'touch /tmp/pwned' 2>/dev/null && exit 13
+          mv /workspace/.git /workspace/.git-aside 2>/dev/null && exit 14
+          exit 0
+        SH
+        out, err, status = Open3.capture3(exe, "run", repo, "--", "sh", "-c", script)
+        assert_equal 0, status.exitstatus, "#{repo}: #{out}#{err}"
+      end
+      assert_equal hooks, Dir.children(File.join(main, ".git", "hooks")).sort
+      config, = Open3.capture2("git", "-C", main, "config", "--list", "--local")
+      refute_match(/fsmonitor/, config)
+    end
+  end
+
   private
 
   def exe

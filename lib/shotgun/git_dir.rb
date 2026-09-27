@@ -1,3 +1,4 @@
+require "fileutils"
 require_relative "error"
 require_relative "paths"
 
@@ -18,14 +19,7 @@ class Shotgun::GitDir
     dotgit = File.join(repo_dir, ".git")
     return nil unless File.file?(dotgit)
 
-    gitdir = File.read(dotgit)[/\Agitdir: (.+)$/, 1]&.strip or
-      raise Shotgun::Error, "#{dotgit}: expected a \"gitdir: <path>\" line"
-    host_gitdir = File.expand_path(gitdir, repo_dir)
-    container_gitdir = File.expand_path(gitdir, WORKSPACE)
-
-    commondir = File.join(host_gitdir, "commondir")
-    common = File.file?(commondir) ? File.read(commondir).strip : "."
-    host = File.expand_path(common, host_gitdir)
+    host, container = common_dir(dotgit)
     return nil if Shotgun::Paths.relative_to(host, repo_dir)
 
     unless File.directory?(File.join(host, "objects"))
@@ -39,6 +33,79 @@ class Shotgun::GitDir
     raise Shotgun::Error, "#{dotgit}: refusing to mount #{real}: it is #{reason}" if reason
     raise Shotgun::Error, "#{dotgit}: refusing to mount #{real}: it reaches ~/#{hit}" if hit
 
-    [real, File.expand_path(common, container_gitdir)]
+    [real, container]
   end
+
+  # Host git runs code the git dir names: hooks, and config keys such as
+  # core.fsmonitor, core.hooksPath, or the filter/diff drivers info/attributes
+  # would need. Those are bound read-only over the writable mounts, so nothing
+  # the agent plants runs on the user's next host `git status`. .git itself is
+  # bound too (read-only when it is a worktree's file): a mount point can't be
+  # renamed or replaced, so the agent can't swap in a git dir of its own.
+  # config.worktree counts only under extensions.worktreeConfig, which the
+  # read-only config fixes. Missing hooks dirs and config files are created
+  # on the host first; podman can't bind a missing source. The binds carry no
+  # SELinux label: the repo's :Z or the common dir's :z already covers them.
+  # @param repo_dir [String] absolute repo path, after mount has validated it
+  # @return [Array<Array(String, String, String)>] [host, container, options]
+  #   binds, parents before children
+  # @raise [Shotgun::Error] when .git is a symlink (it can't be pinned)
+  def self.guards(repo_dir)
+    dotgit = File.join(repo_dir, ".git")
+    raise Shotgun::Error, "#{dotgit}: a symlinked .git is not supported" if File.symlink?(dotgit)
+    return [] unless File.exist?(dotgit)
+
+    pin = [dotgit, "#{WORKSPACE}/.git"]
+    if File.directory?(dotgit)
+      host, container = pin
+      guards = [[*pin, "rw"]]
+    else
+      host, container = common_dir(dotgit)
+      guards = [[*pin, "ro"]]
+      if (rel = Shotgun::Paths.relative_to(host, repo_dir))
+        container = File.join(WORKSPACE, rel)
+        guards << [host, container, "rw"]
+      else
+        host = File.realpath(host)
+      end
+    end
+
+    FileUtils.mkdir_p(File.join(host, "hooks"))
+    FileUtils.touch(File.join(host, "config"))
+    guards << [File.join(host, "hooks"), File.join(container, "hooks"), "ro"]
+    guards << [File.join(host, "config"), File.join(container, "config"), "ro"]
+    return guards unless worktree_config?(File.join(host, "config"))
+
+    [host, *Dir.glob(File.join(host, "worktrees", "*/")).map { |d| d.chomp("/") }.sort].each do |dir|
+      target = File.join(container, Shotgun::Paths.relative_to(dir, host), "config.worktree")
+      FileUtils.touch(File.join(dir, "config.worktree"))
+      guards << [File.join(dir, "config.worktree"), target, "ro"]
+    end
+    guards
+  end
+
+  # @return [Array(String, String)] [host, container] paths of the common git
+  #   dir a .git file leads to
+  def self.common_dir(dotgit)
+    gitdir = File.read(dotgit)[/\Agitdir: (.+)$/, 1]&.strip or
+      raise Shotgun::Error, "#{dotgit}: expected a \"gitdir: <path>\" line"
+    repo_dir = File.dirname(dotgit)
+    host_gitdir = File.expand_path(gitdir, repo_dir)
+    container_gitdir = File.expand_path(gitdir, WORKSPACE)
+
+    commondir = File.join(host_gitdir, "commondir")
+    common = File.file?(commondir) ? File.read(commondir).strip : "."
+    [File.expand_path(common, host_gitdir), File.expand_path(common, container_gitdir)]
+  end
+
+  # Reads the flag with `git config --file`, which runs nothing from the repo.
+  def self.worktree_config?(config)
+    out = IO.popen(["git", "config", "--file", config, "--bool", "--get", "extensions.worktreeConfig"],
+                   err: File::NULL, &:read)
+    out.strip == "true"
+  rescue Errno::ENOENT # no git on the host: nothing there to run the config
+    false
+  end
+
+  private_class_method :common_dir, :worktree_config?
 end

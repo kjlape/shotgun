@@ -11,6 +11,12 @@ volume. Nothing else from `$HOME`, no host container socket. TUI apps need
 nothing special beyond a real PTY. Standard container-to-host networking
 reaches host-published ports — use this when a stack already runs on the host.
 
+The git dir's `hooks/` and `config` (and `config.worktree` files, when
+`extensions.worktreeConfig` is on) are mounted read-only, as is a linked
+worktree's `.git` file, so the agent can't plant code for host git to run.
+Git inside the sandbox can still commit, but commands that write config
+(`git remote add`, `git push -u`) fail there; run them on the host.
+
 **Guarantee:** the agent cannot read `$HOME` (SSH keys, sibling repos) and
 cannot exec against a host container engine.
 

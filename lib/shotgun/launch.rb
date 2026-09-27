@@ -1,6 +1,7 @@
 require_relative "error"
 
-# extra_mounts: [[host_path, container_path], ...] from Paths.mounts
+# extra_mounts: [[host_path, container_path(, options)], ...] from Paths.mounts
+#   and GitDir; options default to "z"
 RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts, keyword_init: true)
 
 class Shotgun::Launch
@@ -12,10 +13,10 @@ class Shotgun::Launch
 
   # PodmanArgs emits: podman run --rm -i [-t] --userns=keep-id:uid=65535,gid=65535
   #   -v <repo_dir>:/workspace:Z -v <state_volume>:/home/dev/.pi
-  #   [-v <host>:<container>:z per extra mount] -w /workspace <image> <command>.
-  #   Exactly these mounts — never $HOME, never a socket. Extra mounts use
-  #   shared :z so a whitelisted ~/.bundle stays usable by the host and
-  #   other sandboxes.
+  #   [-v <host>:<container>:<options> per extra mount] -w /workspace <image> <command>.
+  #   Exactly these mounts — never $HOME, never a socket. Extra mounts default
+  #   to shared :z so a whitelisted ~/.bundle stays usable by the host and
+  #   other sandboxes; GitDir.guards pass their own (ro/rw, no relabel).
   #   -i always, so piped stdin and its EOF reach the command; -t only when
   #   both stdin and stdout are TTYs (podman refuses a tty on a piped stdin).
   # @param launch [RepoLaunch]
@@ -29,7 +30,7 @@ class Shotgun::Launch
       "podman", "run", *flags, KEEP_ID,
       "-v", "#{repo}:/workspace:Z",
       "-v", "#{launch.state_volume}:/home/dev/.pi",
-      *(launch.extra_mounts || []).flat_map { |host, target| ["-v", "#{host}:#{target}:z"] },
+      *(launch.extra_mounts || []).flat_map { |host, target, opts = "z"| ["-v", "#{host}:#{target}:#{opts}"] },
       "-w", "/workspace",
       image
     ]

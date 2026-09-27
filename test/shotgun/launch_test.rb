@@ -33,6 +33,13 @@ class Shotgun::LaunchTest < Minitest::Test
     assert_operator at, :<, args.index("localhost/shotgun-agent:latest")
   end
 
+  def test_extra_mounts_can_carry_their_own_options
+    l = launch
+    l.extra_mounts = [["/home/kjlape/dev/client/.git/hooks", "/workspace/.git/hooks", "ro"]]
+    args = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(l) }
+    assert_includes args, "/home/kjlape/dev/client/.git/hooks:/workspace/.git/hooks:ro"
+  end
+
   def test_adds_t_only_when_interactive
     Shotgun::Launch.stub(:interactive?, true) do
       assert_includes Shotgun::Launch.podman_args(launch), "-t"
