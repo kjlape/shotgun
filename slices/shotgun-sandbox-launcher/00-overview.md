@@ -39,6 +39,63 @@ audited: 2026-09-26
 ### Wave 4 — Wiring (sequential, assembles everything)
 - **06** the single `shotgun <repo> [args]` command: detect → override → launch, with the demo output format and error propagation.
 
+## Orchestration Protocol (subagents)
+
+Each slice is implemented by a dedicated subagent working in an isolated git worktree. The orchestrator provisions worktrees, dispatches agents wave-by-wave (parallel waves as concurrent subagents), merges in dependency order, and tears worktrees down.
+
+### Worktree provisioning
+
+Worktrees live in a gitignored `./worktrees/` dir inside this repo — one per slice. Each agent branch is forked from `master` and seeded with a single committed `.keep` file so the branch is never empty and the worktree can be created/removed cleanly.
+
+Run once before the first agent, from the repo root:
+
+```sh
+printf 'worktrees/\n' >> .gitignore && git add .gitignore && git commit -m "gitignore ./worktrees"
+```
+
+Per slice `NN-slug`, provision its worktree and seed branch:
+
+```sh
+slug=NN-slug                       # e.g. 01-detect-profile
+mkdir -p worktrees
+branch=agent/${slug}
+worktree=worktrees/${slug}
+
+git worktree add -b "$branch" "$worktree" master
+cd "$worktree" && touch .keep && git add .keep && git commit -m "seed ${slug}" && cd -
+```
+
+Every agent dispatch names its worktree path explicitly (`worktrees/<NN-slug>/`) so no two agents ever share a working copy, and parallel agents never see each other's uncommitted edits.
+
+### Dispatch order
+
+Follow the wave structure exactly — a subagent may only be dispatched once every slice it depends on is merged into `master`:
+
+1. **Wave 1 (sequential):** dispatch one subagent for **01** in `worktrees/01-detect-profile/`. Merge to `master` before continuing — 02 and 03 both depend on the detection contract.
+2. **Wave 2 (parallel):** dispatch two subagents concurrently — **02** in `worktrees/02-override-file/` and **03** in `worktrees/03-repo-profile-launch/` (each forked from post-01 `master`).
+3. **Wave 3 (parallel, after 03 merges):** dispatch two subagents concurrently — **04** in `worktrees/04-compose-nested-engine/` (forked from post-01+03 `master`) and **05** in `worktrees/05-gui-wayland-profiles/` (forked from post-03 `master`).
+4. **Wave 4 (sequential):** after 04 and 05 merge, dispatch one subagent for **06** in `worktrees/06-cli-wiring/` against the fully assembled tree.
+
+### Per-agent instructions
+
+Each subagent is told:
+- its worktree path (work exclusively there; never touch `worktrees/` siblings or the main checkout);
+- the slice file to implement (`slices/shotgun-sandbox-launcher/<NN-slug>.md`), read in full before coding;
+- the interfaces it must respect that were established by earlier waves (e.g. `Shotgun::Profile.detect` for 02–05, the argument-array assembly contract for 06);
+- the done-when criteria from its slice file, which it must satisfy (tests green in its own worktree) before reporting back.
+
+### Merge & teardown
+
+After an agent reports success:
+
+```sh
+git merge --no-ff agent/NN-slug   # from repo root; run the slice's tests on the merged tree
+git worktree remove worktrees/NN-slug
+git branch -d agent/NN-slug       # only after the merge is confirmed good
+```
+
+On a failed merge or red tests, do **not** delete the worktree — fix forward in it or re-dispatch the agent with the failure details.
+
 ## Architecture Conventions
 
 Functional core / imperative shell:
