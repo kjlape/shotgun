@@ -1,0 +1,35 @@
+require_relative "launch"
+
+GUILaunch = Struct.new(:repo_launch, :wayland_display, :xdg_runtime_dir, :allow_x11,
+                       keyword_init: true)
+
+class Shotgun::GUILaunch
+  HOST_RUNTIME_MOUNT = "/run/user/host"
+
+  # Adds to the base argv:
+  #   -e WAYLAND_DISPLAY -e XDG_RUNTIME_DIR=HOST_RUNTIME_MOUNT
+  #   -v $XDG_RUNTIME_DIR/<wayland_display>:HOST_RUNTIME_MOUNT/<wayland_display>
+  #   -v /tmp/.X11-unix:/tmp/.X11-unix:ro            (only when allow_x11)
+  # The Wayland socket is a documented hole (input/clipboard/surfaces);
+  # the guarantee stays "cannot see other repos." Do not attempt brokered isolation.
+  # @param launch [GUILaunch]  @return [Array<String>]
+  def self.gui_args(launch)
+    wayland = launch.wayland_display || ENV["WAYLAND_DISPLAY"] or
+      raise Shotgun::Error, "gui profile: WAYLAND_DISPLAY is not set"
+    runtime = launch.xdg_runtime_dir || ENV["XDG_RUNTIME_DIR"] or
+      raise Shotgun::Error, "gui profile: XDG_RUNTIME_DIR is not set"
+
+    base = Shotgun::Launch.podman_args(launch.repo_launch)
+    image = launch.repo_launch.image || Shotgun::Launch::DEFAULT_IMAGE
+    at = base.index(image)
+
+    extra = [
+      "-e", "WAYLAND_DISPLAY=#{wayland}",
+      "-e", "XDG_RUNTIME_DIR=#{HOST_RUNTIME_MOUNT}",
+      "-v", "#{File.join(runtime, wayland)}:#{File.join(HOST_RUNTIME_MOUNT, wayland)}"
+    ]
+    extra += ["-v", "/tmp/.X11-unix:/tmp/.X11-unix:ro"] if launch.allow_x11
+
+    base.insert(at, *extra)
+  end
+end
