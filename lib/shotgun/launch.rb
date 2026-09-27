@@ -4,17 +4,25 @@ RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, keyword_init
 
 class Shotgun::Launch
   DEFAULT_IMAGE = "localhost/shotgun-agent:latest"
+  # the image's dev uid/gid (container/Containerfile); keep-id maps the host
+  # user onto it so repo files keep their ownership
+  AGENT_UID = 65535
+  KEEP_ID = "--userns=keep-id:uid=#{AGENT_UID},gid=#{AGENT_UID}"
 
-  # PodmanArgs emits: podman run --rm -it --userns=keep-id
+  # PodmanArgs emits: podman run --rm [-it] --userns=keep-id:uid=65535,gid=65535
   #   -v <repo_dir>:/workspace:Z -v <state_volume>:/home/dev/.pi -w /workspace
-  #   <image> -- <command>. Exactly these mounts — never $HOME, never a socket.
+  #   <image> <command>. Exactly these mounts — never $HOME, never a socket.
+  #   -it only when both stdin and stdout are TTYs: podman refuses to allocate
+  #   a tty when stdin is a pipe (Open3/minitest callers).
   # @param launch [RepoLaunch]
   # @return [Array<String>]
   def self.podman_args(launch)
     image = launch.image || DEFAULT_IMAGE
     repo = File.expand_path(launch.repo_dir)
+    flags = ["--rm"]
+    flags << "-it" if interactive?
     args = [
-      "podman", "run", "--rm", "-it", "--userns=keep-id",
+      "podman", "run", *flags, KEEP_ID,
       "-v", "#{repo}:/workspace:Z",
       "-v", "#{launch.state_volume}:/home/dev/.pi",
       "-w", "/workspace",
@@ -26,5 +34,10 @@ class Shotgun::Launch
       args.concat(launch.command)
     end
     args
+  end
+
+  # True when the run is interactive (both ends are TTYs)
+  def self.interactive?
+    $stdin.tty? && $stdout.tty?
   end
 end

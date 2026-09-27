@@ -3,39 +3,59 @@ require_relative "launch"
 class Shotgun::ComposeLaunch
   NESTED_DOCKER_HOST = "unix:/run/user/dev/podman/podman.sock"
 
-  # uid/gid maps that let the *nested* rootless engine work:
-  #   sandbox uid 1000 (dev)  <-> host user's uid   (repo files keep ownership)
-  #   sandbox uid 65537..131072 <-> host user's subuid range — this is what
-  #   nested newuidmap writes (1..65536 -> 65537..131072); keep-id alone maps
-  #   one uid and nested engines fail with EPERM on uid_map (see podman#15419)
+  # uid/gid maps that let the *nested* rootless engine work. Two hard rules:
+  #   1. Container ID 0 must be mapped — the outer podman creates an ID-mapped
+  #      copy of image layers for the sandbox and fails with "container ID 0
+  #      cannot be mapped to a host ID" otherwise.
+  #   2. Everything the nested newuidmap writes must already be mapped here
+  #      (podman#15419).
+  # dev's sandbox uid is 65535 (image must agree) so the own-uid slot sits
+  # OUTSIDE the id range nested containers need. Image layers use ids up to
+  # 65534 ("nobody"), so the nested engine gets a contiguous sandbox 1..65534
+  # (image /etc/subuid dev:1:65534): the hole a uid-1000 dev would punch
+  # (newuidmap rejects ranges containing the user's own uid) would compress
+  # nested container ids below 65534 and busybox's /home (65534:65534) would
+  # fail to chown. Budget: 65535 of 65536 host subuids used; from_ids are
+  # relative to the outer rootless userns (0 = own uid, 1.. = host subuids).
+  DEV_UID = Shotgun::Launch::AGENT_UID
+  NESTED_SUBUID_SIZE = 65534 # sandbox ids 1..65534
   UID_MAPS = [
-    ["--uidmap", "1000:0:1"], ["--gidmap", "1000:0:1"],
-    ["--uidmap", "65537:1:65536"], ["--gidmap", "65537:1:65536"]
+    ["--uidmap", "#{DEV_UID}:0:1"],
+    ["--gidmap", "#{DEV_UID}:0:1"],
+    ["--uidmap", "0:1:1"],      ["--gidmap", "0:1:1"],
+    ["--uidmap", "1:2:#{NESTED_SUBUID_SIZE}"],
+    ["--gidmap", "1:2:#{NESTED_SUBUID_SIZE}"]
   ].freeze
 
   # Adds, to the base repo launch:
   #   --uidmap/--gidmap range maps (replaces --userns=keep-id)
-  #   --device /dev/fuse
+  #   --device /dev/fuse --device /dev/net/tun
   #   --security-opt seccomp=unconfined   (nested storage needs it; NOT --privileged)
+  #   --security-opt unmask=all  (proc/sysfs are FS_USERNS_MOUNT_RESTRICTED: the
+  #     kernel only allows mounting them in a userns when an instance is fully
+  #     visible in the current mount ns — podman's default /proc masking breaks
+  #     the nested engine's container mounts)
   #   -e DOCKER_HOST=unix:/run/user/dev/podman/podman.sock  (agent tooling → nested engine only)
   # Storage/config lives in the image, not flags. Never passes any host socket path.
   # @param launch [RepoLaunch]
   # @return [Array<String>]
   def self.compose_args(launch)
     args = Shotgun::Launch.podman_args(launch)
-    keep_id_at = args.index("--userns=keep-id") || args.index("--userns")
+    keep_id_at = args.index(Shotgun::Launch::KEEP_ID) || args.index("--userns")
     raise Shotgun::Error, "base argv missing --userns" if keep_id_at.nil?
 
     if args[keep_id_at] == "--userns"
       args.slice!(keep_id_at, 2) # drop --userns keep-id (two-token form)
     else
-      args.slice!(keep_id_at, 1) # drop --userns=keep-id (single-token form)
+      args.slice!(keep_id_at, 1) # drop --userns=keep-id:... (single-token form)
     end
     run_flags_at = args.index(launch.image || Shotgun::Launch::DEFAULT_IMAGE)
     extra = [
       UID_MAPS.flatten,
       "--device", "/dev/fuse",
+      "--device", "/dev/net/tun",
       "--security-opt", "seccomp=unconfined",
+      "--security-opt", "unmask=all",
       "-e", "DOCKER_HOST=#{NESTED_DOCKER_HOST}"
     ].flatten
     args.insert(run_flags_at, *extra)

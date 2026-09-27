@@ -33,15 +33,23 @@ class Shotgun::ComposeLaunchTest < Minitest::Test
     args = Shotgun::ComposeLaunch.compose_args(launch)
     refute_includes args.join(" "), "keep-id"
     assert_includes args, "--uidmap"
-    assert_includes args, "1000:0:1"
-    assert_includes args, "65537:1:65536"
+    # dev's own-uid slot (outside the nested engine's id range)...
+    assert_includes args, "65535:0:1"
+    # ...and the contiguous nested range: container 0 plus 1..65534
+    assert_includes args, "0:1:1"
+    assert_includes args, "1:2:65534"
     assert_includes args, "--gidmap"
-    assert_includes args, "65537:1:65536"
+    assert_includes args, "1:2:65534"
+  end
+
+  def test_passes_tun_device_for_slirp4netns
+    args = Shotgun::ComposeLaunch.compose_args(launch)
+    assert_includes args, "/dev/net/tun"
   end
 
   def test_superset_of_base_repo_argv
     args = Shotgun::ComposeLaunch.compose_args(launch)
-    (base_args - [launch.image, "--userns=keep-id"]).each do |a|
+    (base_args - [launch.image, Shotgun::Launch::KEEP_ID]).each do |a|
       assert_includes args, a, "missing base arg: #{a.inspect}"
     end
     # keep-id is deliberately replaced by explicit range maps

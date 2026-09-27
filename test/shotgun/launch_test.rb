@@ -10,16 +10,26 @@ class Shotgun::LaunchTest < Minitest::Test
     )
   end
 
+  # non-interactive (no -it); the tty case is covered below
   def test_emits_exact_flags
-    args = Shotgun::Launch.podman_args(launch)
+    args = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(launch) }
     assert_equal [
-      "podman", "run", "--rm", "-it", "--userns=keep-id",
+      "podman", "run", "--rm", "--userns=keep-id:uid=65535,gid=65535",
       "-v", "/home/kjlape/dev/client:/workspace:Z",
       "-v", "shotgun-client-abc123:/home/dev/.pi",
       "-w", "/workspace",
       "localhost/shotgun-agent:latest",
       "echo", "hi"
     ], args
+  end
+
+  def test_adds_it_only_when_interactive
+    Shotgun::Launch.stub(:interactive?, true) do
+      assert_includes Shotgun::Launch.podman_args(launch), "-it"
+    end
+    Shotgun::Launch.stub(:interactive?, false) do
+      refute_includes Shotgun::Launch.podman_args(launch), "-it"
+    end
   end
 
   def test_repo_mount_is_rw_Z

@@ -12,20 +12,24 @@ class Shotgun::ComposeIntegrationTest < Minitest::Test
   def test_in_sandbox_volume_mount_survives_compose
     Dir.mktmpdir do |dir|
       FileUtils.mkdir_p File.join(dir, "app")
+      # busybox httpd: tiny image, fast pull inside the nested engine
+      File.write File.join(dir, "app", "index.html"), "hello from sandbox\n"
       File.write File.join(dir, "docker-compose.yml"), <<~YML
         services:
           web:
-            image: "docker.io/library/nginx:alpine"
+            image: "docker.io/library/busybox:latest"
+            command: ["httpd", "-f", "-p", "80", "-h", "/app"]
             volumes: ["./app:/app"]
             ports: ["8080:80"]
       YML
 
-      out, err, status = Open3.capture3(exe, "run", dir, "--", "docker", "compose", "up", "-d")
-      assert_equal 0, status.exitstatus, err
-
-      out, _err, status = Open3.capture3(exe, "run", dir, "--", "curl", "-sf", "http://localhost:8080")
-      assert_equal 0, status.exitstatus
-      assert_match(/nginx/i, out)
+      # one sandbox for both steps: the nested engine (and its containers) dies
+      # with the --rm sandbox. podman-compose exits 0 even when a container
+      # fails to start, so the curl is the real assertion.
+      script = "docker compose up -d && curl -sf --retry 5 --retry-connrefused http://localhost:8080"
+      out, err, status = Open3.capture3(exe, "run", dir, "--", "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/hello from sandbox/i, out)
     end
   end
 
@@ -34,13 +38,17 @@ class Shotgun::ComposeIntegrationTest < Minitest::Test
       File.write File.join(dir, "docker-compose.yml"), <<~YML
         services:
           web:
-            image: "docker.io/library/nginx:alpine"
+            image: "docker.io/library/busybox:latest"
+            command: ["httpd", "-f", "-p", "80"]
             volumes: ["#{ENV.fetch("HOME")}/.ssh:/etc/leak:ro"]
       YML
 
-      out, err, status = Open3.capture3(exe, "run", dir, "--", "docker", "compose", "up", "-d")
-      # the host path does not exist inside the sandbox: compose must fail to mount it
-      refute_equal 0, status.exitstatus
+      # the host path does not exist inside the sandbox: compose must fail to
+      # mount it. podman-compose exits 0 regardless, so check nothing is running.
+      script = "docker compose up -d; test -n \"$(docker ps -q)\""
+      out, err, status = Open3.capture3(exe, "run", dir, "--", "sh", "-c", script)
+      refute_equal 0, status.exitstatus, out + err
+      assert_match(/no such file or directory/i, out + err)
     end
   end
 

@@ -5,26 +5,35 @@ FROM docker.io/library/alpine:3.20
 
 RUN apk add --no-cache \
       podman podman-docker podman-compose \
-      fuse3 shadow curl bash
+      fuse3 shadow curl bash slirp4netns
 
-# dev user; --userns=keep-id maps the host uid onto it
-RUN addgroup -g 1000 dev \
- && adduser -D -u 1000 -G dev -h /home/dev dev \
+# dev user; uid 65535 — must sit OUTSIDE the nested engine's id range (1..65534)
+# and match ComposeLaunch::DEV_UID. The own-uid slot maps here so repo files
+# keep dev ownership.
+RUN addgroup -g 65535 dev \
+ && adduser -D -u 65535 -G dev -h /home/dev dev \
  && mkdir -p /home/dev/.local/share/containers \
  && chown -R dev:dev /home/dev
 
 # subuids/subgids for the *nested* rootless engine, expressed in the sandbox's
-# own namespace ids: the launcher maps sandbox uid 65537..131072 back to the
-# host user's subuid range, so nested newuidmap writes 1..65536 -> 65537..131072.
-# newuidmap validates these against /etc/subuid, so they must match.
-RUN echo "dev:65537:65536" > /etc/subuid \
- && echo "dev:65537:65536" > /etc/subgid \
+# own namespace ids: the launcher maps sandbox ids 0..65534 to host ids (see
+# ComposeLaunch::UID_MAPS), so nested newuidmap writes 1..65534 -> sandbox
+# 1..65534 — contiguous, since newuidmap rejects ranges containing the user's
+# own uid (65535) and a hole would compress nested container ids below 65534.
+RUN echo "dev:1:65534" > /etc/subuid \
+ && echo "dev:1:65534" > /etc/subgid \
  && chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap \
- && mkdir -p /run/user/dev/containers/run /run/user/dev/podman \
- && chown -R dev:dev /run/user/dev
-# nested engine: vfs (no overlay mount needed), storage under the agent home
+ && mkdir -p /run/user/dev/containers/run/networks /run/user/dev/podman \
+ && chown -R dev:dev /run/user/dev \
+ && chmod 700 /run/user/dev
+# podman's rootless netns remounts /run and only carries XDG_RUNTIME_DIR across;
+# unset, netavark can't see the runroot (ipam.db / aardvark-dns dir ENOENT)
+ENV XDG_RUNTIME_DIR=/run/user/dev
+# nested engine: vfs (no overlay mount needed), storage under the agent home.
+# Networking: pasta (podman's rootless default) hangs inside a nested user
+# namespace, so the nested engine uses slirp4netns instead.
 RUN mkdir -p /home/dev/.config/containers
-COPY storage.conf /home/dev/.config/containers/storage.conf
+COPY storage.conf containers.conf /home/dev/.config/containers/
 RUN chown -R dev:dev /home/dev/.config
 
 USER dev
