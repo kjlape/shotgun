@@ -43,6 +43,14 @@ module Shotgun
       end
     end
 
+    def test_duplicate_key_raises
+      in_tmp_repo do |dir|
+        File.write File.join(dir, ".pi-sandbox"), "profile = \"repo\"\nprofile = \"repo\"\n"
+        error = assert_raises(Error) { Override.load(dir) }
+        assert_match(/profile/, error.message)
+      end
+    end
+
     def test_resolve_override_wins
       detected = "repo"
       o = Override::Override.new(profile: "compose", paths: [])

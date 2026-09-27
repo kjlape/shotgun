@@ -19,7 +19,7 @@ class Shotgun::Override
 
     begin
       parsed = TomlRB.load_file(path, symbolize_keys: true)
-    rescue TomlRB::ParseError => e
+    rescue TomlRB::Error => e
       raise Shotgun::Error, "#{FILENAME}: malformed TOML: #{e.message}"
     end
 

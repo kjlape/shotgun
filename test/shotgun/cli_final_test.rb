@@ -25,6 +25,14 @@ module Shotgun
       assert_match(/memory/, err)
     end
 
+    def test_duplicate_key_override_exits_2_with_parser_message
+      out, err, status = Open3.capture3(no_launch_env, exe, File.join(FIXTURES, "duplicate-key-override"))
+      assert_equal 2, status.exitstatus
+      assert_empty out
+      assert_match(/\Ashotgun: .*profile/, err)
+      refute_match(/ValueOverwriteError/, err)
+    end
+
     def no_launch_env
       {"SHOTGUN_NO_LAUNCH" => "1"}
     end
