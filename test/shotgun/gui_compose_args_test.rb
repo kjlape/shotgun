@@ -1,0 +1,40 @@
+require_relative "../test_helper"
+
+class Shotgun::GuiComposeArgsTest < Minitest::Test
+  def launch
+    GUILaunch.new(
+      repo_launch: RepoLaunch.new(
+        repo_dir: "/home/kjlape/dev/guiapp",
+        state_volume: "shotgun-guiapp-abc123",
+        image: "localhost/shotgun-agent:latest",
+        command: ["echo", "hi"]
+      ),
+      wayland_display: "wayland-1",
+      xdg_runtime_dir: "/run/user/1000",
+      allow_x11: false
+    )
+  end
+
+  def test_union_of_gui_and_compose_flags_no_duplicates
+    args = Shotgun::ComposeLaunch.gui_compose_args(launch)
+    counts = args.tally
+    dupes = counts.select { |_, n| n > 1 }
+    assert_empty dupes, "duplicated flags: #{dupes.keys.inspect}"
+    assert_includes args, "WAYLAND_DISPLAY=wayland-1"
+    assert_includes args, "DOCKER_HOST=unix:/run/user/dev/podman/podman.sock"
+    assert_includes args, "/dev/fuse"
+  end
+
+  def test_mounts_include_socket_and_repo_and_state
+    args = Shotgun::ComposeLaunch.gui_compose_args(launch)
+    mounts = args.each_cons(2).select { |f, _| f == "-v" }.map(&:last)
+    assert_includes mounts, "/home/kjlape/dev/guiapp:/workspace:Z"
+    assert_includes mounts, "shotgun-guiapp-abc123:/home/dev/.pi"
+    assert_includes mounts, "/run/user/1000/wayland-1:/run/user/host/wayland-1"
+  end
+
+  def test_command_tail_preserved
+    args = Shotgun::ComposeLaunch.gui_compose_args(launch)
+    assert_equal ["--", "echo", "hi"], args[-3..]
+  end
+end
