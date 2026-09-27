@@ -39,6 +39,52 @@ class Shotgun::ScanTest < Minitest::Test
     end
   end
 
+  def test_detects_container_build_files_as_compose
+    %w[Containerfile Dockerfile Dockerfile.dev app.Containerfile].each do |name|
+      in_tmp_repo do |dir|
+        FileUtils.touch File.join(dir, name)
+        assert_equal true, Shotgun::Scan.repo_facts(dir).has_compose_file, name
+      end
+    end
+  end
+
+  def test_ignores_lookalike_names
+    in_tmp_repo do |dir|
+      FileUtils.touch File.join(dir, "Dockerfiles.md")
+      FileUtils.touch File.join(dir, "notes-Containerfile")
+      assert_equal false, Shotgun::Scan.repo_facts(dir).has_compose_file
+    end
+  end
+
+  def test_detects_app_bundle_markers_as_gui
+    %w[AppImageBuilder.yml electron-builder.json forge.config.js src-tauri/tauri.conf.json].each do |path|
+      in_tmp_repo do |dir|
+        FileUtils.mkdir_p File.dirname(File.join(dir, path))
+        FileUtils.touch File.join(dir, path)
+        assert_equal true, Shotgun::Scan.repo_facts(dir).has_gui_markers, path
+      end
+    end
+  end
+
+  def test_detects_flatpak_manifest_as_gui
+    in_tmp_repo do |dir|
+      FileUtils.mkdir_p File.join(dir, "build-aux", "flatpak")
+      File.write File.join(dir, "build-aux", "flatpak", "org.example.App.json"), %({\n  "app-id": "org.example.App"\n})
+      assert_equal true, Shotgun::Scan.repo_facts(dir).has_gui_markers
+    end
+    in_tmp_repo do |dir|
+      File.write File.join(dir, "org.example.App.yml"), "app-id: org.example.App\n"
+      assert_equal true, Shotgun::Scan.repo_facts(dir).has_gui_markers
+    end
+  end
+
+  def test_plain_json_is_not_a_flatpak_manifest
+    in_tmp_repo do |dir|
+      File.write File.join(dir, "tsconfig.json"), %({"compilerOptions": {}})
+      assert_equal false, Shotgun::Scan.repo_facts(dir).has_gui_markers
+    end
+  end
+
   def test_plain_repo_has_no_markers
     in_tmp_repo do |dir|
       FileUtils.touch File.join(dir, "Gemfile")

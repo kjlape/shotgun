@@ -9,6 +9,18 @@ class Shotgun::Scan
     "Cargo.toml" => %w[gtk slint iced egui tauri druid relm4]
   }.freeze
   GUI_DIRS = %w[data desktop].freeze
+  # container build files suggest compose too: building/running the image
+  # needs the nested engine (Containerfile, Dockerfile, Dockerfile.dev, app.Containerfile)
+  CONTAINERFILE = /\A(?:(?:Container|Docker)file(?:\..+)?|.+\.(?:Container|Docker)file)\z/
+  # app-bundle markers: packaging configs that only exist for desktop apps
+  BUNDLE_FILES = %w[
+    AppImageBuilder.yml AppImageBuilder.yaml
+    electron-builder.yml electron-builder.yaml electron-builder.json electron-builder.json5
+    electron-builder.toml forge.config.js forge.config.ts src-tauri/tauri.conf.json
+  ].freeze
+  # flatpak-builder manifests (e.g. org.example.App.json) name an app-id
+  FLATPAK_DIRS = [".", "flatpak", "build-aux", "build-aux/flatpak"].freeze
+  FLATPAK_APP_ID = /^\s*"?app-id"?\s*:/
 
   # ScanRepo builds RepoFacts for dir.
   # @param dir [String]
@@ -19,7 +31,7 @@ class Shotgun::Scan
 
     entries = Dir.entries(dir)
 
-    has_compose = entries.any? { |e| COMPOSE_FILES.include?(e) }
+    has_compose = entries.any? { |e| COMPOSE_FILES.include?(e) || e.match?(CONTAINERFILE) }
 
     desktop_entry = entries.any? { |e| e.end_with?(".desktop") } ||
       GUI_DIRS.any? do |d|
@@ -36,12 +48,22 @@ class Shotgun::Scan
       GUI_DEPS[m].any? { |dep| content.match?(/["']#{Regexp.escape(dep)}["']/) }
     end
 
-    has_gui = desktop_entry || manifest_gui
+    bundle = BUNDLE_FILES.any? { |f| File.file?(File.join(dir, f)) } || flatpak_manifest?(dir)
+
+    has_gui = desktop_entry || manifest_gui || bundle
 
     Shotgun::RepoFacts.new(
       has_compose_file: has_compose,
       has_gui_markers: has_gui,
       name: File.basename(File.expand_path(dir))
     )
+  end
+
+  def self.flatpak_manifest?(dir)
+    FLATPAK_DIRS.any? do |sub|
+      Dir.glob(File.join(dir, sub, "*.{json,yml,yaml}")).any? do |path|
+        File.file?(path) && File.size(path) < 1_000_000 && File.foreach(path).first(20).any? { |l| l.match?(FLATPAK_APP_ID) }
+      end
+    end
   end
 end
