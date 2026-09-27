@@ -6,7 +6,7 @@ require_relative "../lib/shotgun"
 
 module Shotgun
   module CLI
-    def self.run(argv)
+    def self.dispatch(argv)
       command = argv.shift
       case command
       when "detect"
@@ -18,17 +18,56 @@ module Shotgun
         end
         puts Shotgun::Profile.detect(facts)
         0
+      when "run"
+        run_cmd(argv)
       else
         usage_error(command ? "unknown command: #{command}" : "no command given")
       end
     end
 
+    def self.run_cmd(argv)
+      sep = argv.index("--")
+      pre = sep ? argv[0...sep] : argv
+      inner = sep ? argv[(sep + 1)..] : []
+
+      dir = pre.shift or return usage_error("run requires a repo directory")
+
+      begin
+        facts = Shotgun::Scan.repo_facts(dir)
+        profile = Shotgun::Profile.detect(facts)
+        abs = File.expand_path(dir)
+      rescue Shotgun::Error => e
+        return usage_error(e.message)
+      end
+
+      if profile != "repo"
+        warn "shotgun: profile #{profile} not supported yet"
+        return 2
+      end
+
+      launch = RepoLaunch.new(
+        repo_dir: abs,
+        state_volume: Shotgun::Slug.state_volume(abs),
+        image: nil,
+        command: inner
+      )
+      pod_argv = Shotgun::Launch.podman_args(launch)
+
+      puts "mounting: #{abs} → /workspace"
+      puts "agent state: #{launch.state_volume}"
+      puts "launching…"
+      Shotgun::Runner.run(pod_argv)
+    rescue Shotgun::Error => e
+      warn "shotgun: #{e.message}"
+      1
+    end
+
     def self.usage_error(message)
       warn "shotgun: #{message}"
-      warn "usage: shotgun detect <repo>"
+      warn "usage: shotgun detect <repo> | shotgun run <repo> [-- args]"
       2
     end
   end
 end
 
-exit Shotgun::CLI.run(ARGV)
+exit Shotgun::CLI.dispatch(ARGV)
