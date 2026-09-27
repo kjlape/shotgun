@@ -1,0 +1,219 @@
+require_relative "error"
+require_relative "session"
+require "open3"
+require "shellwords"
+
+# `shotgun deliver`: lands each ended git-mode session's commits in the host
+# repo as a new shotgun/<id> branch.
+#
+# The session volume is agent-written, so host git touches it in exactly one
+# way: `git fetch <clone>/.git` into a temporary ref, after check_clone has
+# ruled out every way its git dir could redirect host git to some other repo
+# on the host. Every later step (counting, subject, branch creation) reads
+# only objects already in the host repo.
+#
+# Rootless podman keeps volumes under volumes/<name>/, a 0700 dir owned by a
+# subordinate uid, so the host user can't even stat the clone. Only the
+# reading side runs inside `podman unshare` (the check and upload-pack, via
+# --upload-pack); the fetching git runs as the plain host user, so the objects
+# and refs it writes into the host repo keep the user's ownership.
+class Shotgun::Deliver
+  TMP = "refs/shotgun-deliver" # temporary refs, removed before exit
+  UNSHARE = ["podman", "unshare"].freeze
+
+  # clone: the volume's mountpoint; sha: the fetched clone HEAD;
+  # commits: base..sha count; subject: tip subject (control chars replaced)
+  Item = Struct.new(:record, :clone, :tmp_ref, :sha, :commits, :subject, keyword_init: true) do
+    def branch = Shotgun::Session.branch(record["id"])
+  end
+
+  # Checks the git dir of an agent-written clone. The agent could make it
+  # redirect a reader elsewhere on the host (a .git file or symlink,
+  # commondir, objects/info/alternates, or a symlinked objects/, refs/ or
+  # packed-refs), and then a fetch would copy some other host repo into this
+  # one, where the next session could read it at /host. Git never creates
+  # symlinks inside .git, so any symlink there is refused.
+  # @param clone [String] the clone's work tree (the volume's mountpoint)
+  # @param wrap [Array<String>] command prefix that can read the clone
+  #   (UNSHARE for a real volume; [] for a plain directory)
+  # @return [void]
+  # @raise [Shotgun::Error] when <clone>/.git is missing, a symlink, or a file,
+  #   when .git/commondir or .git/objects/info/alternates exists, or when
+  #   anything under .git is a symlink
+  def self.check_clone(clone, wrap: [])
+    gitdir = File.join(clone, ".git")
+    out, err, status = Open3.capture3(*wrap, "sh", "-c", CHECK, "shotgun-check", gitdir)
+    raise Shotgun::Error, "cannot inspect #{gitdir}: #{err.strip}" unless status.success?
+
+    reason = out.lines.first&.strip
+    raise Shotgun::Error, "#{gitdir} #{reason}; refusing to fetch from it" if reason && !reason.empty?
+  end
+
+  # Prints the first redirect found, or nothing. `find` doesn't follow
+  # symlinks, and $1 itself is tested with -L before anything follows it.
+  CHECK = <<~'SH'
+    g=$1
+    if [ -L "$g" ]; then echo "is a symlink"; exit 0; fi
+    if [ ! -e "$g" ]; then echo "is missing"; exit 0; fi
+    if [ ! -d "$g" ]; then echo "is not a directory"; exit 0; fi
+    for f in commondir objects/info/alternates; do
+      if [ -e "$g/$f" ] || [ -L "$g/$f" ]; then echo "has a $f redirect"; exit 0; fi
+    done
+    link=$(find "$g" -type l -print | head -n 1)
+    if [ -n "$link" ]; then echo "contains a symlink (${link#"$g"/})"; fi
+  SH
+
+  # @param volume [String] session volume name
+  # @return [String, nil] its host mountpoint, nil when the volume is gone
+  # @raise [Shotgun::Error] when podman is missing or inspect fails otherwise
+  def self.mountpoint(volume)
+    out, err, status = Open3.capture3("podman", "volume", "inspect", "--format", "{{.Mountpoint}}", volume)
+    return out.strip if status.success?
+    return nil if err.match?(/no such volume/i)
+
+    raise Shotgun::Error, "podman volume inspect #{volume} failed: #{err.strip}"
+  rescue Errno::ENOENT
+    raise Shotgun::Error, "podman is not installed"
+  end
+
+  # Phase 1, touches no branch. For each pending record, in order: find the
+  # volume (gone → empty), check_clone, fetch the clone's HEAD into a temp
+  # ref, count base..HEAD (0 → empty), read the tip subject, and refuse if
+  # shotgun/<id> already exists somewhere else. HEAD is what counts, whatever
+  # branch the agent left checked out.
+  # Any error removes every temp ref made so far and re-raises, so nothing is
+  # delivered.
+  # @param repo_dir [String] host repo
+  # @param records [Array<Hash>] pending session records
+  # @param mountpoint [#call] volume name → path or nil (default: podman)
+  # @param wrap [Array<String>] command prefix that can read a volume
+  # @return [Array(Array<Item>, Array<Hash>)] [deliverable items, empty records]
+  # @raise [Shotgun::Error] naming the session that failed
+  def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE)
+    items = []
+    empty = []
+    made = []
+    records.each do |record|
+      id = record["id"]
+      clone = mountpoint.call(record["volume"])
+      next empty << record unless clone
+
+      begin
+        check_clone(clone, wrap: wrap)
+        tmp = "#{TMP}/#{id}-#{Process.pid}"
+        made << tmp
+        fetch(repo_dir, clone, tmp, wrap)
+        sha = git(repo_dir, "rev-parse", "--verify", "#{tmp}^{commit}").strip
+        commits = Integer(git(repo_dir, "rev-list", "--count", "#{record["base"]}..#{sha}").strip)
+        if commits.zero?
+          delete_ref(repo_dir, made.pop)
+          next empty << record
+        end
+        subject = printable(git(repo_dir, "log", "-1", "--format=%s", sha).chomp)
+        item = Item.new(record: record, clone: clone, tmp_ref: tmp, sha: sha, commits: commits, subject: subject)
+        existing = ref_sha(repo_dir, "refs/heads/#{item.branch}")
+        if existing && existing != sha
+          raise Shotgun::Error, "#{item.branch} already exists at #{existing[0, 12]}; not moving it"
+        end
+        items << item
+      rescue Shotgun::Error => e
+        raise Shotgun::Error, "session #{id}: #{e.message}"
+      end
+    end
+    [items, empty]
+  rescue Shotgun::Error
+    made.each { |ref| delete_ref(repo_dir, ref) }
+    raise
+  end
+
+  # Phase 2. Per item: `git update-ref refs/heads/shotgun/<id> <sha> ""`,
+  # where the empty old value means the ref must not exist, so creation is
+  # atomic and never fast-forwards. A branch that already points at <sha> (a
+  # concurrent deliver won) counts as delivered. Then the temp ref goes.
+  # @param repo_dir [String]  @param items [Array<Item>] from prepare
+  # @yield [Item] after each branch is created, so the caller can mark and print it
+  # @return [void]
+  # @raise [Shotgun::Error] on the first failure, after removing remaining temp refs
+  def self.create_branches(repo_dir, items)
+    remaining = items.dup
+    until remaining.empty?
+      item = remaining.first
+      ref = "refs/heads/#{item.branch}"
+      _out, err, status = Open3.capture3("git", "-C", repo_dir, "update-ref", ref, item.sha, "")
+      unless status.success? || ref_sha(repo_dir, ref) == item.sha
+        current = ref_sha(repo_dir, ref)
+        raise Shotgun::Error,
+              current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{err.strip}"
+      end
+      delete_ref(repo_dir, item.tmp_ref)
+      remaining.shift
+      yield item if block_given?
+    end
+  rescue Shotgun::Error
+    remaining.each { |i| delete_ref(repo_dir, i.tmp_ref) }
+    raise
+  end
+
+  # @param count [Integer] sessions with commits  @return [String]
+  def self.header(count)
+    "→ delivering agent work from #{count} completed session#{"s" unless count == 1}:"
+  end
+
+  # @param item [Item]  @param width [Integer] commit-label column width, so rows line up
+  # @return [String] '    shotgun/<id>  3 commits  "subject"'
+  def self.line(item, width = 0)
+    "    #{item.branch}  #{commit_label(item.commits).ljust(width)}  #{item.subject.inspect}"
+  end
+
+  # @param items [Array<Item>]  @return [Integer] the width line should pad to
+  def self.width(items)
+    items.map { |i| commit_label(i.commits).length }.max || 0
+  end
+
+  # @param count [Integer] branches created  @param repo [String]  @return [String]
+  def self.footer(count, repo)
+    "  delivered #{count} branch#{"es" unless count == 1} to #{repo}"
+  end
+
+  def self.commit_label(n) = "#{n} commit#{"s" unless n == 1}"
+
+  # The subject is agent-written; keep terminal control sequences out of the
+  # user's terminal.
+  def self.printable(text) = text.gsub(/[[:cntrl:]]/, "?")
+
+  # Host git reads the clone only here, as upload-pack's source. upload-pack
+  # runs no hooks or core.fsmonitor and ignores a repo-level
+  # uploadpack.packObjectsHook; --strict stops it from trying <path>/.git or
+  # <path>.git instead of the git dir check_clone vetted. --no-recurse-submodules
+  # keeps host submodule config from fetching remotes (a No Go);
+  # transfer.fsckObjects checks every object the agent wrote.
+  def self.fetch(repo_dir, clone, tmp, wrap)
+    upload_pack = Shellwords.join([*wrap, "git", "upload-pack", "--strict"])
+    git(repo_dir, "-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--no-tags",
+        "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack", upload_pack,
+        File.join(clone, ".git"), "+HEAD:#{tmp}")
+  end
+
+  # @return [String, nil] the SHA ref points at, nil when it doesn't exist
+  def self.ref_sha(repo_dir, ref)
+    out, _err, status = Open3.capture3("git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", ref)
+    status.success? ? out.strip : nil
+  end
+
+  def self.delete_ref(repo_dir, ref)
+    Open3.capture3("git", "-C", repo_dir, "update-ref", "-d", ref)
+  end
+
+  # @return [String] stdout  @raise [Shotgun::Error] with git's stderr
+  def self.git(repo_dir, *args)
+    out, err, status = Open3.capture3("git", "-C", repo_dir, *args)
+    unless status.success?
+      verb = args.find { |a| !a.start_with?("-") && !a.include?("=") }
+      raise Shotgun::Error, "git #{verb} failed: #{err.strip}"
+    end
+
+    out
+  end
+
+  private_class_method :commit_label, :printable, :fetch, :ref_sha, :delete_ref, :git
+end

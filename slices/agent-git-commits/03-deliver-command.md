@@ -1,6 +1,6 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-09-27
 audited: ~
 wave: 3
 ---
@@ -97,3 +97,14 @@ Tests build real git repos in tmpdirs. The "session volume" is a plain directory
 - `Shotgun::DeliverTest#test_checked_out_branch_unmoved` — host `HEAD` and its branch SHA are identical before and after
 - CLI (`HOME` in a tmpdir, podman stubbed through a `PATH` shim that answers `volume inspect` and `ps`): one pending session → exact three-line output, exit 0, record marked; rerun → `nothing to deliver`; a running session → `nothing to deliver`, record still pending; two sessions where the second's branch is planted between phases → first branch line and `delivered 1 branch` printed, then the error, exit 2
 - Integration (`SHOTGUN_INTEGRATION=1`): slice 02's sandbox commit → `shotgun deliver <repo>` → the host has `shotgun/<id>` with the commit, the user's branch is unmoved, and a rerun prints `nothing to deliver`
+
+---
+
+## Implementation notes
+
+- **Reading a rootless volume.** `volumes/<name>/` is a 0700 dir owned by a subordinate uid, so the host user can't stat the clone. Only the reading side enters podman's user namespace: `check_clone(clone, wrap:)` runs its probe under `podman unshare`, and the fetch passes `--upload-pack 'podman unshare git upload-pack --strict'`. The fetching git stays the plain host user, so objects and refs written into the host repo keep the user's ownership (the integration test checks every file under `.git`). `prepare` takes `mountpoint:` and `wrap:` (`[]` in unit tests).
+- **`--strict` and `<clone>/.git`.** The fetch source is the vetted git dir itself, and `--strict` stops upload-pack from trying `<path>/.git` or `<path>.git` instead.
+- **Tighter redirect check.** Beyond `commondir`/`alternates`/`.git` file or symlink, `check_clone` refuses any symlink under `.git`: a symlinked `objects/`, `refs/` or `packed-refs` would otherwise let the fetch copy another host repo in, where the next session could read it at `/host`.
+- **Also closed:** `--no-recurse-submodules` (host submodule config must not fetch remotes, a No Go); agent-written tip subjects have control characters replaced before printing.
+- **Output order.** Item lines print as each branch lands (in `create_branches`' block), so a phase-2 failure lists exactly what was delivered.
+- **Without undelivered records** `deliver` doesn't call `podman ps`, so it works (prints `nothing to deliver`) where podman isn't installed.

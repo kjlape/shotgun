@@ -12,6 +12,7 @@ module Shotgun
       case command
       when "detect" then detect(argv)
       when "run" then run_cmd(argv, yolo: yolo)
+      when "deliver" then deliver(argv)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
         default_launch([command] + argv, yolo: yolo)
@@ -113,9 +114,47 @@ module Shotgun
       3
     end
 
+    # deliver [<repo>]: lands every ended, undelivered git-mode session of the
+    # repo as a shotgun/<id> branch (see Deliver). Never prompts, so --yolo
+    # means nothing here and is dropped.
+    # @return [Integer] 0, or 2 when nothing (or only part) could be delivered
+    def self.deliver(argv)
+      argv = argv.reject { |a| a == "--yolo" }
+      return usage_error("deliver takes at most one repo directory") if argv.size > 1
+
+      repo = File.expand_path(argv.first || ".")
+      created = 0
+      begin
+        Shotgun::Paths.validate_repo(repo)
+        dir = Shotgun::Session.dir(repo)
+        undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
+        pending = undelivered.empty? ? [] : Shotgun::Session.pending(undelivered, running: Shotgun::Session.running_ids)
+        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending)
+        empty.each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
+        if items.empty?
+          puts "nothing to deliver"
+          return 0
+        end
+
+        puts Shotgun::Deliver.header(items.size)
+        width = Shotgun::Deliver.width(items)
+        Shotgun::Deliver.create_branches(repo, items) do |item|
+          created += 1
+          Shotgun::Session.write(dir, item.record.merge("delivered" => true))
+          puts Shotgun::Deliver.line(item, width)
+        end
+        puts Shotgun::Deliver.footer(created, repo)
+        0
+      rescue Shotgun::Error => e
+        puts Shotgun::Deliver.footer(created, repo) if created.positive?
+        warn "shotgun: #{e.message}"
+        2
+      end
+    end
+
     def self.usage_error(message)
       warn "shotgun: #{message}"
-      warn "usage: shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo] <repo> [--] [args…]"
+      warn "usage: shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo] <repo> [--] [args…] | shotgun deliver [<repo>]"
       2
     end
   end
