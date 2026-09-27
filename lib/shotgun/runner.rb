@@ -9,7 +9,11 @@ class Shotgun::Runner
     require "pty"
     require "io/console"
 
-    return 0 if ENV["SHOTGUN_NO_LAUNCH"] # test hook: print summary only
+    if ENV["SHOTGUN_NO_LAUNCH"] # test hook: print summary + argv, don't launch
+      require "shellwords"
+      warn "shotgun: would run: #{Shellwords.join(argv)}"
+      return 0
+    end
 
     unless system("podman", "--version", out: File::NULL, err: File::NULL)
       raise Shotgun::Error, "podman is not installed"

@@ -16,6 +16,20 @@ module Shotgun
       refute_match(/not supported yet/, err)
     end
 
+    def test_args_after_repo_are_the_command_with_or_without_separator
+      repo = File.join(FIXTURES, "plain-repo")
+      [
+        [[repo, "echo", "hi"], "echo hi"],
+        [[repo, "--", "echo", "hi"], "echo hi"],
+        [["run", repo, "echo", "hi"], "echo hi"],
+        [["run", repo, "--", "sh", "-c", "echo $0", "--"], "sh -c echo\\ \\$0 --"]
+      ].each do |args, command|
+        _out, err, status = Open3.capture3(no_launch_env, exe, *args)
+        assert_equal 0, status.exitstatus, err
+        assert_match(/would run: .*localhost\/shotgun-agent:latest #{Regexp.escape(command)}$/, err, args.inspect)
+      end
+    end
+
     def test_run_refuses_unsupported_profile
       Dir.mktmpdir do |dir|
         # force an unsupported profile via override

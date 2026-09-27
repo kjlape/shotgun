@@ -18,11 +18,12 @@ module Shotgun
       end
     end
 
+    # <repo> [--] [args…]: everything after the repo is the command, verbatim;
+    # an optional leading "--" is dropped (later ones belong to the command)
     def self.split_args(argv)
-      sep = argv.index("--")
-      pre = sep ? argv[0...sep] : argv
-      inner = sep ? argv[(sep + 1)..] : []
-      [pre.shift, inner]
+      repo_dir, *inner = argv
+      inner.shift if inner.first == "--"
+      [repo_dir, inner]
     end
 
     def self.default_launch(repo_dir, args)
@@ -83,7 +84,7 @@ module Shotgun
 
     def self.usage_error(message)
       warn "shotgun: #{message}"
-      warn "usage: shotgun <repo> [args…] | shotgun detect <repo> [--paths] | shotgun run <repo> [-- args]"
+      warn "usage: shotgun <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run <repo> [--] [args…]"
       2
     end
   end
