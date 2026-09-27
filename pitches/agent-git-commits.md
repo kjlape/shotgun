@@ -1,8 +1,8 @@
 ---
-status: pitched
+status: completed
 pitched: 2026-09-27
 started: 2026-09-27
-completed: ~
+completed: 2026-09-27
 audited: ~
 slices: slices/agent-git-commits/
 ---
