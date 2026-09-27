@@ -184,6 +184,32 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  def test_pending_notice_line
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = File.join(FIXTURES, "plain-repo")
+      with_env("HOME" => File.join(tmp, "home")) do
+        dir = Shotgun::Session.dir(repo)
+        write = ->(id) { Shotgun::Session.write(dir, Shotgun::Session.new_record(repo, id: id, base: "a" * 40)) }
+        notice = /awaiting delivery/
+
+        refute(Shotgun::Plan.for(repo, [], running: -> { [] }).summary.any? { |l| l.match?(notice) })
+
+        write.call("one")
+        assert_equal "1 completed session awaiting delivery — run `shotgun deliver`",
+                     Shotgun::Plan.for(repo, [], running: -> { [] }).summary[1]
+
+        write.call("two")
+        summary = Shotgun::Plan.for(repo, [], running: -> { [] }).summary
+        assert_equal "detected profile: repo", summary[0]
+        assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", summary[1]
+
+        # still running → not awaiting delivery
+        refute(Shotgun::Plan.for(repo, [], running: -> { %w[one two] }).summary.any? { |l| l.match?(notice) })
+      end
+    end
+  end
+
   def test_bad_override_propagates_with_key_named
     error = assert_raises(Shotgun::Error) do
       Shotgun::Plan.for(File.join(FIXTURES, "bad-override"), [])

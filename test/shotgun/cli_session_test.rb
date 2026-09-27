@@ -69,6 +69,51 @@ module Shotgun
       assert_includes script, "git config user.email #{Shotgun::Session::FALLBACK_EMAIL}"
     end
 
+    def test_launch_notices_ended_undelivered_sessions
+      bin = File.join(@tmp, "bin")
+      FileUtils.mkdir_p(bin)
+      running = File.join(@tmp, "running")
+      File.write(running, "")
+      File.write(File.join(bin, "podman"), "#!/bin/sh\ncat #{Shellwords.escape(running)}\n")
+      File.chmod(0o755, File.join(bin, "podman"))
+      shim = env.merge("PATH" => "#{bin}:#{ENV["PATH"]}")
+      dir = Shotgun::Session.dir(@repo, home: @home)
+
+      # the session this launch starts is written after the summary: not counted
+      out, err, status = Open3.capture3(shim, exe, "--yolo", @repo)
+      assert_equal 0, status.exitstatus, err
+      refute_match(/awaiting delivery/, out)
+      first = Shotgun::Session.all(dir).first["id"]
+
+      %w[20260101-000000-aaaa 20260101-000000-bbbb].each do |id|
+        Shotgun::Session.write(dir, Shotgun::Session.new_record(@repo, id: id, base: @head))
+      end
+      File.write(running, "#{first}\n") # still running → not awaiting delivery
+      out, err, status = Open3.capture3(shim, exe, "--yolo", @repo)
+      assert_equal 0, status.exitstatus, err
+      lines = out.lines.map(&:chomp)
+      assert_equal "detected profile: repo", lines[0]
+      assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", lines[1]
+
+      Shotgun::Session.all(dir).each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
+      out, err, status = Open3.capture3(shim, exe, "--yolo", @repo)
+      assert_equal 0, status.exitstatus, err
+      refute_match(/awaiting delivery/, out)
+    end
+
+    def test_launch_goes_ahead_when_podman_cannot_be_asked
+      dir = Shotgun::Session.dir(@repo, home: @home)
+      Shotgun::Session.write(dir, Shotgun::Session.new_record(@repo, id: "20260101-000000-aaaa", base: @head))
+      bin = File.join(@tmp, "bin")
+      FileUtils.mkdir_p(bin)
+      File.write(File.join(bin, "podman"), "#!/bin/sh\nexit 125\n")
+      File.chmod(0o755, File.join(bin, "podman"))
+      out, err, status = Open3.capture3(env.merge("PATH" => "#{bin}:#{ENV["PATH"]}"), exe, "--yolo", @repo)
+      assert_equal 0, status.exitstatus, err
+      refute_match(/awaiting delivery/, out)
+      assert_match(/would run: /, err)
+    end
+
     private
 
     # the host's own git config must not leak into the fixture's identity

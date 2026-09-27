@@ -109,6 +109,24 @@ class Shotgun::Session
     records.reject { |r| r["delivered"] || running.include?(r["id"]) }
   end
 
+  # How many sessions the launch notice reports. Unlike deliver, a failed
+  # podman query means "say nothing" (0), not an error: the notice is a hint
+  # and must never block or break a launch. The session being launched isn't
+  # counted: its record is written after Plan.for.
+  # @param dir [String] Session.dir(repo)
+  # @param running [#call] returns running ids; called only when some record
+  #   is undelivered, so repos without git sessions never shell out to podman
+  # @return [Integer] ended, undelivered sessions; 0 when dir is absent or
+  #   running raises Shotgun::Error
+  def self.pending_count(dir, running: -> { running_ids })
+    undelivered = all(dir).reject { |r| r["delivered"] }
+    return 0 if undelivered.empty?
+
+    pending(undelivered, running: running.call).size
+  rescue Shotgun::Error
+    0
+  end
+
   # Ids of containers still carrying the session label. A session whose
   # launcher was killed still counts as running while its container lives,
   # and as ended once it's gone (the container runs with --rm), so the

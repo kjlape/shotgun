@@ -20,7 +20,8 @@ GitDir.mount / .guards   worktree common dir; read-only hooks/config
   (git = true: GitDir.mount under /host, read-only; no guards;
    Session id/record, GitDir.head/identity, Session.setup_command)
 → Launch / ComposeLaunch / GUILaunch  build argv for the profile
-→ summary lines
+→ summary lines           (+ Session.pending_count notice: ended, undelivered
+                            sessions; silent when podman can't be asked)
 ```
 
 The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt), prints the summary, and calls `Runner.run(argv)`.

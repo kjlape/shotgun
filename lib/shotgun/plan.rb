@@ -16,9 +16,14 @@ class Shotgun::Plan
   # agent command first clones /host into, and GitDir.guards is skipped:
   # nothing it pins is writable. The session record is returned, not written,
   # so nothing lands on disk before approval.
+  # Ended, undelivered session records add a notice right after the profile
+  # line, whether or not git = true is still set: records from earlier git
+  # sessions still hold work.
+  # @param running [#call] session ids still running (Session.running_ids);
+  #   injected so tests needn't shell out to podman
   # @return [Plan]
   # @raise [Shotgun::Error] on any validation failure
-  def self.for(repo_dir, args)
+  def self.for(repo_dir, args, running: -> { Shotgun::Session.running_ids })
     facts = Shotgun::Scan.repo_facts(repo_dir)
     Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
@@ -71,8 +76,10 @@ class Shotgun::Plan
           "nested engine: podman (in-sandbox)"]]
       end
 
+    pending = Shotgun::Session.pending_count(Shotgun::Session.dir(abs), running: running)
     summary = [
       "detected profile: #{profile}",
+      *([pending_notice(pending)] if pending > 0),
       *extra_summary,
       *(if session
           ["read-only: #{abs} → /host",
@@ -91,5 +98,11 @@ class Shotgun::Plan
     ]
 
     Plan.new(profile: profile, argv: argv, summary: summary, request: request, session: session)
+  end
+
+  # A hint only: launch never delivers or prompts because of it.
+  # @param count [Integer] > 0  @return [String]
+  def self.pending_notice(count)
+    "#{count} completed session#{"s" unless count == 1} awaiting delivery — run `shotgun deliver`"
   end
 end

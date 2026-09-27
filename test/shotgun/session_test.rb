@@ -64,6 +64,27 @@ class Shotgun::SessionTest < Minitest::Test
     assert_equal %w[a], Shotgun::Session.pending(records, running: %w[c x]).map { |r| r["id"] }
   end
 
+  def test_pending_count
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    assert_equal 0, Shotgun::Session.pending_count(dir, running: -> { flunk "no records, no podman" })
+
+    write = lambda do |id, delivered: false|
+      record = Shotgun::Session.new_record(@repo, id: id, base: "a" * 40)
+      Shotgun::Session.write(dir, record.merge("delivered" => delivered))
+    end
+    write.call("ended-1")
+    write.call("ended-2")
+    write.call("done", delivered: true)
+    write.call("live")
+    File.write(File.join(dir, "broken.json"), "{nope")
+
+    assert_equal 2, Shotgun::Session.pending_count(dir, running: -> { %w[live] })
+    assert_equal 0, Shotgun::Session.pending_count(dir, running: -> { raise Shotgun::Error, "podman ps failed" })
+
+    %w[ended-1 ended-2 live].each { |id| write.call(id, delivered: true) }
+    assert_equal 0, Shotgun::Session.pending_count(dir, running: -> { flunk "all delivered, no podman" })
+  end
+
   def test_setup_command
     base = "c" * 40
     argv = Shotgun::Session.setup_command(id: "20260927-084215-abcd", base: base,
