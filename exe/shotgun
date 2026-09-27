@@ -1,0 +1,34 @@
+#!/usr/bin/env ruby
+lib = File.expand_path("../lib", __dir__)
+$LOAD_PATH.unshift(lib) unless $LOAD_PATH.include?(lib)
+
+require_relative "../lib/shotgun"
+
+module Shotgun
+  module CLI
+    def self.run(argv)
+      command = argv.shift
+      case command
+      when "detect"
+        dir = argv.shift or return usage_error("detect requires a repo directory")
+        begin
+          facts = Shotgun::Scan.repo_facts(dir)
+        rescue Shotgun::Error => e
+          return usage_error(e.message)
+        end
+        puts Shotgun::Profile.detect(facts)
+        0
+      else
+        usage_error(command ? "unknown command: #{command}" : "no command given")
+      end
+    end
+
+    def self.usage_error(message)
+      warn "shotgun: #{message}"
+      warn "usage: shotgun detect <repo>"
+      2
+    end
+  end
+end
+
+exit Shotgun::CLI.run(ARGV)
