@@ -10,8 +10,10 @@ class Shotgun::GUILaunch
   SANDBOX_RUNTIME_DIR = "/run/user/dev"
 
   # Adds to the base argv:
-  #   -e WAYLAND_DISPLAY -e XDG_RUNTIME_DIR=SANDBOX_RUNTIME_DIR
-  #   -v $XDG_RUNTIME_DIR/<wayland_display>:SANDBOX_RUNTIME_DIR/<wayland_display>
+  #   -e WAYLAND_DISPLAY=<name> -e XDG_RUNTIME_DIR=SANDBOX_RUNTIME_DIR
+  #   -v <host socket>:SANDBOX_RUNTIME_DIR/<name>
+  #   The host socket is $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, or $WAYLAND_DISPLAY
+  #   itself when it is an absolute path; <name> is its basename.
   #   -v /tmp/.X11-unix:/tmp/.X11-unix:ro            (only when allow_x11)
   # The Wayland socket is a documented hole (input/clipboard/surfaces);
   # the guarantee stays "cannot see other repos." Do not attempt brokered isolation.
@@ -19,17 +21,24 @@ class Shotgun::GUILaunch
   def self.gui_args(launch)
     wayland = launch.wayland_display || ENV["WAYLAND_DISPLAY"] or
       raise Shotgun::Error, "gui profile: WAYLAND_DISPLAY is not set"
-    runtime = launch.xdg_runtime_dir || ENV["XDG_RUNTIME_DIR"] or
-      raise Shotgun::Error, "gui profile: XDG_RUNTIME_DIR is not set"
+    socket =
+      if wayland.start_with?("/")
+        wayland
+      else
+        runtime = launch.xdg_runtime_dir || ENV["XDG_RUNTIME_DIR"] or
+          raise Shotgun::Error, "gui profile: XDG_RUNTIME_DIR is not set"
+        File.join(runtime, wayland)
+      end
+    name = File.basename(socket)
 
     base = Shotgun::Launch.podman_args(launch.repo_launch)
     image = launch.repo_launch.image || Shotgun::Launch::DEFAULT_IMAGE
     at = base.index(image)
 
     extra = [
-      "-e", "WAYLAND_DISPLAY=#{wayland}",
+      "-e", "WAYLAND_DISPLAY=#{name}",
       "-e", "XDG_RUNTIME_DIR=#{SANDBOX_RUNTIME_DIR}",
-      "-v", "#{File.join(runtime, wayland)}:#{File.join(SANDBOX_RUNTIME_DIR, wayland)}"
+      "-v", "#{socket}:#{File.join(SANDBOX_RUNTIME_DIR, name)}"
     ]
     extra += ["-v", "/tmp/.X11-unix:/tmp/.X11-unix:ro"] if launch.allow_x11
 

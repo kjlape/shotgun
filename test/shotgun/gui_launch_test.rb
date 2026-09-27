@@ -24,6 +24,18 @@ class Shotgun::GUILaunchTest < Minitest::Test
     assert_equal ["/run/user/1000/wayland-1:/run/user/dev/wayland-1"], sockets
   end
 
+  def test_absolute_wayland_display_mounts_that_socket_by_name
+    l = launch
+    l.wayland_display = "/tmp/compositor/wayland-7"
+    l.xdg_runtime_dir = nil
+    old, ENV["XDG_RUNTIME_DIR"] = ENV["XDG_RUNTIME_DIR"], nil
+    args = Shotgun::GUILaunch.gui_args(l)
+    assert_includes args, "WAYLAND_DISPLAY=wayland-7"
+    assert_includes args, "/tmp/compositor/wayland-7:/run/user/dev/wayland-7"
+  ensure
+    ENV["XDG_RUNTIME_DIR"] = old
+  end
+
   def test_x11_mount_table
     without = Shotgun::GUILaunch.gui_args(launch(allow_x11: false))
     with = Shotgun::GUILaunch.gui_args(launch(allow_x11: true))
