@@ -12,7 +12,7 @@ wave: 2
 
 **Done when:** With `git = true` approved, `shotgun <repo>`:
 - binds the host checkout **read-only** at `/host` (plus a linked worktree's common git dir, read-only, at its translated path) and never binds it at `/workspace`;
-- mounts a fresh named volume `<state volume>-<id>` at `/workspace`, and runs the agent in a clone of `/host` there, checked out on `shotgun/<id>` at the host's launch-time `HEAD`;
+- mounts a fresh named volume `<state volume>-<id>` at `/workspace`, and runs the agent in a clone of `/host` there, checked out on `shotgun/<id>` at the host's launch-time `HEAD`, with `user.name`/`user.email` set to the identity the host's commits in this repo would get, or to a fixed fallback when the host has none;
 - labels the container `shotgun.session=<id>`;
 - writes a host-side record `~/.config/shotgun/sessions/<state volume>/<id>.json` holding `id`, `repo`, `volume`, `branch`, `base` and `delivered: false` before podman starts;
 - prints `read-only: <repo> → /host` and `private clone: session <id> → /workspace (branch shotgun/<id>)` in place of the `mounting: <repo> → /workspace` and `read-only: git hooks and config` lines.
@@ -88,6 +88,15 @@ end
 # @param repo_dir [String]  @return [String] 40-hex SHA
 # @raise [Shotgun::Error] "git = true needs a git repo with at least one commit"
 def self.head(repo_dir)
+
+# The identity the user's own commits in this repo would get:
+#   git -C <repo_dir> config --get user.name / user.email
+# This resolves system, global, includeIf and repo-local config, so a
+# per-repo email is honored. It reads values only and, like `rev-parse`,
+# runs no hooks or fsmonitor.
+# @param repo_dir [String]
+# @return [Hash] {name: String|nil, email: String|nil}, nil when unset or empty
+def self.identity(repo_dir)
 ```
 
 `GitDir.mount` gains `root: WORKSPACE` so the worktree common dir can be translated under `/host` instead; `common_dir` takes the same root. The validation (`objects/`, `home_exposure`, `protected_hit`) is unchanged. That is the `paths.rb`-backed check this slice relies on for the only new host path it binds.
@@ -103,9 +112,15 @@ def self.head(repo_dir)
 #          git config user.name <name>; git config user.email <email>
 #          exec "$@"' shotgun-setup <command…>
 # The values are Shellwords-escaped into the script. name/email come from
-# the host's `git config --global user.name/user.email`, read on the host
-# (values only, never a mount); omitted when unset. Empty command → [Harness::AGENT].
+# GitDir.identity, read on the host (values only, never a mount). A nil
+# value falls back to FALLBACK_NAME/FALLBACK_EMAIL, so the clone always has
+# an identity and the agent's first commit can't fail with "unable to
+# auto-detect email address". The fallback is only a default so commits
+# work. It isn't an authorship marker (see the pitch's No Gos).
+# Empty command → [Harness::AGENT].
 # @return [Array<String>]
+FALLBACK_NAME = "shotgun"
+FALLBACK_EMAIL = "shotgun@localhost.invalid"
 def self.setup_command(id:, base:, name:, email:, command:)
 ```
 
@@ -124,7 +139,7 @@ in place of `-v <repo>:/workspace:Z`. The shared `z` label keeps parallel sessio
 ### Plan integration — `lib/shotgun/plan.rb`
 
 `Plan` gains `session:` (the record to write, nil without git). When `override.git`:
-- `id = Session.id`, `base = GitDir.head(abs)`, `record = Session.new_record(...)`;
+- `id = Session.id`, `base = GitDir.head(abs)`, `identity = GitDir.identity(abs)`, `record = Session.new_record(...)`;
 - extra mounts: `GitDir.mount(abs, root: "/host")` with `"ro"`, **no** `GitDir.guards` (nothing they protect is writable), plus the existing path mounts and harness forwarding;
 - `command: Session.setup_command(...)`, `workspace_volume: Session.volume(abs, id)`, `labels: {Session::LABEL => id}`;
 - summary swaps in the two lines from "Done when".
@@ -148,10 +163,11 @@ A new named volume copies the ownership of the image's `/workspace`. If the inte
 - `Shotgun::SessionTest#test_id_format_and_uniqueness` — matches `/\A\d{8}-\d{6}-\h{4}\z/`; same `time` with different suffixes gives different ids
 - `Shotgun::SessionTest#test_record_round_trip` — `write` then `all` returns the record; malformed JSON and a record missing `base` are skipped; ordered newest first; absent dir → `[]`
 - `Shotgun::SessionTest#test_pending` — excludes `delivered: true` records and ids in `running:`
-- `Shotgun::SessionTest#test_setup_command` — script contains the clone, `switch -c shotgun/<id> <base>`, both identity configs (omitted when nil), escapes a name with a quote, ends in `exec "$@"`, and the command follows `shotgun-setup`; empty command → `pi`
+- `Shotgun::SessionTest#test_setup_command` — script contains the clone, `switch -c shotgun/<id> <base>`, both identity configs (a nil name or email falls back to `FALLBACK_NAME`/`FALLBACK_EMAIL`, never omitted), escapes a name with a quote, ends in `exec "$@"`, and the command follows `shotgun-setup`; empty command → `pi`
 - `Shotgun::GitDirTest#test_head` — returns the SHA of a fixture repo's HEAD; raises on an empty repo and on a non-git dir
+- `Shotgun::GitDirTest#test_identity` — a fixture with only repo-local `user.name`/`user.email` returns them; with `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` pointed at `/dev/null` and no local values, it returns both nil
 - `Shotgun::GitDirTest#test_mount_under_host_root` — a worktree's common dir translates under `/host`, same validation errors as before
 - `Shotgun::LaunchTest#test_workspace_volume_args` — `/host:ro,z`, the volume at `/workspace`, and the label; no `:/workspace:Z` bind; unchanged argv when `workspace_volume` is nil
 - `Shotgun::PlanTest#test_git_mode_mounts_and_summary` — no `GitDir.guards` binds, the two summary lines present, the `mounting: … → /workspace` line absent; without `git` the plan equals today's
-- CLI (`SHOTGUN_NO_LAUNCH=1`, `HOME` in a tmpdir): `shotgun --yolo <git fixture>` prints the summary lines, the "would run" argv carries `/host:ro,z` and the label, and `~/.config/shotgun/sessions/<slug>/<id>.json` exists with `delivered: false` and `base` equal to the fixture's HEAD
+- CLI (`SHOTGUN_NO_LAUNCH=1`, `HOME` in a tmpdir): `shotgun --yolo <git fixture>` prints the summary lines, the "would run" argv carries `/host:ro,z` and the label, and `~/.config/shotgun/sessions/<slug>/<id>.json` exists with `delivered: false` and `base` equal to the fixture's HEAD. A fixture with only a repo-local `user.email` has that email in the "would run" setup script, and one with no identity at all (`GIT_CONFIG_GLOBAL=/dev/null`) has the fallback
 - Integration (`SHOTGUN_INTEGRATION=1`): `shotgun --yolo <repo> sh -c '…'` where the script asserts `touch /host/x` fails, `git -C /host commit --allow-empty -m x` fails, and `git commit --allow-empty -m agent` in `/workspace` succeeds; then on the host, `podman volume inspect` the session volume and `git -C <mountpoint> log -1 --format=%s shotgun/<id>` prints `agent`; the host repo's refs are unchanged

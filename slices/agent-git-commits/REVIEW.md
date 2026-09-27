@@ -119,7 +119,7 @@ Scope: `pitches/agent-git-commits.md` and `slices/agent-git-commits/00`–`04`, 
 | 4 | Ids are `YYYYMMDD-HHMMSS-<4 hex>` (02). |
 | 5 | The record stores `base`. "Ended" means no running container carries the `shotgun.session=<id>` label, so the launcher never has to write `ended_at`. Deliver counts `base..HEAD` (02, 03). |
 | 6 | Setup runs `git switch -c shotgun/<id> <base>`. Deliver takes the clone's `HEAD`, whatever branch the agent ended on (02, 03). |
-| 7 | Dropped. Marking or verifying authorship is out of scope (a pitch Rabbit Hole and No Go). The clone only gets the host's `user.name`/`user.email` so commits work (02). |
+| 7 | Dropped. Marking or verifying authorship is out of scope (a pitch Rabbit Hole and No Go). The clone only gets the host's effective `user.name`/`user.email` for this repo (or a fixed fallback when unset) so commits work (02). |
 | 8 | `"git" => true` goes into the record only when set, and a test covers a legacy record (01). |
 | 9 | `Override.resolve` raises for `git = true` on any profile but `repo` (01). |
 | 10 | Deliver fetches into a temporary ref, then creates the branch with `update-ref <ref> <sha> ""` (03). |
