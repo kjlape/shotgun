@@ -1,0 +1,46 @@
+require_relative "../test_helper"
+
+class Shotgun::ComposeLaunchTest < Minitest::Test
+  def launch
+    RepoLaunch.new(
+      repo_dir: "/home/kjlape/dev/client",
+      state_volume: "shotgun-client-abc123",
+      image: "localhost/shotgun-agent:latest",
+      command: ["echo", "hi"]
+    )
+  end
+
+  def base_args
+    Shotgun::Launch.podman_args(launch)
+  end
+
+  def test_includes_fuse_device_and_nested_docker_host
+    args = Shotgun::ComposeLaunch.compose_args(launch)
+    assert_includes args, "--device"
+    assert_includes args, "/dev/fuse"
+    assert_includes args, "-e"
+    assert_includes args, "DOCKER_HOST=unix:/run/user/dev/podman/podman.sock"
+  end
+
+  def test_never_privileged_or_host_socket
+    args = Shotgun::ComposeLaunch.compose_args(launch)
+    joined = args.join(" ")
+    refute_includes joined, "--privileged"
+    refute_includes joined, "/var/run/docker.sock"
+  end
+
+  def test_superset_of_base_repo_argv
+    args = Shotgun::ComposeLaunch.compose_args(launch)
+    (base_args - [launch.image]).each do |a|
+      assert_includes args, a, "missing base arg: #{a.inspect}"
+    end
+    assert_includes args, "/home/kjlape/dev/client:/workspace:Z"
+    assert_includes args, "shotgun-client-abc123:/home/dev/.pi"
+  end
+
+  def test_image_still_last_flag_before_command
+    args = Shotgun::ComposeLaunch.compose_args(launch)
+    idx = args.index(launch.image)
+    assert_equal ["--", "echo", "hi"], args[(idx + 1)..]
+  end
+end

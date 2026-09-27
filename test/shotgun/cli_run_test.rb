@@ -7,10 +7,10 @@ module Shotgun
   class CliRunTest < Minitest::Test
     def test_run_refuses_compose_profile
       Dir.mktmpdir do |dir|
-        FileUtils.touch File.join(dir, "docker-compose.yml")
+        FileUtils.touch File.join(dir, "app.desktop")
         out, err, status = Open3.capture3(exe, "run", dir)
         refute_equal 0, status.exitstatus
-        assert_match(/profile compose not supported yet/, err)
+        assert_match(/profile gui not supported yet/, err)
       end
     end
 
