@@ -135,8 +135,10 @@ class Shotgun::Session
   # @raise [Shotgun::Error] "podman is not installed" (same as Runner), or when
   #   podman ps fails: guessing "nothing running" could deliver half a session
   def self.running_ids
+    # .Label, not `index .Labels`: podman 6 renders .Labels as a string, and
+    # index on it fails the whole template.
     out = IO.popen(["podman", "ps", "--filter", "label=#{LABEL}",
-                    "--format", "{{index .Labels \"#{LABEL}\"}}"], err: File::NULL, &:read)
+                    "--format", "{{.Label \"#{LABEL}\"}}"], err: File::NULL, &:read)
     raise Shotgun::Error, "podman ps failed; can't tell which sessions are still running" unless $?.success?
 
     out.split("\n").map(&:strip).reject(&:empty?).uniq

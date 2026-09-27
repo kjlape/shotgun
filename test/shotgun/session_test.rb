@@ -116,7 +116,7 @@ class Shotgun::SessionTest < Minitest::Test
     File.write(fake, "#!/bin/sh\necho \"$*\" > #{@tmp}/args\nprintf 'a\\n\\nb\\na\\n'\n")
     File.chmod(0o755, fake)
     with_path(bin) { assert_equal %w[a b], Shotgun::Session.running_ids }
-    assert_match(/ps --filter label=shotgun.session --format \{\{index .Labels "shotgun.session"\}\}/,
+    assert_match(/ps --filter label=shotgun.session --format \{\{.Label "shotgun.session"\}\}/,
                  File.read(File.join(@tmp, "args")))
 
     File.write(fake, "#!/bin/sh\nexit 125\n")
