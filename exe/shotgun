@@ -10,13 +10,29 @@ module Shotgun
       command = argv.shift
       case command
       when "detect"
+        show_paths = false
+        argv.reject! do |a|
+          if a == "--paths"
+            show_paths = true
+            true
+          else
+            false
+          end
+        end
         dir = argv.shift or return usage_error("detect requires a repo directory")
         begin
           facts = Shotgun::Scan.repo_facts(dir)
+          override = Shotgun::Override.load(dir)
+          profile, extra_paths = Shotgun::Override.resolve(Shotgun::Profile.detect(facts), override)
+          extra_paths = Shotgun::Paths.expand_and_validate(dir, extra_paths)
         rescue Shotgun::Error => e
           return usage_error(e.message)
         end
-        puts Shotgun::Profile.detect(facts)
+        puts profile
+        if show_paths
+          puts "paths:"
+          extra_paths.each { |p| puts p }
+        end
         0
       else
         usage_error(command ? "unknown command: #{command}" : "no command given")
@@ -25,7 +41,7 @@ module Shotgun
 
     def self.usage_error(message)
       warn "shotgun: #{message}"
-      warn "usage: shotgun detect <repo>"
+      warn "usage: shotgun detect <repo> [--paths]"
       2
     end
   end

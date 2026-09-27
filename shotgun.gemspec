@@ -8,5 +8,6 @@ Gem::Specification.new do |s|
   s.executables = ["shotgun"]
   s.required_ruby_version = ">= 3.2"
   s.add_development_dependency "rake", "~> 13.0"
+  s.add_dependency "toml-rb", "~> 2.0"
   s.add_development_dependency "minitest", "~> 5.0"
 end
