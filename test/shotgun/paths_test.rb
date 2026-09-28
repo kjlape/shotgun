@@ -88,6 +88,21 @@ class Shotgun::PathsTest < Minitest::Test
     end
   end
 
+  # A missing repo used to escape as a raw Errno::ENOENT from File.realpath,
+  # crashing the CLI with a backtrace instead of a usage error.
+  def test_refuses_a_missing_repo_as_a_shotgun_error
+    missing = File.join(@tmp, "no-such-repo")
+    error = assert_raises(Shotgun::Error, missing) { Shotgun::Paths.validate_repo(missing) }
+    assert_match(/no such directory/i, error.message)
+  end
+
+  def test_refuses_a_repo_that_is_a_file
+    file = File.join(@tmp, "not-a-dir")
+    File.write(file, "x")
+    error = assert_raises(Shotgun::Error, file) { Shotgun::Paths.validate_repo(file) }
+    assert_match(/no such directory|not a directory/, error.message)
+  end
+
   def test_mounts_home_entries_under_sandbox_home_and_skips_repo_relative
     FileUtils.mkdir_p(File.join(@home, ".bundle"))
     raw = ["~/.bundle", "tmp/"]
