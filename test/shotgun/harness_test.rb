@@ -73,7 +73,7 @@ class Shotgun::HarnessTest < Minitest::Test
   end
 
   def test_allows_targets_outside_home
-    agent = pi_agent
+    pi_agent
     FileUtils.mkdir_p(File.join(@home, ".agents", "skills"))
     omarchy = skill(File.join(@outside, "skills"), "omarchy")
     File.symlink(omarchy, File.join(@home, ".agents/skills/omarchy"))
@@ -97,7 +97,7 @@ class Shotgun::HarnessTest < Minitest::Test
   end
 
   def test_skips_dangling_entries
-    agent = pi_agent
+    pi_agent
     FileUtils.mkdir_p(File.join(@home, ".agents", "skills"))
     live = skill(File.join(@outside, "skills"), "live")
     File.symlink(live, File.join(@home, ".agents/skills/live"))
