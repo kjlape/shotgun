@@ -12,7 +12,10 @@ module Shotgun
   # shim (the same pattern as cli_deliver_test.rb): `volume inspect` answers
   # from <shim>/volumes/<name>, `ps` prints <shim>/running, and `volume rm`
   # fails the run with exit 99 unless a test opts in via an executable
-  # <shim>/rm-allowed — listing mode must never delete.
+  # <shim>/rm-allowed — listing mode must never delete. With rm allowed, a
+  # <shim>/rm-exit file makes rm exit with its code instead (125 also drops
+  # the volume, as if a concurrent clean took it); on success rm echoes the
+  # name to stdout, like real podman.
   class CliCleanTest < Minitest::Test
     SHIM = <<~'SH'
       #!/bin/sh
@@ -21,7 +24,15 @@ module Shotgun
         # rm takes the volume name as $3; remove the placeholder file too, so
         # tests can assert "gone"
         name=$3
-        if [ -x "$d/rm-allowed" ]; then rm -f "$d/volumes/$name"; exit 0; fi
+        if [ -x "$d/rm-allowed" ]; then
+          if [ -f "$d/rm-exit" ]; then
+            code=$(cat "$d/rm-exit")
+            if [ "$code" = 125 ]; then rm -f "$d/volumes/$name"; echo "Error: no such volume $name" >&2
+            else echo "Error: volume $name is being used" >&2; fi
+            exit "$code"
+          fi
+          rm -f "$d/volumes/$name"; echo "$name"; exit 0
+        fi
         echo "shim: volume rm must not run in this test" >&2; exit 99
       fi
       case "$1" in
@@ -111,6 +122,39 @@ module Shotgun
       out, _err, status = clean(@repo)
       assert_equal 0, status.exitstatus
       assert_equal "nothing to clean\n", out
+    end
+
+    def test_prints_each_removed_volume_once
+      session("20260928-080000-kkkk", delivered: true)
+      allow_shim_rm
+
+      out, _err, status = pty_clean("y\n")
+      assert_equal 0, status.exitstatus
+      assert_equal 1, out.scan(volume("20260928-080000-kkkk")).size, out
+    end
+
+    def test_a_volume_already_gone_counts_as_removed
+      session("20260928-080000-kkkk", delivered: true)
+      allow_shim_rm
+      File.write(File.join(@shim, "rm-exit"), "125")
+
+      out, _err, status = pty_clean("y\n")
+      assert_equal 0, status.exitstatus, out
+      assert_match(/removed 1 volume\s*\z/, out)
+      refute_match(/not installed/, out)
+    end
+
+    def test_a_failed_removal_reports_it_without_usage
+      session("20260928-080000-kkkk", delivered: true)
+      session("20260928-070000-jjjj", delivered: true)
+      allow_shim_rm
+      File.write(File.join(@shim, "rm-exit"), "2")
+
+      out, _err, status = pty_clean("y\n")
+      assert_equal 2, status.exitstatus, out
+      assert_match(/removed 0 volumes\s*shotgun: podman volume rm \S+ failed/, out)
+      refute_match(/usage:|not installed/, out)
+      assert File.exist?(File.join(@shim, "volumes", volume("20260928-080000-kkkk")))
     end
 
     def test_a_no_removes_nothing

@@ -205,7 +205,18 @@ module Shotgun
         return 0
       end
       volumes = candidates.map { |record| record["volume"] }
-      removed = Shotgun::Clean.remove(volumes) { |volume| puts "  removed #{volume}" }
+      removed = 0
+      begin
+        Shotgun::Clean.remove(volumes) do |volume|
+          removed += 1
+          puts "  removed #{volume}"
+        end
+      rescue Shotgun::Error => e
+        # a runtime failure, not a usage one: report what did go, no usage line
+        puts "removed #{Shotgun::Clean.plural(removed, "volume")}"
+        warn "shotgun: #{e.message}"
+        return 2
+      end
       puts "removed #{Shotgun::Clean.plural(removed, "volume")}"
       0
     rescue Shotgun::Error => e

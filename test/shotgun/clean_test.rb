@@ -153,6 +153,14 @@ class Shotgun::CleanTest < Minitest::Test
     assert_match(/podman volume rm vol-a failed/, error.message)
   end
 
+  def test_default_runner_returns_the_real_exit_status
+    runner = Shotgun::Clean.send(:default_runner)
+    assert_equal 0, runner.call(%w[sh -c true])
+    assert_equal 125, runner.call(["sh", "-c", "exit 125"])
+    assert_equal 2, runner.call(["sh", "-c", "exit 2"])
+    assert_nil runner.call(["/nonexistent/podman", "volume", "rm", "x"])
+  end
+
   def test_remove_raises_when_podman_is_missing
     error = assert_raises(Shotgun::Error) { Shotgun::Clean.remove(%w[vol-a], runner: ->(_argv) { nil }) }
     assert_match(/podman is not installed/, error.message)

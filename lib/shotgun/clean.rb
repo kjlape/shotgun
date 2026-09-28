@@ -96,15 +96,13 @@ class Shotgun::Clean
   # Removes volumes by exact name. A volume podman says is already gone
   # (volume rm exits 125) counts as removed — someone cleaned concurrently,
   # and two racing cleans must not both report failure; any other failure
-  # raises, leaving what it can't verify behind.
-  # Removes volumes by exact name. A volume podman says is already gone
-  # (volume rm exits 125) counts as removed — someone cleaned concurrently,
-  # and two racing cleans must not both report failure; any other failure
   # raises, leaving what it can't verify behind. Yields each name whose
   # removal is confirmed, so the caller can report as it goes.
   # @param names [Array<String>] volume names from session records
   # @param runner [#call] podman argv → exit status Integer, or nil when
-  #   podman can't run at all (default: system with inherited stdio)
+  #   podman can't run at all (default: system, stdout discarded — podman
+  #   echoes each name and the caller reports removals itself — stderr
+  #   inherited so podman's own error reaches the user)
   # @param inspect [#call] volume name → [stdout, stderr, status] for the
   #   gone-check behind the 125 path
   # @yield [String] each removed volume name
@@ -143,10 +141,12 @@ class Shotgun::Clean
     %w[y yes].include?(answer)
   end
 
+  # system is true/false for a command that ran (whatever its exit) and nil
+  # only when it couldn't be executed, so only nil means "no podman".
   # @param argv [Array<String>]  @return [Integer, nil] exit status, nil when
   #   podman couldn't be executed at all
   def self.default_runner
-    ->(argv) { system(*argv) ? $?.exitstatus : nil }
+    ->(argv) { system(*argv, out: File::NULL).nil? ? nil : $?.exitstatus }
   end
   private_class_method :default_runner
 
