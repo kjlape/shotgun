@@ -2,7 +2,10 @@ require_relative "../test_helper"
 require "open3"
 require "fileutils"
 require "json"
+require "shellwords"
 require "tmpdir"
+require "pty"
+require "English"
 
 module Shotgun
   # `shotgun clean` end to end through the CLI, with podman replaced by a PATH
@@ -15,7 +18,10 @@ module Shotgun
       #!/bin/sh
       d=$(dirname "$0")
       if [ "$1" = volume ] && [ "$2" = rm ]; then
-        if [ -x "$d/rm-allowed" ]; then exit 0; fi
+        # rm takes the volume name as $3; remove the placeholder file too, so
+        # tests can assert "gone"
+        name=$3
+        if [ -x "$d/rm-allowed" ]; then rm -f "$d/volumes/$name"; exit 0; fi
         echo "shim: volume rm must not run in this test" >&2; exit 99
       fi
       case "$1" in
@@ -51,7 +57,7 @@ module Shotgun
       File.write(File.join(@shim, "running"), "20260928-090000-rrrr\n")
 
       out, err, status = clean(@repo)
-      assert_equal 0, status.exitstatus, err
+      assert_equal 2, status.exitstatus, err
       assert_equal <<~OUT, out
         1 removable volume (delivered), 1 undelivered volume, 1 session still running
 
@@ -66,7 +72,9 @@ module Shotgun
 
         already cleaned up: 1 volume
       OUT
+      assert_match(/\Ashotgun: nothing removed: no terminal to confirm deletion on/, err)
       assert_equal false, record("20260928-070000-uuuu")["delivered"]
+      assert File.exist?(File.join(@shim, "volumes", volume("20260928-080000-kkkk"))), "nothing deleted"
     end
 
     def test_no_sessions_prints_nothing_to_clean
@@ -88,11 +96,51 @@ module Shotgun
       assert_equal "nothing to clean\n", out, "the second run is silent about it"
     end
 
+    def test_removes_delivered_volumes_after_a_yes
+      session("20260928-080000-kkkk", delivered: true)
+      allow_shim_rm
+
+      out, _err, status = pty_clean("y\n")
+      assert_equal 0, status.exitstatus
+      assert_match(/1 removable volume \(delivered\), 0 undelivered volumes/, out)
+      assert_match(/removed #{Regexp.quote(volume("20260928-080000-kkkk"))}\s*removed 1 volume\z/, out)
+      assert_equal true, record("20260928-080000-kkkk")["delivered"]
+      refute File.exist?(File.join(@shim, "volumes", volume("20260928-080000-kkkk"))), "shim volume gone"
+
+      # second run: the volume is gone, the record reads delivered, nothing to do
+      out, _err, status = clean(@repo)
+      assert_equal 0, status.exitstatus
+      assert_equal "nothing to clean\n", out
+    end
+
+    def test_a_no_removes_nothing
+      session("20260928-080000-kkkk", delivered: true)
+      allow_shim_rm
+
+      out, _err, status = pty_clean("n\n")
+      assert_equal 0, status.exitstatus
+      assert_match(/kept 1 volume/, out)
+      assert File.exist?(File.join(@shim, "volumes", volume("20260928-080000-kkkk"))),
+             "the volume still exists after a no"
+      assert_equal false, record("20260928-080000-kkkk")["delivered"]
+    end
+
+    def test_no_terminal_removes_nothing_and_exits_2
+      session("20260928-080000-kkkk", delivered: true)
+
+      out, err, status = clean(@repo)
+      assert_equal 2, status.exitstatus
+      assert_match(/removable \(delivered, not running\):/, out)
+      assert_match(/\Ashotgun: nothing removed: no terminal to confirm deletion on\n/, err)
+      assert File.exist?(File.join(@shim, "volumes", volume("20260928-080000-kkkk"))), "nothing was deleted"
+    end
+
     def test_defaults_to_the_current_directory
       session("20260928-080000-kkkk", delivered: true)
       out, err, status = Open3.capture3(env, exe, "clean", chdir: @repo)
-      assert_equal 0, status.exitstatus, err
+      assert_equal 2, status.exitstatus, err
       assert_match(/removable \(delivered, not running\):/, out)
+      assert_match(/nothing removed/, err)
     end
 
     def test_rejects_extra_args_and_ignores_yolo
@@ -103,9 +151,11 @@ module Shotgun
       assert_match(/usage: .*shotgun clean \[<repo>\] \[--all\]/, err)
 
       out, err, status = Open3.capture3(env, exe, "--yolo", "clean", "--yolo", @repo)
-      assert_equal 0, status.exitstatus, err
+      # --yolo is no consent: still refused without a terminal
+      assert_equal 2, status.exitstatus, err
       assert_match(/removable \(delivered, not running\):/, out)
-      assert_equal true, record("20260928-080000-kkkk")["delivered"], "listing never flips a record"
+      assert_match(/nothing removed/, err)
+      assert_equal false, record("20260928-080000-kkkk")["delivered"], "listing never flips a record"
     end
 
     private
@@ -123,8 +173,42 @@ module Shotgun
       JSON.parse(File.read(File.join(@dir, "#{id}.json")))
     end
 
+    # this repo's shimmed volume name for a session id
+    def volume(id)
+      Shotgun::Session.volume(@repo, id)
+    end
+
+    # let the shim's volume rm succeed (it deletes the placeholder file, like
+    # a real podman volume rm would)
+    def allow_shim_rm
+      File.write(File.join(@shim, "rm-allowed"), "")
+      File.chmod(0o755, File.join(@shim, "rm-allowed"))
+    end
+
     def clean(*args)
       Open3.capture3(env, exe, "clean", *args)
+    end
+
+    # clean with a real pty, so confirm sees input.tty? and asks; the answer
+    # is written to the pty's stdin. The pty echoes typed input, so callers
+    # match with regexes, not exact output. The prompt goes to stderr, which
+    # is inherited, not the pty — prompt wording is asserted at unit level.
+    # (PTY.spawn takes no env hash here, hence the sh -c wrapper.)
+    def pty_clean(answer, *args)
+      command = "HOME=#{Shellwords.escape(@home)} PATH=#{Shellwords.escape("#{@shim}:#{ENV.fetch('PATH')}")} " \
+                "exec #{Shellwords.escape(exe)} clean #{args.map { |a| Shellwords.escape(a) }.join(' ')}"
+      out = +""
+      PTY.spawn("/bin/sh", "-c", command) do |r, w, pid|
+        w.write(answer)
+        w.close
+        begin
+          loop { out << r.readpartial(4096) }
+        rescue Errno::EIO, EOFError
+          nil
+        end
+        Process.wait(pid)
+      end
+      [out.gsub("\r\n", "\n"), "", $CHILD_STATUS]
     end
 
     def env

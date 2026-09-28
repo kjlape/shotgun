@@ -154,16 +154,17 @@ module Shotgun
     end
 
     # clean [<repo>] [--all]: show which of the repo's git-mode session volumes
-    # exist and which are safe to delete, and (slice 02+) remove confirmed ones.
-    # Deletion is never --yolo-able: like deliver, --yolo is dropped; unlike
-    # deliver, nothing is deleted without a terminal prompt. Classification
+    # exist and which are safe to delete, and remove the confirmed ones.
+    # Delivered volumes (or all of them under --all, slice 03) go after a y/N
+    # prompt; deletion is never --yolo-able: like deliver, --yolo is dropped,
+    # and without a terminal nothing is deleted (exit 2). Classification
     # reuses deliver's sources: Session.running_ids for running, and deliver's
     # volume-mountpoint lookup for existence (nil ⇔ "no such volume"), probed
     # once per volume. Not-running records whose volume is already gone are
     # marked delivered (deliver's shipped semantic: a vanished volume has
     # nothing to deliver), reported once as "already cleaned up", and silent
     # on every later run.
-    # @return [Integer] 0, or 2 on usage error
+    # @return [Integer] 0, or 2 on usage error or a refused/partial deletion
     def self.clean(argv)
       argv = argv.reject { |a| a == "--yolo" }
       all = argv.delete("--all") ? true : false # deletion arrives in slice 03
@@ -193,10 +194,29 @@ module Shotgun
       return (puts "nothing to clean"; 0) if Shotgun::Clean.nothing?(buckets)
 
       puts Shotgun::Clean.listing(buckets)
-      _candidates = Shotgun::Clean.candidates(buckets, all: all) # slice 02 removes these
+      candidates = Shotgun::Clean.candidates(buckets, all: all)
+      return 0 if candidates.empty?
+      # nothing is deleted without a terminal: not even with --yolo (dropped
+      # above), so an unattended clean can only ever list
+      return refused(candidates.size, "no terminal to confirm deletion on") unless $stdin.tty?
+
+      unless Shotgun::Clean.confirm(candidates.size)
+        puts "kept #{Shotgun::Clean.plural(candidates.size, "volume")}"
+        return 0
+      end
+      volumes = candidates.map { |record| record["volume"] }
+      removed = Shotgun::Clean.remove(volumes) { |volume| puts "  removed #{volume}" }
+      puts "removed #{Shotgun::Clean.plural(removed, "volume")}"
       0
     rescue Shotgun::Error => e
       usage_error(e.message)
+    end
+
+    # Refusal: volumes were offered for deletion but nothing was deleted.
+    # @param count [Integer]  @param why [String]  @return [Integer] always 2
+    def self.refused(count, why)
+      warn "shotgun: nothing removed: #{why}"
+      2
     end
 
     def self.usage_error(message)

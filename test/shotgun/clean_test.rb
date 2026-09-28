@@ -1,5 +1,6 @@
 require_relative "../test_helper"
 require "fileutils"
+require "open3"
 require "tmpdir"
 
 # Pure classification, candidates, times and listing for `shotgun clean`.
@@ -126,6 +127,58 @@ class Shotgun::CleanTest < Minitest::Test
       "removable (delivered, not running):",
       "    20260928-080000-kkkk  4 hours ago"
     ], Shotgun::Clean.listing(buckets, now: now)
+  end
+
+  def test_remove_shells_out_to_podman_volume_rm_once_per_name
+    ran = []
+    removed = Shotgun::Clean.remove(%w[vol-a vol-b], runner: ->(argv) { ran << argv; 0 })
+    assert_equal 2, removed
+    assert_equal [["podman", "volume", "rm", "vol-a"], ["podman", "volume", "rm", "vol-b"]], ran
+  end
+
+  def test_remove_counts_an_already_gone_volume_as_removed
+    # exit 125 is podman volume rm's "no such volume": someone else cleaned
+    # concurrently; both cleans reporting failure would be worse than either
+    # trusting the other
+    removed = Shotgun::Clean.remove(%w[vol-a],
+                                    runner: ->(_argv) { 125 },
+                                    inspect: ->(_name) { ["", "Error: no such volume", nil] })
+    assert_equal 1, removed
+  end
+
+  def test_remove_raises_on_a_failed_removal
+    error = assert_raises(Shotgun::Error) do
+      Shotgun::Clean.remove(%w[vol-a], runner: ->(_argv) { 1 }, inspect: ->(_name) { ["", "", nil] })
+    end
+    assert_match(/podman volume rm vol-a failed/, error.message)
+  end
+
+  def test_remove_raises_when_podman_is_missing
+    error = assert_raises(Shotgun::Error) { Shotgun::Clean.remove(%w[vol-a], runner: ->(_argv) { nil }) }
+    assert_match(/podman is not installed/, error.message)
+  end
+
+  # a StringIO that claims to be a terminal, so confirm actually asks
+  Tty = Class.new(StringIO) do
+    def tty? = true
+  end
+
+  def test_confirm_reads_yes_and_refuses_everything_else
+    assert_equal true, Shotgun::Clean.confirm(2, input: Tty.new("y\n"), output: StringIO.new)
+    assert_equal true, Shotgun::Clean.confirm(2, input: Tty.new("YES\n"), output: StringIO.new)
+    assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new("n\n"), output: StringIO.new)
+    assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new("\n"), output: StringIO.new)
+    assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new("yolo\n"), output: StringIO.new)
+    # EOF (closed stdin) is a no, never a yes
+    assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new(""), output: StringIO.new)
+  end
+
+  def test_confirm_asks_only_on_a_tty
+    asked = StringIO.new("y\n")
+    def asked.tty? = false
+    out = StringIO.new
+    assert_equal false, Shotgun::Clean.confirm(1, input: asked, output: out)
+    assert_empty out.string, "the question is not even printed without a tty"
   end
 
   def test_nothing_to_clean
