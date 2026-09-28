@@ -1,17 +1,15 @@
-require_relative "../test_helper"
+require_relative "../integration_helper"
 require "open3"
 require "fileutils"
 require "tmpdir"
 require "json"
 
 class Shotgun::RunIntegrationTest < Minitest::Test
-  def setup
-    skip "set SHOTGUN_INTEGRATION=1 to run integration tests" unless ENV["SHOTGUN_INTEGRATION"]
-    skip "podman not installed" unless system("podman", "--version", out: File::NULL, err: File::NULL)
-  end
+  include Shotgun::IntegrationTest
 
   def test_repo_profile_runs_and_jails
     Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
       FileUtils.touch File.join(dir, "README.md")
 
       # container runs, mounts repo, prints
@@ -38,6 +36,7 @@ class Shotgun::RunIntegrationTest < Minitest::Test
     assert_equal 0, status.exitstatus, err
     assert_equal %(["pi"]), out.strip
     Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
       out, err, status = Open3.capture3(exe, dir, "pi", "--version")
       assert_equal 0, status.exitstatus, out + err
       assert_match(/^\d+\.\d+\.\d+$/, out + err) # pi prints its version on stderr
@@ -48,6 +47,8 @@ class Shotgun::RunIntegrationTest < Minitest::Test
     Dir.mktmpdir do |tmp|
       main = File.join(tmp, "client")
       wt = File.join(tmp, "client-feature")
+      sandbox_repo(main)
+      sandbox_repo(wt)
       git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
       system(*git, "init", "-q", "-b", "main", main, exception: true)
       system(*git, "-C", main, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
@@ -68,6 +69,8 @@ class Shotgun::RunIntegrationTest < Minitest::Test
     Dir.mktmpdir do |tmp|
       main = File.join(tmp, "client")
       wt = File.join(tmp, "client-feature")
+      sandbox_repo(main)
+      sandbox_repo(wt)
       git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
       system(*git, "init", "-q", "-b", "main", main, exception: true)
       system(*git, "-C", main, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
@@ -98,7 +101,7 @@ class Shotgun::RunIntegrationTest < Minitest::Test
     Dir.mktmpdir do |tmp|
       tmp = File.realpath(tmp)
       home = File.join(tmp, "home")
-      repo = File.join(tmp, "client")
+      repo = sandbox_repo(File.join(tmp, "client"))
       FileUtils.mkdir_p(home)
       git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
       system(*git, "init", "-q", "-b", "main", repo, exception: true)
@@ -118,27 +121,16 @@ class Shotgun::RunIntegrationTest < Minitest::Test
       assert_equal 0, status.exitstatus, out + err
 
       record = JSON.parse(File.read(Dir.glob(File.join(Shotgun::Session.dir(repo, home: home), "*.json")).first))
-      begin
-        assert_match(%r{^shotgun/#{record["id"]}$}, out)
-        mountpoint, err, status = Open3.capture3("podman", "volume", "inspect", "--format", "{{.Mountpoint}}", record["volume"])
-        assert_equal 0, status.exitstatus, err
-        # the volume's parent dir belongs to a subordinate uid (mode 0700), so
-        # the host user reaches the clone only inside podman's user namespace
-        log, = Open3.capture2("podman", "unshare", "git", "--git-dir", File.join(mountpoint.strip, ".git"),
-                              "log", "-1", "--format=%s", record["branch"])
-        assert_equal "agent", log.strip
-        assert_equal refs, IO.popen(["git", "-C", repo, "show-ref"], &:read), "host refs unchanged"
-        refute File.exist?(File.join(repo, "x"))
-      ensure
-        system("podman", "volume", "rm", "-f", record["volume"], Shotgun::Slug.state_volume(repo),
-               out: File::NULL, err: File::NULL)
-      end
+      assert_match(%r{^shotgun/#{record["id"]}$}, out)
+      mountpoint, err, status = Open3.capture3("podman", "volume", "inspect", "--format", "{{.Mountpoint}}", record["volume"])
+      assert_equal 0, status.exitstatus, err
+      # the volume's parent dir belongs to a subordinate uid (mode 0700), so
+      # the host user reaches the clone only inside podman's user namespace
+      log, = Open3.capture2("podman", "unshare", "git", "--git-dir", File.join(mountpoint.strip, ".git"),
+                            "log", "-1", "--format=%s", record["branch"])
+      assert_equal "agent", log.strip
+      assert_equal refs, IO.popen(["git", "-C", repo, "show-ref"], &:read), "host refs unchanged"
+      refute File.exist?(File.join(repo, "x"))
     end
-  end
-
-  private
-
-  def exe
-    File.expand_path("../../exe/shotgun", __dir__)
   end
 end

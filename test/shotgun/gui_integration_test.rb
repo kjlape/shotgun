@@ -1,16 +1,14 @@
-require_relative "../test_helper"
+require_relative "../integration_helper"
 require "open3"
 require "fileutils"
 require "tmpdir"
 
 class Shotgun::GuiIntegrationTest < Minitest::Test
-  def setup
-    skip "set SHOTGUN_INTEGRATION=1 to run integration tests" unless ENV["SHOTGUN_INTEGRATION"]
-    skip "podman not installed" unless system("podman", "--version", out: File::NULL, err: File::NULL)
-  end
+  include Shotgun::IntegrationTest
 
   def test_gui_client_runs_and_sees_only_fixture
     Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
       FileUtils.touch File.join(dir, "README.md")
       # sibling repo must be invisible
       out, err, status = Open3.capture3(exe, "run", dir, "--", "sh", "-c", "ls /workspace && ! ls /workspace/../otherrepo 2>/dev/null")
@@ -23,6 +21,7 @@ class Shotgun::GuiIntegrationTest < Minitest::Test
   def test_gui_compose_keeps_wayland_socket_and_nested_engine
     skip "needs a Wayland session" unless ENV["WAYLAND_DISPLAY"] && ENV["XDG_RUNTIME_DIR"]
     Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
       File.write File.join(dir, ".pi-sandbox"), 'profile = "gui-compose"'
       # the nested engine keeps its runroot under XDG_RUNTIME_DIR
       script = 'test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && podman ps >/dev/null && echo both-ok'
@@ -30,11 +29,5 @@ class Shotgun::GuiIntegrationTest < Minitest::Test
       assert_equal 0, status.exitstatus, out + err
       assert_match(/both-ok/, out)
     end
-  end
-
-  private
-
-  def exe
-    File.expand_path("../../exe/shotgun", __dir__)
   end
 end

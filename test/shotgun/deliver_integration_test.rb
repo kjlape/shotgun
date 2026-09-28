@@ -1,4 +1,4 @@
-require_relative "../test_helper"
+require_relative "../integration_helper"
 require "open3"
 require "fileutils"
 require "tmpdir"
@@ -8,16 +8,13 @@ require "json"
 # the commit on the host through podman unshare, from a volume the host user
 # can't read directly.
 class Shotgun::DeliverIntegrationTest < Minitest::Test
-  def setup
-    skip "set SHOTGUN_INTEGRATION=1 to run integration tests" unless ENV["SHOTGUN_INTEGRATION"]
-    skip "podman not installed" unless system("podman", "--version", out: File::NULL, err: File::NULL)
-  end
+  include Shotgun::IntegrationTest
 
   def test_deliver_lands_a_sandbox_commit_as_a_host_branch
     Dir.mktmpdir do |tmp|
       tmp = File.realpath(tmp)
       home = File.join(tmp, "home")
-      repo = File.join(tmp, "client")
+      repo = sandbox_repo(File.join(tmp, "client"))
       canary = File.join(tmp, "canary")
       FileUtils.mkdir_p(home)
       git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
@@ -42,30 +39,25 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       record = JSON.parse(File.read(Dir.glob(File.join(Shotgun::Session.dir(repo, home: home), "*.json")).first))
       branch = "shotgun/#{record["id"]}"
 
-      begin
-        out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
-        assert_equal 0, status.exitstatus, out + err
-        assert_equal <<~OUT, out
-          → delivering agent work from 1 completed session:
-              #{branch}  1 commit  "agent work"
-            delivered 1 branch to #{repo}
-        OUT
-        log, = Open3.capture2("git", "-C", repo, "log", "-1", "--format=%s", branch)
-        assert_equal "agent work", log.strip
-        assert_equal head, File.read(File.join(repo, ".git", "HEAD")), "nothing is checked out"
-        assert_equal tip, IO.popen(["git", "-C", repo, "rev-parse", "HEAD"], &:read).strip, "the user's branch is unmoved"
-        refute File.exist?(canary), "deliver ran the clone's config or hooks"
-        foreign = Dir.glob(File.join(repo, ".git", "**", "*"), File::FNM_DOTMATCH)
-                     .reject { |p| File.lstat(p).uid == Process.uid }
-        assert_empty foreign, "everything deliver wrote in the host repo belongs to the user"
+      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      assert_equal 0, status.exitstatus, out + err
+      assert_equal <<~OUT, out
+        → delivering agent work from 1 completed session:
+            #{branch}  1 commit  "agent work"
+          delivered 1 branch to #{repo}
+      OUT
+      log, = Open3.capture2("git", "-C", repo, "log", "-1", "--format=%s", branch)
+      assert_equal "agent work", log.strip
+      assert_equal head, File.read(File.join(repo, ".git", "HEAD")), "nothing is checked out"
+      assert_equal tip, IO.popen(["git", "-C", repo, "rev-parse", "HEAD"], &:read).strip, "the user's branch is unmoved"
+      refute File.exist?(canary), "deliver ran the clone's config or hooks"
+      foreign = Dir.glob(File.join(repo, ".git", "**", "*"), File::FNM_DOTMATCH)
+                   .reject { |p| File.lstat(p).uid == Process.uid }
+      assert_empty foreign, "everything deliver wrote in the host repo belongs to the user"
 
-        out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
-        assert_equal 0, status.exitstatus, err
-        assert_equal "nothing to deliver\n", out
-      ensure
-        system("podman", "volume", "rm", "-f", record["volume"], Shotgun::Slug.state_volume(repo),
-               out: File::NULL, err: File::NULL)
-      end
+      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal "nothing to deliver\n", out
     end
   end
 
@@ -75,7 +67,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
     Dir.mktmpdir do |tmp|
       tmp = File.realpath(tmp)
       home = File.join(tmp, "home")
-      repo = File.join(tmp, "client")
+      repo = sandbox_repo(File.join(tmp, "client"))
       FileUtils.mkdir_p(home)
       git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
       system(*git, "init", "-q", "-b", "main", repo, exception: true)
@@ -91,8 +83,8 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       record = nil
       begin
         # the record is written before the container starts
-        wait_for("session record") { record = Dir.glob(File.join(sessions, "*.json")).first }
-        record = JSON.parse(File.read(record))
+        path = wait_for("session record") { Dir.glob(File.join(sessions, "*.json")).first }
+        record = JSON.parse(File.read(path))
         wait_for("session container") { Shotgun::Session.running_ids.include?(record["id"]) }
         wait_for("agent commit") do
           system("podman", "exec", running_container(record["id"]), "test", "-f", "/workspace/.committed",
@@ -116,8 +108,6 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
           Process.kill("TERM", pid) rescue Errno::ESRCH
           Process.wait(pid)
         end
-        system("podman", "volume", "rm", "-f", *(record && record["volume"]), Shotgun::Slug.state_volume(repo),
-               out: File::NULL, err: File::NULL)
       end
     end
   end
@@ -141,9 +131,5 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
   def stop_session(id)
     ids = IO.popen(["podman", "ps", "-aq", "--filter", "label=#{Shotgun::Session::LABEL}=#{id}"], &:read).split
     system("podman", "rm", "-f", "-t", "0", *ids, out: File::NULL, err: File::NULL) unless ids.empty?
-  end
-
-  def exe
-    File.expand_path("../../exe/shotgun", __dir__)
   end
 end

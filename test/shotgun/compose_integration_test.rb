@@ -1,16 +1,14 @@
-require_relative "../test_helper"
+require_relative "../integration_helper"
 require "open3"
 require "fileutils"
 require "tmpdir"
 
 class Shotgun::ComposeIntegrationTest < Minitest::Test
-  def setup
-    skip "set SHOTGUN_INTEGRATION=1 to run integration tests" unless ENV["SHOTGUN_INTEGRATION"]
-    skip "podman not installed" unless system("podman", "--version", out: File::NULL, err: File::NULL)
-  end
+  include Shotgun::IntegrationTest
 
   def test_in_sandbox_volume_mount_survives_compose
     Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
       FileUtils.mkdir_p File.join(dir, "app")
       # busybox httpd: tiny image, fast pull inside the nested engine
       File.write File.join(dir, "app", "index.html"), "hello from sandbox\n"
@@ -35,6 +33,7 @@ class Shotgun::ComposeIntegrationTest < Minitest::Test
 
   def test_docker_api_is_served_on_docker_host
     Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
       File.write File.join(dir, "compose.yml"), "services: {}\n"
       # Docker-API clients (docker-compose v2, testcontainers) dial DOCKER_HOST
       script = 'curl -sf --unix-socket "${DOCKER_HOST#unix:}" http://d/_ping'
@@ -46,6 +45,7 @@ class Shotgun::ComposeIntegrationTest < Minitest::Test
 
   def test_host_path_mount_fails_inside_sandbox
     Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
       File.write File.join(dir, "docker-compose.yml"), <<~YML
         services:
           web:
@@ -61,11 +61,5 @@ class Shotgun::ComposeIntegrationTest < Minitest::Test
       refute_equal 0, status.exitstatus, out + err
       assert_match(/no such file or directory/i, out + err)
     end
-  end
-
-  private
-
-  def exe
-    File.expand_path("../../exe/shotgun", __dir__)
   end
 end
