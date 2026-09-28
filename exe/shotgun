@@ -13,6 +13,7 @@ module Shotgun
       when "detect" then detect(argv)
       when "run" then run_cmd(argv, yolo: yolo)
       when "deliver" then deliver(argv)
+      when "clean" then clean(argv)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
         default_launch([command] + argv, yolo: yolo)
@@ -152,9 +153,86 @@ module Shotgun
       end
     end
 
+    # clean [<repo>] [--all]: show which of the repo's git-mode session volumes
+    # exist and which are safe to delete, and remove the confirmed ones.
+    # Delivered volumes (or all of them under --all, slice 03) go after a y/N
+    # prompt; deletion is never --yolo-able: like deliver, --yolo is dropped,
+    # and without a terminal nothing is deleted (exit 2). Classification
+    # reuses deliver's sources: Session.running_ids for running, and deliver's
+    # volume-mountpoint lookup for existence (nil ⇔ "no such volume"), probed
+    # once per volume. Not-running records whose volume is already gone are
+    # marked delivered (deliver's shipped semantic: a vanished volume has
+    # nothing to deliver), reported once as "already cleaned up", and silent
+    # on every later run.
+    # @return [Integer] 0, or 2 on usage error or a refused/partial deletion
+    def self.clean(argv)
+      argv = argv.reject { |a| a == "--yolo" }
+      all = argv.delete("--all") ? true : false # deletion arrives in slice 03
+      return usage_error("clean takes at most one repo directory") if argv.size > 1
+
+      repo = File.expand_path(argv.first || ".")
+      Shotgun::Paths.validate_repo(repo)
+      dir = Shotgun::Session.dir(repo)
+      records = Shotgun::Session.all(dir)
+      # podman volume probes are memoized: classify and the flip below each
+      # see exactly one probe per volume
+      cache = {}
+      exists = ->(volume) { cache.fetch(volume) { cache[volume] = !Shotgun::Deliver.mountpoint(volume).nil? } }
+      buckets =
+        if records.empty?
+          {"running" => [], "removable" => [], "undelivered" => [], "gone" => []}
+        else
+          Shotgun::Clean.classify(records,
+                                  running: Shotgun::Session.running_ids,
+                                  exists: exists)
+        end
+      # not running, volume gone ⇒ nothing left to deliver; same flip deliver
+      # already makes for vanished volumes
+      buckets["gone"].each do |record|
+        Shotgun::Session.write(dir, record.merge("delivered" => true)) unless record["delivered"]
+      end
+      return (puts "nothing to clean"; 0) if Shotgun::Clean.nothing?(buckets)
+
+      puts Shotgun::Clean.listing(buckets)
+      candidates = Shotgun::Clean.candidates(buckets, all: all)
+      return 0 if candidates.empty?
+      # nothing is deleted without a terminal: not even with --yolo (dropped
+      # above), so an unattended clean can only ever list
+      return refused(candidates.size, "no terminal to confirm deletion on") unless $stdin.tty?
+
+      unless Shotgun::Clean.confirm(candidates.size)
+        puts "kept #{Shotgun::Clean.plural(candidates.size, "volume")}"
+        return 0
+      end
+      volumes = candidates.map { |record| record["volume"] }
+      removed = 0
+      begin
+        Shotgun::Clean.remove(volumes) do |volume|
+          removed += 1
+          puts "  removed #{volume}"
+        end
+      rescue Shotgun::Error => e
+        # a runtime failure, not a usage one: report what did go, no usage line
+        puts "removed #{Shotgun::Clean.plural(removed, "volume")}"
+        warn "shotgun: #{e.message}"
+        return 2
+      end
+      puts "removed #{Shotgun::Clean.plural(removed, "volume")}"
+      0
+    rescue Shotgun::Error => e
+      usage_error(e.message)
+    end
+
+    # Refusal: volumes were offered for deletion but nothing was deleted.
+    # @param count [Integer]  @param why [String]  @return [Integer] always 2
+    def self.refused(count, why)
+      warn "shotgun: nothing removed: #{why}"
+      2
+    end
+
     def self.usage_error(message)
       warn "shotgun: #{message}"
-      warn "usage: shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo] <repo> [--] [args…] | shotgun deliver [<repo>]"
+      warn "usage: shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo] <repo> [--] [args…] | shotgun deliver [<repo>] | shotgun clean [<repo>] [--all]"
       2
     end
   end

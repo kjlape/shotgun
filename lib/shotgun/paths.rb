@@ -6,16 +6,20 @@ class Shotgun::Paths
   # Validates the repo directory before it is mounted read/write at /workspace.
   # Symlinks are resolved so a link to $HOME is caught too.
   # @param repo_dir [String]
-  # @raise [Shotgun::Error] if the repo is /, $HOME, an ancestor of $HOME, or
-  #   reaches a PROTECTED_DIRS entry
+  # @raise [Shotgun::Error] if the repo doesn't exist (as a directory), is /,
+  #   $HOME, an ancestor of $HOME, or reaches a PROTECTED_DIRS entry
   def self.validate_repo(repo_dir)
     home = self.home
     real = File.realpath(repo_dir)
+    raise Shotgun::Error, "refusing to mount #{repo_dir.inspect} as the repo: not a directory" unless File.directory?(real)
+
     reason = home_exposure(real, home)
     raise Shotgun::Error, "refusing to mount #{repo_dir.inspect} as the repo: it is #{reason}" if reason
 
     hit = protected_hit(real, home)
     raise Shotgun::Error, "refusing to mount #{repo_dir.inspect} as the repo: it reaches ~/#{hit}, a protected path" if hit
+  rescue Errno::ENOENT, Errno::ENOTDIR
+    raise Shotgun::Error, "refusing to mount #{repo_dir.inspect} as the repo: no such directory"
   end
 
   # @return [String, nil] why mounting abs would expose $HOME, or nil if it wouldn't
