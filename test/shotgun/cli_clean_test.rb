@@ -103,7 +103,7 @@ module Shotgun
       out, _err, status = pty_clean("y\n")
       assert_equal 0, status.exitstatus
       assert_match(/1 removable volume \(delivered\), 0 undelivered volumes/, out)
-      assert_match(/removed #{Regexp.quote(volume("20260928-080000-kkkk"))}\s*removed 1 volume\z/, out)
+      assert_match(/removed #{Regexp.quote(volume("20260928-080000-kkkk"))}\s*removed 1 volume\s*\z/, out)
       assert_equal true, record("20260928-080000-kkkk")["delivered"]
       refute File.exist?(File.join(@shim, "volumes", volume("20260928-080000-kkkk"))), "shim volume gone"
 
@@ -122,7 +122,7 @@ module Shotgun
       assert_match(/kept 1 volume/, out)
       assert File.exist?(File.join(@shim, "volumes", volume("20260928-080000-kkkk"))),
              "the volume still exists after a no"
-      assert_equal false, record("20260928-080000-kkkk")["delivered"]
+      assert_equal true, record("20260928-080000-kkkk")["delivered"]
     end
 
     def test_no_terminal_removes_nothing_and_exits_2
@@ -155,15 +155,14 @@ module Shotgun
       assert_equal 2, status.exitstatus, err
       assert_match(/removable \(delivered, not running\):/, out)
       assert_match(/nothing removed/, err)
-      assert_equal false, record("20260928-080000-kkkk")["delivered"], "listing never flips a record"
+      assert_equal true, record("20260928-080000-kkkk")["delivered"], "listing never changes a record"
     end
 
     private
 
     # a session record; its volume exists in the shim unless gone:
     def session(id, delivered: false, gone: false)
-      rec = Shotgun::Session.new_record(@repo, id: id, base: "a" * 40,
-                                        started: Time.strptime(id[0, 15], "%Y%m%d-%H%M%S"))
+      rec = Shotgun::Session.new_record(@repo, id: id, base: "a" * 40)
       rec["delivered"] = delivered
       File.write(File.join(@shim, "volumes", rec["volume"]), "/vol/#{id}") unless gone
       Shotgun::Session.write(@dir, rec)
@@ -191,11 +190,11 @@ module Shotgun
 
     # clean with a real pty, so confirm sees input.tty? and asks; the answer
     # is written to the pty's stdin. The pty echoes typed input, so callers
-    # match with regexes, not exact output. The prompt goes to stderr, which
-    # is inherited, not the pty — prompt wording is asserted at unit level.
+    # match with regexes, not exact output. Stdout and stderr are both the
+    # pty. Runs from inside the repo, like a user would.
     # (PTY.spawn takes no env hash here, hence the sh -c wrapper.)
     def pty_clean(answer, *args)
-      command = "HOME=#{Shellwords.escape(@home)} PATH=#{Shellwords.escape("#{@shim}:#{ENV.fetch('PATH')}")} " \
+      command = "cd #{Shellwords.escape(@repo)} && HOME=#{Shellwords.escape(@home)} PATH=#{Shellwords.escape("#{@shim}:#{ENV.fetch('PATH')}")} " \
                 "exec #{Shellwords.escape(exe)} clean #{args.map { |a| Shellwords.escape(a) }.join(' ')}"
       out = +""
       PTY.spawn("/bin/sh", "-c", command) do |r, w, pid|

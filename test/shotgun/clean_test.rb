@@ -73,7 +73,7 @@ class Shotgun::CleanTest < Minitest::Test
   end
 
   def test_relative_time_buckets
-    now = Time.new(2026, 9, 28, 12, 0, 0)
+    now = Time.utc(2026, 9, 28, 12, 0, 0)
     cases = {
       "just now" => "2026-09-28T11:59:40+00:00",
       "1 minute ago" => "2026-09-28T11:59:00+00:00",
@@ -97,7 +97,7 @@ class Shotgun::CleanTest < Minitest::Test
       record("20260928-060000-gggg", delivered: true, volume: "gone", started: "2026-09-28T06:00:00+00:00")
     ]
     buckets = Shotgun::Clean.classify(records, running: %w[20260928-090000-rrrr], exists: exists)
-    now = Time.new(2026, 9, 28, 12, 0, 0)
+    now = Time.utc(2026, 9, 28, 12, 0, 0)
     assert_equal [
       "1 removable volume (delivered), 1 undelivered volume, 1 session still running",
       "",
@@ -120,7 +120,7 @@ class Shotgun::CleanTest < Minitest::Test
       [record("20260928-080000-kkkk", delivered: true, started: "2026-09-28T08:00:00+00:00")],
       running: [], exists: exists
     )
-    now = Time.new(2026, 9, 28, 12, 0, 0)
+    now = Time.utc(2026, 9, 28, 12, 0, 0)
     assert_equal [
       "1 removable volume (delivered), 0 undelivered volumes, 0 sessions still running",
       "",
