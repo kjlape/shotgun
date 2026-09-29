@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Start pi as the Manager, using the Manager agent's prompt body as the
+# main system prompt. Because the Manager is the top-level session, the
+# Builder agents it spawns with the `Agent` tool are top-level too, so they
+# show up in FleetView / the above-editor widget and can be opened and
+# steered from the session window.
+#
+# Usage: bin/manager [pi options...] [messages...]
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(dirname -- "$script_dir")"
+manager_md="$repo_root/.pi/agents/Manager.md"
+
+if [[ ! -f "$manager_md" ]]; then
+  echo "manager: cannot find $manager_md" >&2
+  exit 1
+fi
+
+# Strip the YAML frontmatter (the leading `---` block) so only the prompt
+# body is handed to pi. Robust to the closing delimiter not being line 7.
+manager_prompt="$(
+  awk '
+    NR == 1 && /^---[[:space:]]*$/ { in_fm = 1; next }
+    in_fm && /^---[[:space:]]*$/     { in_fm = 0; next }
+    !in_fm                            { print }
+  ' "$manager_md"
+)"
+
+if [[ -z "$manager_prompt" ]]; then
+  echo "manager: Manager.md produced an empty system prompt" >&2
+  exit 1
+fi
+
+# Carry over the frontmatter's tool denylist so the Manager keeps its
+# "never edit product code" guardrail now that it is the main session.
+denied_tools="$(
+  awk '
+    NR == 1 && /^---[[:space:]]*$/ { in_fm = 1; next }
+    in_fm && /^---[[:space:]]*$/     { exit }
+    in_fm && /^disallowed_tools:[[:space:]]*/ {
+      sub(/^disallowed_tools:[[:space:]]*/, "")
+      gsub(/[[:space:]]+/, "")
+      print
+      exit
+    }
+  ' "$manager_md"
+)"
+
+if ! command -v pi >/dev/null 2>&1; then
+  echo "manager: 'pi' is not on PATH" >&2
+  exit 1
+fi
+
+pi_args=(--system-prompt "$manager_prompt")
+if [[ -n "$denied_tools" ]]; then
+  pi_args+=(--exclude-tools "$denied_tools")
+fi
+
+# cd so pi's project (.pi/, slices/, plan.md) resolves to this repo even when
+# invoked from elsewhere, then hand the prompt and all caller args to pi.
+cd -- "$repo_root"
+exec pi "${pi_args[@]}" "$@"

@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# cycle — branch + worktree plumbing for one development cycle.
+#
+# Topology this enforces:
+#
+#   master  ──(human merges at review only)──►  cycle/<slug>
+#                                                  ▲
+#                                                  │ merge (Manager, dependency order)
+#                    cycle/<slug>-<slice> ─────────┘   (one per Builder)
+#
+# The cycle branch is the integration target. Builders fork off it, commit on
+# their own branch, and the Manager merges that branch back into the cycle
+# branch. Nothing here ever merges into master/main.
+#
+# Worktrees:
+#   reusable  ~/.local/worktrees/<host>/<org>/<repo>/<branch-dir>   (the cycle branch)
+#   ephemeral /tmp/<repo>-cycle/<branch-dir>                        (one per Builder)
+#
+# Usage:
+#   bin/cycle start   [<slug>] [-b <base>]     create/reuse the cycle branch + reusable worktree
+#   bin/cycle builder <slug> <slice>           create an ephemeral worktree + builder branch
+#   bin/cycle merge   <slug> <builder-branch>  merge a builder branch into the cycle branch
+#   bin/cycle drop    <worktree-path> [<branch>]  remove an ephemeral worktree (and branch)
+#   bin/cycle attach  [<slug>]                 print the reusable cycle worktree path
+#   bin/cycle status  [<slug>]                 show cycle branch, worktrees and builder branches
+#
+# Overridable:
+#   CYCLE_BASE_BRANCH      base branch for the cycle (default: master)
+#   CYCLE_WORKTREE_ROOT    reusable worktree root (default: ~/.local/worktrees)
+#   CYCLE_EPHEMERAL_ROOT   ephemeral worktree root (default: /tmp/<repo>-cycle)
+set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# Repo resolution — use the main clone even when run from inside a worktree.
+# ---------------------------------------------------------------------------
+git_common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+  || { echo "cycle: not inside a git repository" >&2; exit 1; }
+repo_root="$(dirname -- "$git_common")"
+
+origin_url="$(git -C "$repo_root" config --get remote.origin.url || true)"
+if [[ -n "$origin_url" ]]; then
+  slug_url="${origin_url%.git}"
+  slug_url="${slug_url#*://}"          # strip scheme (https://)
+  slug_url="${slug_url#git@}"          # strip scp user
+  slug_url="${slug_url/:/\/}"          # scp host:org -> host/org
+  IFS=/ read -r host org repo <<<"$slug_url"
+else
+  host=local; org="$(basename -- "$(dirname -- "$repo_root")")"; repo="$(basename -- "$repo_root")"
+fi
+: "${host:=local}"; : "${org:=$(basename -- "$(dirname -- "$repo_root")")}"; : "${repo:=$(basename -- "$repo_root")}"
+
+reusable_root="${CYCLE_WORKTREE_ROOT:-$HOME/.local/worktrees}/$host/$org/$repo"
+ephemeral_root="${CYCLE_EPHEMERAL_ROOT:-/tmp/$repo-cycle}"
+base_branch="${CYCLE_BASE_BRANCH:-master}"
+
+# branch/dir sanitizing: cycle/dibs-mvp -> cycle--dibs-mvp
+dir_of() { printf '%s' "$1" | tr '/' '-'; }
+
+branch_exists() { git -C "$repo_root" show-ref --verify --quiet "refs/heads/$1"; }
+is_linked_worktree() { [[ -e "$1/.git" ]]; }
+current_worktree_for() {
+  git -C "$repo_root" worktree list --porcelain | awk -v b="refs/heads/$1" '
+    /^worktree / { wt = $2 }
+    /^branch / && $2 == b { print wt; exit }
+  '
+}
+
+infer_slug() {
+  local dirs
+  mapfile -t dirs < <(find "$repo_root/slices" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort)
+  if [[ "${#dirs[@]}" -eq 1 ]]; then printf '%s' "${dirs[0]}"; return 0; fi
+  return 1
+}
+
+require_slug() {
+  if [[ -n "${1:-}" ]]; then printf '%s' "$1"; return; fi
+  if infer_slug >/dev/null; then infer_slug; return; fi
+  echo "cycle: no <slug> given and slices/ has more than one (or zero) cycle — pass one" >&2
+  exit 1
+}
+
+print_worktree() { # branch path
+  printf 'BRANCH=%s\nWORKTREE=%s\n' "$1" "$2"
+}
+
+# ---------------------------------------------------------------------------
+sub_start() {
+  local slug="" base="$base_branch" reset=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -b) base="$2"; shift 2 ;;
+      --reset) reset=1; shift ;;
+      *) slug="$1"; shift ;;
+    esac
+  done
+  slug="$(require_slug "$slug")"
+  local branch="cycle/$slug" wt="$reusable_root/$(dir_of "cycle/$slug")"
+
+  local existing; existing="$(current_worktree_for "$branch")"
+  if [[ -n "$existing" ]]; then print_worktree "$branch" "$existing"; return; fi
+  if is_linked_worktree "$wt"; then
+    print_worktree "$branch" "$wt"; return
+  fi
+  mkdir -p "$reusable_root"
+  if branch_exists "$branch" && [[ "$reset" -eq 0 ]]; then
+    git -C "$repo_root" worktree add "$wt" "$branch" >&2
+  else
+    branch_exists "$branch" && git -C "$repo_root" branch -D "$branch" >&2
+    git -C "$repo_root" worktree add -b "$branch" "$wt" "$base" >&2
+  fi
+  print_worktree "$branch" "$wt"
+}
+
+sub_builder() {
+  local slug slice
+  slug="$(require_slug "${1:-}")"; slice="${2:-}"
+  [[ -n "$slice" ]] || { echo "cycle: builder needs <slice>" >&2; exit 1; }
+  local primary="cycle/$slug"
+  branch_exists "$primary" || { echo "cycle: primary branch $primary does not exist; run 'cycle start $slug' first" >&2; exit 1; }
+
+  local branch="$primary-$slice" wt="$ephemeral_root/$(dir_of "$primary-$slice")"
+
+  # Idempotent: if the branch is already checked out, hand back that worktree
+  # (resuming a Builder), rather than trying to check the same branch out twice.
+  local existing; existing="$(current_worktree_for "$branch")"
+  if [[ -n "$existing" ]]; then print_worktree "$branch" "$existing"; return; fi
+
+  mkdir -p "$ephemeral_root"
+  if branch_exists "$branch"; then
+    git -C "$repo_root" worktree add "$wt" "$branch" >&2
+  else
+    git -C "$repo_root" worktree add -b "$branch" "$wt" "$primary" >&2
+  fi
+  print_worktree "$branch" "$wt"
+}
+
+sub_merge() {
+  local slug branch
+  slug="$(require_slug "${1:-}")"; branch="${2:-}"
+  [[ -n "$branch" ]] || { echo "cycle: merge needs <builder-branch>" >&2; exit 1; }
+  local primary="cycle/$slug" wt="$reusable_root/$(dir_of "cycle/$slug")"
+  case "$primary" in master|main) echo "cycle: refusing to merge into $primary" >&2; exit 1 ;; esac
+  is_linked_worktree "$wt" || { echo "cycle: no reusable worktree at $wt; run 'cycle start $slug'" >&2; exit 1; }
+  git -C "$wt" merge --no-ff --no-edit "$branch" >&2
+  printf 'MERGED=%s\nINTO=%s\nSHA=%s\n' "$branch" "$primary" "$(git -C "$wt" rev-parse HEAD)"
+}
+
+sub_drop() {
+  local wt="${1:-}" branch="${2:-}"
+  [[ -n "$wt" ]] || { echo "cycle: drop needs <worktree-path>" >&2; exit 1; }
+  case "$wt" in
+    "$reusable_root"/*) echo "cycle: refusing to drop reusable worktree $wt" >&2; exit 1 ;;
+    "$ephemeral_root"/*) : ;;
+    *) echo "cycle: refusing to drop worktree $wt (expected under $ephemeral_root)" >&2; exit 1 ;;
+  esac
+  git -C "$repo_root" worktree remove --force "$wt" >&2 || git -C "$repo_root" worktree prune >&2
+  if [[ -n "$branch" ]]; then git -C "$repo_root" branch -D "$branch" >&2; fi
+  echo "DROPPED=$wt"
+}
+
+sub_attach() {
+  local slug; slug="$(require_slug "${1:-}")"
+  echo "$reusable_root/$(dir_of "cycle/$slug")"
+}
+
+sub_status() {
+  local slug; slug="$(require_slug "${1:-}")"
+  local primary="cycle/$slug"
+  echo "repo:    $repo_root"
+  echo "cycle:   $primary"
+  echo "worktree:$reusable_root/$(dir_of "$primary")"
+  echo
+  echo "builder branches:"
+  git -C "$repo_root" for-each-ref --format='%(refname:short)' "refs/heads/$primary-*" 2>/dev/null | while read -r b; do
+    local ahead behind
+    ahead="$(git -C "$repo_root" rev-list --count "$primary..$b" 2>/dev/null || echo '?')"
+    behind="$(git -C "$repo_root" rev-list --count "$b..$primary" 2>/dev/null || echo '?')"
+    printf '  %-55s ahead=%s behind=%s\n' "$b" "$ahead" "$behind"
+  done
+  echo
+  echo "worktrees:"
+  git -C "$repo_root" worktree list
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  start)   sub_start "$@" ;;
+  builder) sub_builder "$@" ;;
+  merge)   sub_merge "$@" ;;
+  drop)    sub_drop "$@" ;;
+  attach)  sub_attach "$@" ;;
+  status)  sub_status "$@" ;;
+  ""|-h|--help|help) sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+  *) echo "cycle: unknown command '$cmd' (try: start, builder, merge, drop, attach, status)" >&2; exit 1 ;;
+esac
