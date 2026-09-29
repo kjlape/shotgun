@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: in_progress
 pitched: 2026-09-28
-started: ~
+started: 2026-09-28
 completed: ~
 audited: ~
-slices: ~
+slices: slices/sandbox-image-config/
 ---
 
 # Sandbox image configuration
