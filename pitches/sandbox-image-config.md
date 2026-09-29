@@ -49,6 +49,8 @@ shotgun
   Approve? [y/N]
 ```
 
+**Scaffolding a starting Containerfile.** Writing a contract-correct Containerfile from scratch is a chore: the user has to know which user, uid/gid, and layout the launcher expects. So instead of leaving them to reverse-engineer the default image, `shotgun` can generate a working starting point — a scaffold command drops a commented, ready-to-customize Containerfile into the repo and adds the config key naming it. The scaffold is *the default image's recipe with comments marking the customizable parts*, so it passes the contract by construction and the user's edits start from something that already builds. It's a pure convenience: it creates the file and sets the key — nothing else. It doesn't approve anything or run a build; the first `shotgun` launch treats it like any other new Containerfile and prompts.
+
 The first launch prompts once, like path approvals do, and the approval is remembered per repo. Subsequent launches are silent — *until the file changes*. Editing the Containerfile (or its git-tracked content differing from what was approved) re-prompts, so a stale approval never builds new instructions the user never saw. The prompt shows what changed since the approved version.
 
 ```
