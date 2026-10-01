@@ -51,6 +51,6 @@ SHOTGUN_INTEGRATION=1 bundle exec rake                     # also run real podma
 
 ## Tracking work
 
-- **Bugs:** `bugs/<slug>.md` with a title, `**Severity:** … · **Where:** file:line`, then a description, **Repro**, **Impact**, and **Fix direction**. Delete the file in the commit that fixes the bug.
+- **Bugs:** `bugs/<slug>.md` with a title, `**Severity:** … · **Where:** file:line`, then a description, **Repro**, **Impact**, and **Fix direction**. When a bug is concluded — fixed and verified, or explicitly punted — `git mv` it to `bugs/archive/<slug>.md` with a closing **Decision** section recording the outcome. Never delete a bug file; an archived one found unresolved moves back out.
 - **Enhancements:** `enhancements/<slug>.md` with **Priority**, **Where**, **Scenario**, **Proposal**, and **Open questions**.
 - **Larger features:** use a Shape Up pitch in `pitches/<slug>.md` (frontmatter `status`), broken into vertical slices under `slices/<slug>/` (`00-overview.md` plus numbered slice files).

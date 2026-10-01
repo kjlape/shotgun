@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# builders — the approved Builder-model roster for this repo.
+#
+# The Manager picks a Builder's LLM per spawn from this roster (Agent's `model`
+# param). Builders pin no model of their own, so the Manager's choice is the
+# whole decision — this file is what keeps that decision deliberate instead of
+# incidental, and gives it fallbacks for availability failures or weak results.
+#
+# Usage:
+#   bin/builders              print the roster (name, model, status, role, notes)
+#   bin/builders check [name ...]
+#                             verify models against `pi --list-models` and pi's
+#                             enabledModels; non-zero exit if any are missing
+#
+# Overriding the roster: put an `approved` array in .pi/builders.json (checked
+# into the repo when the whole team should share it). Each entry is a
+# pipe-separated string:
+#
+#   { "approved": [
+#     "name|provider/model-id|role|notes",
+#     "heavy|anthropic/claude-opus-4-6|hard slices|thinks long, costs more"
+#   ] }
+#
+# A missing or empty `approved` falls back to the built-in roster below.
+# This repo is Ruby-first, so JSON parsing uses `ruby -rjson` rather than node.
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(dirname -- "$script_dir")"
+
+# --- resolve the roster -----------------------------------------------------
+builtin_roster='glm53flash|openrouter/z-ai/glm-5.3-flash|primary|fast general coding, no thinking
+qwen38flash|openrouter/qwen/qwen3.8-flash|fallback|cheap + quick, weaker on design
+v41flash|openrouter/deepseek/deepseek-v4.1-flash|fallback|independent provider, spreads rate-limit risk
+qwen3coder30b|lemonade/Qwen3-Coder-30B-A3B-Instruct-GGUF|local|runs offline, no remote dependency
+glm53|openrouter/z-ai/glm-5.3|heavy|thinking model, for hard slices; slower + pricier
+glm47flash|lemonade/GLM-4.7-Flash-GGUF|local|last resort, smallest capability'
+
+roster="$builtin_roster"
+override="$repo_root/.pi/builders.json"
+if [[ -f "$override" ]] && command -v ruby >/dev/null 2>&1; then
+  parsed="$(ruby -rjson -e '
+    begin
+      j = JSON.parse(File.read(ARGV[0]))
+      Array(j["approved"]).each { |s| puts s }
+    rescue StandardError
+      # fall through to builtin
+    end
+  ' "$override" 2>/dev/null || true)"
+  [[ -n "$parsed" ]] && roster="$parsed"
+fi
+
+# --- pi's enabledModels (project .pi/settings.json wins over global) --------
+enabled="$(ruby -rjson -e '
+  require "fileutils"
+  [File.expand_path(".pi/settings.json", Dir.pwd),
+   File.expand_path(".pi/agent/settings.json", ENV.fetch("HOME"))].each do |p|
+    begin
+      j = JSON.parse(File.read(p))
+      if j.is_a?(Hash) && Array(j["enabledModels"]).any?
+        Array(j["enabledModels"]).each { |m| puts m }
+        break
+      end
+    rescue StandardError
+      # try next
+    end
+  end
+' 2>/dev/null || true)"
+
+# --- availability table (cached per invocation) -----------------------------
+table=""
+models_table() {
+  if [[ -z "$table" ]]; then
+    table="$(pi --list-models 2>/dev/null || true)"
+  fi
+  printf '%s' "$table"
+}
+
+in_registry() { # provider/model-id
+  local provider="${1%%/*}" id="${1#*/}"
+  [[ "$provider" != "$1" ]] || return 1
+  models_table | awk -v p="$provider" -v m="$id" '
+    $1 == p && $2 == m { found = 1 } END { exit !found }'
+}
+
+in_enabled() { printf '%s\n' "$enabled" | grep -qxF "$1"; }
+
+status_of() { # model -> "ok" | "not-enabled" | "unavailable"
+  if ! in_registry "$1"; then echo "unavailable"
+  elif [[ -n "$enabled" ]] && ! in_enabled "$1"; then echo "not-enabled"
+  else echo "ok"; fi
+}
+
+# --- commands ---------------------------------------------------------------
+cmd="${1:-list}"; shift || true
+
+case "$cmd" in
+  list|"")
+    printf '%-16s %-52s %-12s %-10s %s\n' NAME MODEL STATUS ROLE NOTES
+    while IFS='|' read -r name model role notes; do
+      [[ -n "$name" ]] || continue
+      printf '%-16s %-52s %-12s %-10s %s\n' \
+        "$name" "$model" "$(status_of "$model")" "${role:-}" "${notes:-}"
+    done <<<"$roster"
+    ;;
+
+  check)
+    want="$*"
+    rc=0
+    while IFS='|' read -r name model role notes; do
+      [[ -n "$name" ]] || continue
+      if [[ -n "$want" ]] && ! printf '%s\n' $want | grep -qx "$name"; then continue; fi
+      st="$(status_of "$model")"
+      [[ "$st" == "ok" ]] || rc=1
+      printf '%-16s %-52s %-12s %-10s %s\n' \
+        "$name" "$model" "$st" "${role:-}" "${notes:-}"
+    done <<<"$roster"
+    exit "$rc"
+    ;;
+
+  -h|--help|help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+  *) echo "builders: unknown command '$cmd' (try: list, check)" >&2; exit 1 ;;
+esac

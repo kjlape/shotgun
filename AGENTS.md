@@ -16,6 +16,18 @@ Shotgun: a Ruby CLI that runs a coding agent in a rootless Podman sandbox whose 
 
 Never cross a Rabbit Hole or implement a No Go. Flag it instead.
 
+## Building a cycle: Builder + Manager agent team
+
+- **Manager** (`.pi/agents/Manager.md`) — reads the plan, dispatches Builders in dependency order via the `Agent` tool, steers them, verifies results, and merges into the cycle branch. Never edits product code itself.
+- **Builder** (`.pi/agents/Builder.md`) — implements one slice or bug fix in its own git worktree on `cycle/<cycle>-<slice>`, commits, verifies, reports.
+- **Bug Reporter** (`.pi/agents/Bug Reporter.md`) — writes up reported bugs as `bugs/<slug>.md` files with severity and dollar-scaled effort/value estimates.
+- One slice or bug, one builder, one branch, one worktree. Builders never touch `master`; the cycle branch is the integration target and the human lands it.
+- `bin/cycle start|builder|merge|drop|status` drives the branch/worktree topology. `bin/builders check` reports Builder-model availability. `bin/manager` runs pi as the Manager session so Builders appear in the FleetView.
+
+## Bug tracking (`bugs/`)
+
+Bugs are files named for the symptom (`bugs/<slug>.md`, shape in [docs/WORKFLOW.md](docs/WORKFLOW.md)). A bug fix is dispatched to a Builder like a slice; only the Manager moves the file to `bugs/archive/<slug>.md` after verifying the fix — the builder never archives its own bug. Never delete a bug file.
+
 Quick start: `bundle install && bundle exec rake`. Entry point: `exe/shotgun`, then `lib/shotgun/plan.rb`.
 
 Hard rule: never widen what the sandbox can see without a matching check in `lib/shotgun/paths.rb`. That means no `$HOME`, no host container socket, and nothing in `Paths::PROTECTED_DIRS`.
