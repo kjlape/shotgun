@@ -1,8 +1,8 @@
 ---
-status: planned
+status: completed
 pitch: pitches/deliver-uncommitted-changes-warning.md
-cycle_started: ~
-cycle_completed: ~
+cycle_started: 2026-10-11
+cycle_completed: 2026-10-11
 audited: ~
 ---
 

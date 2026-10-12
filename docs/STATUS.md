@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-09-28
+**Last updated:** 2026-10-11
 
 ---
 
@@ -18,6 +18,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 |---|---|---|
 | [sandbox launcher](pitches/shotgun-sandbox-launcher.md) | ✅ completed | [slices/shotgun-sandbox-launcher/](slices/shotgun-sandbox-launcher/) |
 | [agent git commits](pitches/agent-git-commits.md) | ✅ completed | [slices/agent-git-commits/](slices/agent-git-commits/) |
+| [deliver uncommitted changes warning](pitches/deliver-uncommitted-changes-warning.md) | ✅ completed | [slices/deliver-uncommitted-changes-warning/](slices/deliver-uncommitted-changes-warning/) |
 
 ### What's shipped from these cycles
 
@@ -26,6 +27,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 - One-time approvals for capabilities beyond detection
 - `shotgun detect`, `shotgun run`, `shotgun deliver` CLI commands
 - Nested Podman in compose mode (no host socket)
+- `shotgun deliver` refuses the whole batch (exit 2) when any session has uncommitted changes
 
 ---
 

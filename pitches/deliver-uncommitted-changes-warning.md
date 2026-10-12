@@ -1,8 +1,8 @@
 ---
-status: in_progress
+status: completed
 pitched: 2026-10-02
 started: 2026-10-02
-completed: ~
+completed: 2026-10-11
 audited: ~
 slices: slices/deliver-uncommitted-changes-warning/
 ---
