@@ -1,16 +1,19 @@
 require_relative "error"
 require_relative "session"
+require_relative "workspace_status"
 require "open3"
 require "shellwords"
 
 # `shotgun deliver`: lands each ended git-mode session's commits in the host
 # repo as a new shotgun/<id> branch.
 #
-# The session volume is agent-written, so host git touches it in exactly one
-# way: `git fetch <clone>/.git` into a temporary ref, after check_clone has
-# ruled out every way its git dir could redirect host git to some other repo
-# on the host. Every later step (counting, subject, branch creation) reads
-# only objects already in the host repo.
+# The session volume is agent-written, so host git touches it in exactly two
+# ways, both after check_clone has ruled out every way its git dir could
+# redirect host git to some other repo on the host: WorkspaceStatus reads it
+# through a disposable trusted git dir to refuse a batch with uncommitted
+# work, and `git fetch <clone>/.git` copies its HEAD into a temporary ref.
+# Every later step (counting, subject, branch creation) reads only objects
+# already in the host repo.
 #
 # Rootless podman keeps volumes under volumes/<name>/, a 0700 dir owned by a
 # subordinate uid, so the host user can't even stat the clone. Only the
@@ -76,11 +79,16 @@ class Shotgun::Deliver
     raise Shotgun::Error, "podman is not installed"
   end
 
-  # Phase 1, touches no branch. For each pending record, in order: find the
-  # volume (gone → empty), check_clone, fetch the clone's HEAD into a temp
-  # ref, count base..HEAD (0 → empty), read the tip subject, and refuse if
-  # shotgun/<id> already exists somewhere else. HEAD is what counts, whatever
-  # branch the agent left checked out.
+  # Phase 1, touches no branch. First a preflight over every record: find
+  # the volume, check_clone, and refuse the whole batch if any workspace has
+  # uncommitted work (WorkspaceStatus, a trusted temp git dir that never runs
+  # the clone's config or hooks), so nothing is fetched, no record is
+  # returned as empty and no branch exists yet when a session still holds
+  # work that commits alone wouldn't carry. Then, per record in order: gone
+  # volume → empty, fetch the clone's HEAD into a temp ref, count base..HEAD
+  # (0 → empty), read the tip subject, and refuse if shotgun/<id> already
+  # exists somewhere else. HEAD is what counts, whatever branch the agent
+  # left checked out.
   # Any error removes every temp ref made so far and re-raises, so nothing is
   # delivered.
   # @param repo_dir [String] host repo
@@ -88,18 +96,17 @@ class Shotgun::Deliver
   # @param mountpoint [#call] volume name → path or nil (default: podman)
   # @param wrap [Array<String>] command prefix that can read a volume
   # @return [Array(Array<Item>, Array<Hash>)] [deliverable items, empty records]
-  # @raise [Shotgun::Error] naming the session that failed
+  # @raise [Shotgun::Error] naming the session that failed or is dirty
   def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE)
+    sources = preflight(records, mountpoint: mountpoint, wrap: wrap)
     items = []
     empty = []
     made = []
-    records.each do |record|
+    sources.each do |record, clone|
       id = record["id"]
-      clone = mountpoint.call(record["volume"])
       next empty << record unless clone
 
       begin
-        check_clone(clone, wrap: wrap)
         tmp = "#{TMP}/#{id}-#{Process.pid}"
         made << tmp
         fetch(repo_dir, clone, tmp, wrap)
@@ -122,8 +129,36 @@ class Shotgun::Deliver
     end
     [items, empty]
   rescue Shotgun::Error
-    made.each { |ref| delete_ref(repo_dir, ref) }
+    made&.each { |ref| delete_ref(repo_dir, ref) }
     raise
+  end
+
+  # Resolves each record's volume once and checks every existing clone
+  # before anything is fetched. Stops at the first problem for now.
+  # @return [Array<Array(Hash, String)>] [record, clone] pairs; clone is nil
+  #   when the volume is gone
+  # @raise [Shotgun::Error] naming the session that is dirty or can't be checked
+  def self.preflight(records, mountpoint:, wrap:)
+    records.map do |record|
+      id = record.fetch("id")
+      dirty = false
+      begin
+        clone = mountpoint.call(record.fetch("volume"))
+        if clone
+          check_clone(clone, wrap: wrap)
+          dirty = Shotgun::WorkspaceStatus.dirty?(clone, wrap: wrap)
+        end
+      rescue Shotgun::Error => e
+        raise Shotgun::Error, "session #{id}: #{e.message}"
+      end
+      if dirty
+        raise Shotgun::Error,
+              "warning: session #{id} has uncommitted changes; delivery blocked; no sessions were delivered. " \
+              "Keep session storage to preserve remaining work; resolve the session workspace changes, " \
+              "then rerun shotgun deliver."
+      end
+      [record, clone]
+    end
   end
 
   # Phase 2. Per item: `git update-ref refs/heads/shotgun/<id> <sha> ""`,
@@ -215,5 +250,5 @@ class Shotgun::Deliver
     out
   end
 
-  private_class_method :commit_label, :printable, :fetch, :ref_sha, :delete_ref, :git
+  private_class_method :preflight, :commit_label, :printable, :fetch, :ref_sha, :delete_ref, :git
 end

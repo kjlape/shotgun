@@ -1,4 +1,5 @@
 require_relative "../test_helper"
+require "minitest/mock"
 require "fileutils"
 require "open3"
 require "tmpdir"
@@ -80,6 +81,66 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_match(/session 20260927-100000-bbbb: .*commondir/, err.message)
     assert_empty tmp_refs
     assert_empty shotgun_branches
+  end
+
+  def test_prepare_refuses_a_dirty_batch_before_fetching
+    clean = session("20260927-110000-aaaa", commits: 1)
+    dirty = session("20260927-100000-bbbb", commits: 2)
+    File.write(File.join(dirty[:clone], "unfinished.txt"), "x")
+    lookups = Hash.new(0)
+    mountpoint = ->(v) { lookups[v] += 1; @volumes[v] }
+
+    fetches = 0
+    err = Shotgun::Deliver.stub(:fetch, ->(*) { fetches += 1 }) do
+      assert_raises(Shotgun::Error) do
+        Shotgun::Deliver.prepare(@host, [clean[:record], dirty[:record]], mountpoint: mountpoint, wrap: [])
+      end
+    end
+    assert_match(/\Awarning: session 20260927-100000-bbbb has uncommitted changes; delivery blocked; no sessions were delivered/, err.message)
+    assert_match(/Keep session storage/, err.message)
+    assert_match(/rerun shotgun deliver/, err.message)
+    assert_equal 0, fetches, "nothing is fetched while any session is dirty"
+    assert_equal [1, 1], [clean, dirty].map { |s| lookups[s[:record]["volume"]] }
+    assert_empty tmp_refs
+    assert_empty shotgun_branches
+  end
+
+  def test_prepare_refuses_a_dirty_session_without_commits
+    s = session("20260927-110000-aaaa", commits: 0)
+    File.write(File.join(s[:clone], "README"), "staged")
+    system("git", "-C", s[:clone], "add", "README", exception: true)
+    gone = session("20260927-100000-bbbb", commits: 0)
+    @volumes.delete(gone[:record]["volume"])
+
+    err = assert_raises(Shotgun::Error) { prepare([gone[:record], s[:record]]) }
+    assert_match(/session 20260927-110000-aaaa has uncommitted changes/, err.message)
+    assert_empty tmp_refs
+  end
+
+  def test_prepare_refuses_an_existing_mountpoint_without_a_clone
+    s = session("20260927-110000-aaaa", commits: 1)
+    FileUtils.rm_rf(File.join(s[:clone], ".git"))
+    err = assert_raises(Shotgun::Error) { prepare([s[:record]]) }
+    assert_match(/\Asession 20260927-110000-aaaa: .*is missing/, err.message)
+  end
+
+  def test_prepare_reports_an_inspection_failure_once_per_session
+    s = session("20260927-110000-aaaa", commits: 0)
+    File.write(File.join(s[:clone], ".git", "index"), "garbage")
+    err = assert_raises(Shotgun::Error) { prepare([s[:record]]) }
+    assert_match(/\Asession 20260927-110000-aaaa: cannot check the workspace for uncommitted changes/, err.message)
+    assert_equal 1, err.message.scan("session 20260927-110000-aaaa").size
+    refute_match(/has uncommitted changes/, err.message)
+  end
+
+  def test_prepare_delivers_a_session_with_only_ignored_output
+    s = session("20260927-110000-aaaa", commits: 1)
+    File.write(File.join(s[:clone], ".git", "info", "exclude"), "build/\n")
+    FileUtils.mkdir_p(File.join(s[:clone], "build"))
+    File.write(File.join(s[:clone], "build", "out"), "x")
+    items, empty = prepare([s[:record]])
+    assert_equal [1], items.map(&:commits)
+    assert_empty empty
   end
 
   def test_prepare_refuses_a_branch_that_exists_elsewhere

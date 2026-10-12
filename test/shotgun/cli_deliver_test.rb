@@ -109,6 +109,69 @@ module Shotgun
       assert_equal [false, false], %w[20260927-084216-aaaa 20260927-084215-bbbb].map { |id| record(id)["delivered"] }
     end
 
+    def test_dirty_session_blocks_delivery
+      id = "20260927-084215-k3f9"
+      session(id, subjects: ["committed part"])
+      File.write(File.join(clone(id), "unfinished.rb"), "x")
+      json = File.binread(record_path(id))
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus
+      assert_equal "", out
+      assert_match(/^shotgun: warning: session #{id} has uncommitted changes; delivery blocked; no sessions were delivered\. /, err)
+      assert_match(/Keep session storage to preserve remaining work; resolve the session workspace changes, then rerun shotgun deliver\.$/, err)
+      assert_equal json, File.binread(record_path(id)), "the record is untouched"
+      assert_equal false, record(id)["delivered"]
+      assert_nil ref(@repo, "refs/heads/shotgun/#{id}")
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      assert File.exist?(File.join(clone(id), "unfinished.rb")), "the session's work is left in place"
+    end
+
+    def test_dirty_session_without_commits_is_not_marked_delivered
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      File.write(File.join(clone(id), "notes.txt"), "x")
+      system("git", "-C", clone(id), "add", "notes.txt", exception: true)
+      json = File.binread(record_path(id))
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus
+      assert_equal "", out
+      assert_match(/^shotgun: warning: session #{id} has uncommitted changes/, err)
+      assert_equal json, File.binread(record_path(id))
+    end
+
+    def test_clean_session_before_a_dirty_one_is_not_delivered
+      clean = "20260927-084216-aaaa" # newest, prepared first
+      dirty = "20260927-084215-bbbb"
+      session(clean, subjects: ["clean work"])
+      session(dirty, subjects: [])
+      File.write(File.join(clone(dirty), "a.txt"), "x")
+      before = [clean, dirty].map { |id| File.binread(record_path(id)) }
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus
+      assert_equal "", out
+      assert_match(/session #{dirty} has uncommitted changes/, err)
+      assert_equal before, [clean, dirty].map { |id| File.binread(record_path(id)) }
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/heads/shotgun", "refs/shotgun-deliver"], &:read)
+    end
+
+    def test_ignored_session_output_and_a_dirty_host_checkout_do_not_block
+      id = "20260927-084215-k3f9"
+      session(id, subjects: ["work"])
+      File.write(File.join(clone(id), ".git", "info", "exclude"), "tmp/\n")
+      FileUtils.mkdir_p(File.join(clone(id), "tmp"))
+      File.write(File.join(clone(id), "tmp", "cache"), "x")
+      File.write(File.join(@repo, "host-edit.txt"), "the user's own work")
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_match(/shotgun\/#{id}  1 commit  "work"/, out)
+      assert_equal true, record(id)["delivered"]
+      assert File.exist?(File.join(@repo, "host-edit.txt"))
+    end
+
     # A host reference-transaction hook plants the second branch the moment
     # the first one is created: phase 2 must list what it delivered, then fail.
     def test_partial_delivery_lists_what_landed
@@ -169,7 +232,11 @@ module Shotgun
     end
 
     def record(id)
-      JSON.parse(File.read(File.join(@dir, "#{id}.json")))
+      JSON.parse(File.read(record_path(id)))
+    end
+
+    def record_path(id)
+      File.join(@dir, "#{id}.json")
     end
 
     def deliver(*args)

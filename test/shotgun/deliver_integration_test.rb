@@ -96,6 +96,10 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
         assert_equal "nothing to deliver\n", out, "a running session is not delivered"
         refute system("git", "-C", repo, "rev-parse", "--verify", "-q", record["branch"], out: File::NULL)
 
+        # .committed is only a sync sentinel; left untracked it would make
+        # the session dirty and block the delivery below
+        assert system("podman", "exec", running_container(record["id"]), "rm", "-f", "/workspace/.committed",
+                      out: File::NULL, err: File::NULL), "remove the sentinel"
         stop_session(record["id"])
         Process.wait(pid)
         pid = nil
