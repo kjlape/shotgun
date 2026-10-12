@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: in_progress
 pitched: 2026-10-02
-started: ~
+started: 2026-10-02
 completed: ~
 audited: ~
-slices: ~
+slices: slices/deliver-uncommitted-changes-warning/
 ---
 
 # Warn about uncommitted changes during delivery
