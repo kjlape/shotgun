@@ -116,7 +116,179 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
     end
   end
 
+  # Three real sessions: clean (with ignored build output only), committed
+  # plus an untracked file, and no commits with an unstaged edit. The batch is
+  # refused as a whole until the two workspaces are resolved inside their own
+  # volumes; then both commits land and the empty session finishes silently.
+  def test_dirty_volumes_block_the_batch_until_resolved
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home, repo = git_repo(tmp)
+      clean = launch(repo, home, "git commit -q --allow-empty -m 'clean work' && mkdir build && " \
+                                 "echo x > build/out && echo build/ >> .git/info/exclude")
+      dirty = launch(repo, home, "git commit -q --allow-empty -m 'dirty work' && echo wip > unfinished.txt")
+      dirty_none = launch(repo, home, "echo more >> .pi-sandbox")
+      dir = Shotgun::Session.dir(repo, home: home)
+      order = Shotgun::Session.all(dir).map { |r| r["id"] } & [dirty["id"], dirty_none["id"]]
+      records = snapshot(dir)
+      host = host_state(repo)
+
+      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      assert_equal 2, status.exitstatus, out + err
+      assert_equal "", out
+      assert_equal [
+        *order.map { |id| "shotgun: warning: session #{id} has uncommitted changes; its work remains undelivered." },
+        "shotgun: delivery blocked; no sessions were delivered. Existing session storage has been kept.",
+        "shotgun: keep the session storage to preserve any remaining work; do not remove it yet.",
+        "shotgun: resolve the uncommitted work in the affected session workspaces, then rerun shotgun deliver."
+      ], err.lines(chomp: true)
+      assert_equal records, snapshot(dir), "no record is marked delivered"
+      assert_equal host, host_state(repo), "no branch or temp ref is created"
+      [clean, dirty, dirty_none].each { |r| assert volume?(r), "#{r["id"]}'s volume is kept" }
+
+      # trusted test code resolves the fixtures inside their volumes
+      unshare("rm", "-f", File.join(mount(dirty), "unfinished.txt"))
+      unshare("sh", "-c", 'printf "git = true\n" > "$1"', "-", File.join(mount(dirty_none), ".pi-sandbox"))
+
+      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      assert_equal 0, status.exitstatus, out + err
+      assert_equal "", err
+      assert_match(/^    #{Regexp.escape(clean["branch"])}  1 commit  "clean work"$/, out)
+      assert_match(/^    #{Regexp.escape(dirty["branch"])}  1 commit  "dirty work"$/, out)
+      assert_match(/delivered 2 branches to #{Regexp.escape(repo)}$/, out)
+      refute system("git", "-C", repo, "rev-parse", "--verify", "-q", dirty_none["branch"], out: File::NULL)
+      assert_equal [true] * 3, Shotgun::Session.all(dir).map { |r| r["delivered"] }
+      assert_equal host[0], host_state(repo)[0], "nothing is checked out"
+      assert_owned(repo)
+      [clean, dirty, dirty_none].each { |r| assert volume?(r), "#{r["id"]}'s volume is kept after delivery" }
+    end
+  end
+
+  # Hostile clones: fsmonitor, hooks and a core.worktree redirect in one,
+  # which inspection must ignore; a filter driver and an include in the
+  # other, which make it uninspectable. Nothing the agent planted ever runs,
+  # and the clones' config and index bytes are left as they were.
+  def test_inspection_runs_nothing_from_hostile_clones
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home, repo = git_repo(tmp)
+      canary = File.join(tmp, "canary")
+      hooked = launch(repo, home, <<~SH)
+        git commit -q --allow-empty -m 'hooked work' || exit 10
+        for h in post-index-change reference-transaction fsmonitor-watchman post-checkout; do
+          printf '#!/bin/sh\ntouch #{canary}\n' > .git/hooks/$h && chmod +x .git/hooks/$h
+        done
+        git config core.fsmonitor 'touch #{canary}'
+        git config core.hooksPath .git/hooks
+        git config core.worktree /tmp
+      SH
+      filtered = launch(repo, home, <<~SH)
+        echo '* filter=evil' > .gitattributes && git add .gitattributes || exit 10
+        git commit -q -m 'filtered work' || exit 11
+        git config filter.evil.clean 'touch #{canary}'
+        git config filter.evil.smudge 'touch #{canary}'
+        printf '[core]\n\tfsmonitor = touch #{canary}\n' > .git/evil.config
+        git config include.path evil.config
+      SH
+      dir = Shotgun::Session.dir(repo, home: home)
+      records = snapshot(dir)
+      bytes = metadata(hooked) + metadata(filtered)
+      # the poison really is in place
+      assert_match(/fsmonitor = touch.*worktree = \/tmp/m, bytes[0])
+      assert_match(/\[filter "evil"\].*\[include\]/m, bytes[2])
+
+      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      assert_equal 2, status.exitstatus, out + err
+      assert_equal "", out
+      lines = err.lines(chomp: true)
+      assert_match(/\Ashotgun: session #{filtered["id"]}: cannot inspect workspace: .*unsupported \.git\/config setting/, lines[0])
+      assert_equal "shotgun: resolve the workspace inspection errors before retrying delivery.", lines.last
+      refute_match(/warning|#{hooked["id"]}/, err, "an ignored redirect is neither dirty nor an error")
+      refute File.exist?(canary), "inspection ran the clone's config or hooks"
+      assert_equal records, snapshot(dir)
+      assert_equal bytes, metadata(hooked) + metadata(filtered), "inspection changed the clone's metadata"
+
+      # the user drops the unsupported settings inside the session volume
+      config = File.join(mount(filtered), ".git", "config")
+      unshare("git", "config", "--file", config, "--remove-section", "include")
+      unshare("git", "config", "--file", config, "--remove-section", "filter.evil")
+
+      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/#{Regexp.escape(hooked["branch"])}  1 commit  "hooked work"/, out)
+      assert_match(/#{Regexp.escape(filtered["branch"])}  1 commit  "filtered work"/, out)
+      refute File.exist?(canary), "deliver ran the clone's config or hooks"
+      assert_owned(repo)
+      assert volume?(hooked) && volume?(filtered), "volumes outlive delivery"
+    end
+  end
+
   private
+
+  # @return [Array(String, String)] [home, repo]: a git-mode repo, registered
+  #   with sandbox_repo so teardown removes its volumes
+  def git_repo(tmp)
+    home = File.join(tmp, "home")
+    repo = sandbox_repo(File.join(tmp, "client"))
+    FileUtils.mkdir_p(home)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    system(*git, "init", "-q", "-b", "main", repo, exception: true)
+    File.write(File.join(repo, ".pi-sandbox"), "git = true\n")
+    system(*git, "-C", repo, "add", ".pi-sandbox", exception: true)
+    system(*git, "-C", repo, "commit", "-q", "-m", "init", exception: true)
+    [home, repo]
+  end
+
+  # runs script as a session to completion
+  # @return [Hash] the new session's record
+  def launch(repo, home, script)
+    dir = Shotgun::Session.dir(repo, home: home)
+    before = Shotgun::Session.all(dir).map { |r| r["id"] }
+    out, err, status = Open3.capture3({"HOME" => home}, exe, "--yolo", repo, "sh", "-c", script)
+    assert_equal 0, status.exitstatus, out + err
+    added = Shotgun::Session.all(dir).reject { |r| before.include?(r["id"]) }
+    assert_equal 1, added.size
+    added.first
+  end
+
+  def snapshot(dir)
+    Dir.glob(File.join(dir, "*.json")).sort.to_h { |p| [p, File.binread(p)] }
+  end
+
+  # refs, HEAD and the checked-out tip of the host repo
+  def host_state(repo)
+    [File.read(File.join(repo, ".git", "HEAD")),
+     IO.popen(["git", "-C", repo, "for-each-ref", "--format=%(refname) %(objectname)"], &:read)]
+  end
+
+  def mount(record)
+    out, err, status = Open3.capture3("podman", "volume", "inspect", "--format", "{{.Mountpoint}}", record["volume"])
+    assert status.success?, err
+    out.strip
+  end
+
+  def volume?(record)
+    system("podman", "volume", "exists", record["volume"])
+  end
+
+  # the volume belongs to a subordinate uid; only podman's namespace reads it
+  def unshare(*cmd)
+    out, err, status = Open3.capture3("podman", "unshare", *cmd, chdir: Dir.tmpdir)
+    assert status.success?, "podman unshare #{cmd.first}: #{err}"
+    out
+  end
+
+  def metadata(record)
+    git = File.join(mount(record), ".git")
+    [unshare("cat", File.join(git, "config")), unshare("sha256sum", File.join(git, "index"))]
+  end
+
+  def assert_owned(repo)
+    foreign = Dir.glob(File.join(repo, ".git", "**", "*"), File::FNM_DOTMATCH)
+                 .reject { |p| File.lstat(p).uid == Process.uid }
+    assert_empty foreign, "everything deliver wrote in the host repo belongs to the user"
+  end
+
 
   def wait_for(what, timeout: 60)
     deadline = Time.now + timeout

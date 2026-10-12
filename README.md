@@ -315,10 +315,12 @@ Host-side command that collects **ended** sessions and creates `shotgun/<id>` br
 
 - Creates branches **only** — never moves an existing one
 - Never touches the branch you're currently on
+- **Refuses the whole batch while any session has uncommitted work** (staged, unstaged, deleted, conflicted, or untracked files that aren't ignored) — exits 2, delivers nothing, marks nothing delivered
+- Checks workspaces through a disposable git dir of its own, so the clone's hooks, fsmonitor, filters and includes never run
 - Runs `git fetch` only as the host user (no hooks, no fsmonitor)
 - Validates clones: refuses symlinks, redirects, temp refs
 - Fetched objects are fsck-checked
-- Empty sessions or gone volumes → delivered silently
+- Clean empty sessions or gone volumes → delivered silently
 - **All or nothing** until branches start landing
 
 ```bash
@@ -328,6 +330,19 @@ bundle exec exe/shotgun deliver
 # Deliver for a specific repo
 bundle exec exe/shotgun deliver path/to/repo
 ```
+
+When sessions still hold uncommitted work, nothing is delivered and each one is named:
+
+```text
+$ shotgun deliver
+shotgun: warning: session 20260927-084216-a1b2 has uncommitted changes; its work remains undelivered.
+shotgun: warning: session 20260927-084215-d4e5 has uncommitted changes; its work remains undelivered.
+shotgun: delivery blocked; no sessions were delivered. Existing session storage has been kept.
+shotgun: keep the session storage to preserve any remaining work; do not remove it yet.
+shotgun: resolve the uncommitted work in the affected session workspaces, then rerun shotgun deliver.
+```
+
+Commit or discard that work **inside the session workspaces** (not in your own checkout, whose changes never block delivery), and don't remove their session volumes while work remains in them; then run `shotgun deliver` again. Ignored files such as build output don't block delivery. A workspace that can't be checked reliably is reported as `shotgun: session <id>: cannot inspect workspace: …` and blocks the batch the same way.
 
 ---
 
@@ -435,6 +450,7 @@ Launch / ComposeLaunch / GUILaunch
 | `lib/shotgun/compose_launch.rb` | Nested-engine argv |
 | `lib/shotgun/gui_launch.rb` | Wayland socket extras |
 | `lib/shotgun/deliver.rb` | Host-side commit landing |
+| `lib/shotgun/workspace_status.rb` | Uncommitted-work check for session workspaces before delivery |
 | `container/Containerfile` | Agent image definition |
 
 ---

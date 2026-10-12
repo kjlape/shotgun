@@ -33,17 +33,25 @@ Host-side only, never inside a sandbox. `CLI.deliver` in `exe/shotgun`:
 ```
 Paths.validate_repo
 Session.all → undelivered → Session.pending(running: Session.running_ids)
-Deliver.prepare          phase 1, no branches: per session, volume mountpoint
-                         (gone → empty), check_clone, fetch clone HEAD into
-                         refs/shotgun-deliver/<id>-<pid>, count base..HEAD
-                         (0 → empty), tip subject, refuse a shotgun/<id>
-                         elsewhere; any error removes the temp refs
+Deliver.prepare          phase 1, no branches:
+  preflight              every session first: volume mountpoint (gone → no
+                         check), check_clone, WorkspaceStatus.dirty?; any dirty
+                         or uninspectable session raises Deliver::Blocked with
+                         one Problem each, before anything is fetched
+  per session            fetch clone HEAD into refs/shotgun-deliver/<id>-<pid>,
+                         count base..HEAD (0 → empty; gone → empty), tip
+                         subject, refuse a shotgun/<id> elsewhere; any error
+                         removes the temp refs
+  Blocked                CLI prints Deliver.blocked_lines, exits 2; no record
+                         written, so every session stays pending
 empty sessions           marked delivered silently
 Deliver.create_branches  phase 2: update-ref shotgun/<id> <sha> "" (must not
                          exist); mark each record delivered as it lands
 ```
 
-Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a subordinate uid, so the host user can't even stat the clone. Only the reading side enters podman's user namespace: `check_clone` runs its probe under `podman unshare`, and the fetch passes `--upload-pack 'podman unshare git upload-pack --strict'`. The fetching git runs as the plain host user, so every object and ref it writes into the host repo keeps the user's ownership. Tests pass `wrap: []` and a plain directory instead.
+Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a subordinate uid, so the host user can't even stat the clone. Only the reading side enters podman's user namespace: `check_clone` and `WorkspaceStatus` run their application-owned scripts under `podman unshare`, and the fetch passes `--upload-pack 'podman unshare git upload-pack --strict'`. The fetching git runs as the plain host user, so every object and ref it writes into the host repo keeps the user's ownership. Tests pass `wrap: []` and a plain directory instead.
+
+`WorkspaceStatus.dirty?` never runs git against the clone's own git dir. Within one `podman unshare` call it builds a temporary git dir outside the session's metadata, copies in only inert data (HEAD, refs, index, local excludes and attributes), borrows the clone's objects through an alternates line, writes its own config with a short allowlist of comparison settings read from the clone's config as data, and runs `status`/`diff-index` with an explicit work tree, no system or global config and no helpers; it removes the temp dir before exiting. Includes, filter drivers, unknown extensions and similar settings make it fail, and `Deliver.preflight` turns any failure into an inspection error, never a clean result. `podman unshare` grants file access, not isolation, which is why everything it runs is shotgun's own code.
 
 ## Files
 
@@ -64,7 +72,8 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
 | `lib/shotgun/runner.rb` | spawns podman on the inherited TTY; `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
 | `lib/shotgun/session.rb` | git mode (`git = true`): session ids, branch and volume names, host-side records under `~/.config/shotgun/sessions/`, pending/running sessions, the pre-agent clone script | changing git-mode sessions or delivery inputs |
-| `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
+| `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, batch preflight (`Problem`, `Blocked`, `blocked_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
+| `lib/shotgun/workspace_status.rb` | read-only uncommitted-work check of a session clone through a disposable trusted git dir, under `podman unshare` | changing what counts as uncommitted work |
 | `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
 | `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, `dev` user uid 65535 | changing the sandbox userland |
 | `container/{storage,containers}.conf` | nested engine: vfs storage, slirp4netns networking | nested engine config |
@@ -85,7 +94,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 
 - The only read/write host mounts are the repo (`/workspace`, `:Z`), the named state volume (`/home/dev/.pi`), and `~/.dotdir` paths the user approved.
 - In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes the session record after approval and before launch.
-- Host git touches a session volume only as the source of `git fetch` (upload-pack, `--strict`), after `Deliver.check_clone`, and only as the host user; delivery creates branches with an empty old value, so it never moves an existing one.
+- Host git reads a session volume only after `Deliver.check_clone`, and in exactly two ways: `WorkspaceStatus` reads Git-visible workspace state through a trusted, configuration-isolated temp git dir (inside `podman unshare`, writing only its own temp files), and `git fetch` uses it as upload-pack's source (`--strict`). Everything written into the host repo is written by the host user; delivery creates branches with an empty old value, so it never moves an existing one, and no session volume is mounted anywhere new.
 - No host container socket, ever. Compose talks only to the nested engine.
 - `.pi-sandbox` lives in the writable workspace, so it's untrusted. Anything beyond detection goes through `Approval`.
 - Every path, including forwarded config and symlink targets, is checked with `Paths.home_exposure` and `Paths.protected_hit`.

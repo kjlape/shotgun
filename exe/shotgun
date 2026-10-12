@@ -118,7 +118,8 @@ module Shotgun
     # deliver [<repo>]: lands every ended, undelivered git-mode session of the
     # repo as a shotgun/<id> branch (see Deliver). Never prompts, so --yolo
     # means nothing here and is dropped.
-    # @return [Integer] 0, or 2 when nothing (or only part) could be delivered
+    # @return [Integer] 0, or 2 when nothing (or only part) could be delivered,
+    #   including a batch refused because a session is dirty or uninspectable
     def self.deliver(argv)
       argv = argv.reject { |a| a == "--yolo" }
       return usage_error("deliver takes at most one repo directory") if argv.size > 1
@@ -146,6 +147,10 @@ module Shotgun
         end
         puts Shotgun::Deliver.footer(created, repo)
         0
+      rescue Shotgun::Deliver::Blocked => e
+        # raised by prepare, before any record write or branch: no footer
+        Shotgun::Deliver.blocked_lines(e).each { |line| warn line }
+        2
       rescue Shotgun::Error => e
         puts Shotgun::Deliver.footer(created, repo) if created.positive?
         warn "shotgun: #{e.message}"

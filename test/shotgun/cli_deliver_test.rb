@@ -7,8 +7,10 @@ require "tmpdir"
 module Shotgun
   # `shotgun deliver` end to end through the CLI, with podman replaced by a
   # PATH shim: `volume inspect` answers from <shim>/volumes/<name> (a file
-  # holding the clone's path), `ps` prints <shim>/running, and `unshare`
-  # just runs its command, since the "volumes" here are plain directories.
+  # holding the clone's path), logs each lookup to <shim>/lookups and fails
+  # outright for a name listed in <shim>/broken; `ps` prints <shim>/running,
+  # and `unshare` just runs its command, since the "volumes" here are plain
+  # directories.
   class CliDeliverTest < Minitest::Test
     GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"].freeze
 
@@ -20,6 +22,8 @@ module Shotgun
         unshare) shift; exec "$@" ;;
         volume)
           for name; do :; done
+          echo "$name" >>"$d/lookups"
+          if grep -qx "$name" "$d/broken" 2>/dev/null; then echo "Error: storage is on fire" >&2; exit 125; fi
           if [ -f "$d/volumes/$name" ]; then cat "$d/volumes/$name"; exit 0; fi
           echo "Error: no such volume $name" >&2; exit 125 ;;
       esac
@@ -118,42 +122,134 @@ module Shotgun
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus
       assert_equal "", out
-      assert_match(/^shotgun: warning: session #{id} has uncommitted changes; delivery blocked; no sessions were delivered\. /, err)
-      assert_match(/Keep session storage to preserve remaining work; resolve the session workspace changes, then rerun shotgun deliver\.$/, err)
+      assert_equal <<~ERR, err
+        shotgun: warning: session #{id} has uncommitted changes; its work remains undelivered.
+        shotgun: delivery blocked; no sessions were delivered. Existing session storage has been kept.
+        shotgun: keep the session storage to preserve any remaining work; do not remove it yet.
+        shotgun: resolve the uncommitted work in the affected session workspaces, then rerun shotgun deliver.
+      ERR
       assert_equal json, File.binread(record_path(id)), "the record is untouched"
-      assert_equal false, record(id)["delivered"]
       assert_nil ref(@repo, "refs/heads/shotgun/#{id}")
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
       assert File.exist?(File.join(clone(id), "unfinished.rb")), "the session's work is left in place"
     end
 
-    def test_dirty_session_without_commits_is_not_marked_delivered
-      id = "20260927-084215-k3f9"
-      session(id, subjects: [])
-      File.write(File.join(clone(id), "notes.txt"), "x")
-      system("git", "-C", clone(id), "add", "notes.txt", exception: true)
-      json = File.binread(record_path(id))
+    # newest first: clean, dirty with commits, dirty without, clean empty, gone
+    def test_a_dirty_batch_is_refused_whole_then_delivered_once_resolved
+      clean, dirty, dirty_none, empty, gone = ids = %w[
+        20260927-084219-aaaa 20260927-084218-bbbb 20260927-084217-cccc 20260927-084216-dddd 20260927-084215-eeee
+      ]
+      session(clean, subjects: ["clean work"])
+      session(dirty, subjects: ["dirty work"])
+      File.write(File.join(clone(dirty), "unfinished.rb"), "x")
+      session(dirty_none, subjects: [])
+      File.write(File.join(clone(dirty_none), "notes.txt"), "x")
+      system("git", "-C", clone(dirty_none), "add", "notes.txt", exception: true)
+      session(empty, subjects: [])
+      File.write(File.join(clone(clean), ".git", "info", "exclude"), "build/\n")
+      FileUtils.mkdir_p(File.join(clone(clean), "build"))
+      File.write(File.join(clone(clean), "build", "out"), "artifact")
+      session(gone, subjects: ["vanished"])
+      File.delete(File.join(@shim, "volumes", Shotgun::Session.volume(@repo, gone)))
+      File.write(File.join(@repo, "host-edit.txt"), "the user's own work")
+      records = snapshot(ids)
+      host = [File.read(File.join(@repo, ".git", "HEAD")), rev(@repo, "master")]
+
+      2.times do
+        out, err, status = deliver(@repo)
+        assert_equal 2, status.exitstatus
+        assert_equal "", out
+        assert_equal <<~ERR, err
+          shotgun: warning: session #{dirty} has uncommitted changes; its work remains undelivered.
+          shotgun: warning: session #{dirty_none} has uncommitted changes; its work remains undelivered.
+          shotgun: delivery blocked; no sessions were delivered. Existing session storage has been kept.
+          shotgun: keep the session storage to preserve any remaining work; do not remove it yet.
+          shotgun: resolve the uncommitted work in the affected session workspaces, then rerun shotgun deliver.
+        ERR
+        assert_equal records, snapshot(ids), "no record is marked delivered"
+        assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/heads/shotgun", "refs/shotgun-deliver"], &:read)
+        assert File.exist?(File.join(clone(dirty), "unfinished.rb"))
+        assert File.exist?(File.join(clone(dirty_none), "notes.txt"))
+      end
+
+      # resolve only the session workspaces, as a user would inside them
+      File.delete(File.join(clone(dirty), "unfinished.rb"))
+      system("git", "-C", clone(dirty_none), "rm", "-q", "-f", "notes.txt", exception: true)
 
       out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal "", err
+      assert_equal <<~OUT, out
+        → delivering agent work from 2 completed sessions:
+            shotgun/#{clean}  1 commit  "clean work"
+            shotgun/#{dirty}  1 commit  "dirty work"
+          delivered 2 branches to #{@repo}
+      OUT
+      assert_equal rev(clone(clean), "HEAD"), rev(@repo, "shotgun/#{clean}")
+      assert_equal rev(clone(dirty), "HEAD"), rev(@repo, "shotgun/#{dirty}")
+      assert_equal [true] * 5, ids.map { |id| record(id)["delivered"] }
+      assert_nil ref(@repo, "refs/heads/shotgun/#{dirty_none}")
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      assert File.exist?(File.join(clone(clean), "build", "out")), "ignored artifacts stay"
+      assert_equal host, [File.read(File.join(@repo, ".git", "HEAD")), rev(@repo, "master")]
+      assert_equal "the user's own work", File.read(File.join(@repo, "host-edit.txt"))
+    end
+
+    def test_running_and_delivered_dirty_sessions_are_not_inspected
+      running, delivered, ready = %w[20260927-084217-aaaa 20260927-084216-bbbb 20260927-084215-cccc]
+      [running, delivered].each do |id|
+        session(id, subjects: ["work"])
+        File.write(File.join(clone(id), "wip.txt"), "x")
+      end
+      Shotgun::Session.write(@dir, record(delivered).merge("delivered" => true))
+      File.write(File.join(@shim, "running"), "#{running}\n")
+      session(ready, subjects: ["ready"])
+
+      out, err, status = Open3.capture3(env, exe, "--yolo", "deliver", chdir: @repo)
+      assert_equal 0, status.exitstatus, err
+      assert_match(/shotgun\/#{ready}  1 commit  "ready"/, out)
+      assert_equal [Shotgun::Session.volume(@repo, ready)], File.read(File.join(@shim, "lookups")).split
+      assert_equal false, record(running)["delivered"]
+    end
+
+    def test_yolo_never_bypasses_a_refusal
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      File.write(File.join(clone(id), "wip.txt"), "x")
+      out, err, status = Open3.capture3(env, exe, "--yolo", "deliver", "--yolo", chdir: @repo)
       assert_equal 2, status.exitstatus
       assert_equal "", out
       assert_match(/^shotgun: warning: session #{id} has uncommitted changes/, err)
-      assert_equal json, File.binread(record_path(id))
+      assert_equal false, record(id)["delivered"]
     end
 
-    def test_clean_session_before_a_dirty_one_is_not_delivered
-      clean = "20260927-084216-aaaa" # newest, prepared first
-      dirty = "20260927-084215-bbbb"
-      session(clean, subjects: ["clean work"])
-      session(dirty, subjects: [])
-      File.write(File.join(clone(dirty), "a.txt"), "x")
-      before = [clean, dirty].map { |id| File.binread(record_path(id)) }
+    def test_uninspectable_sessions_are_reported_and_block_the_batch
+      missing, corrupt, broken, clean = ids = %w[
+        20260927-084218-aaaa 20260927-084217-bbbb 20260927-084216-cccc 20260927-084215-dddd
+      ]
+      session(missing, subjects: ["work"])
+      FileUtils.rm_rf(File.join(clone(missing), ".git"))
+      session(corrupt, subjects: [])
+      File.write(File.join(clone(corrupt), ".git", "index"), "garbage")
+      session(broken, subjects: ["work"])
+      File.write(File.join(@shim, "broken"), "#{Shotgun::Session.volume(@repo, broken)}\n")
+      session(clean, subjects: ["work"])
+      records = snapshot(ids)
 
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus
       assert_equal "", out
-      assert_match(/session #{dirty} has uncommitted changes/, err)
-      assert_equal before, [clean, dirty].map { |id| File.binread(record_path(id)) }
+      lines = err.lines(chomp: true)
+      assert_match(/\Ashotgun: session #{missing}: cannot inspect workspace: .*\.git is missing/, lines[0])
+      assert_match(/\Ashotgun: session #{corrupt}: cannot inspect workspace: cannot check the workspace/, lines[1])
+      assert_match(/\Ashotgun: session #{broken}: cannot inspect workspace: podman volume inspect .* storage is on fire/, lines[2])
+      assert_equal [
+        "shotgun: delivery blocked; no sessions were delivered. Existing session storage has been kept.",
+        "shotgun: keep the session storage to preserve any remaining work; do not remove it yet.",
+        "shotgun: resolve the workspace inspection errors before retrying delivery."
+      ], lines[3..]
+      refute_match(/warning|nothing to deliver/, err)
+      assert_equal records, snapshot(ids)
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/heads/shotgun", "refs/shotgun-deliver"], &:read)
     end
 
@@ -196,6 +292,7 @@ module Shotgun
           delivered 1 branch to #{@repo}
       OUT
       assert_match(/\Ashotgun: shotgun\/#{second} already exists/, err)
+      refute_match(/delivery blocked/, err)
       assert_equal @base, rev(@repo, "shotgun/#{second}"), "a planted branch is never moved"
       assert_equal true, record(first)["delivered"]
       assert_equal false, record(second)["delivered"]
@@ -233,6 +330,12 @@ module Shotgun
 
     def record(id)
       JSON.parse(File.read(record_path(id)))
+    end
+
+    # every record file's bytes, so a refusal provably wrote nothing
+    def snapshot(ids)
+      assert_equal ids.map { |id| "#{id}.json" }.sort, Dir.children(@dir).sort
+      ids.to_h { |id| [id, File.binread(record_path(id))] }
     end
 
     def record_path(id)

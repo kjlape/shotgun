@@ -39,7 +39,8 @@ profile but `repo`. In git mode the sandbox is laid out differently:
   (or a `shotgun` placeholder when you have none). `origin` is `/host`.
 - **Work reaches your repo only as commits, through `shotgun deliver`.** The
   agent's edits don't show up live in your checkout, and its uncommitted
-  files stay in the session volume.
+  files stay in the session volume, where `shotgun deliver` checks for them
+  before delivering anything.
 
 Shotgun keeps a record of each session (its volume, branch and starting
 commit) under `~/.config/shotgun/sessions/`, a protected path the sandbox
@@ -52,22 +53,47 @@ ended and hasn't been delivered yet, and creates `shotgun/<session id>` in
 your repo at the commit the agent's clone had checked out. It never prompts
 and never touches a running session. Delivery:
 
+- **refuses the whole batch while any session holds uncommitted work.**
+  Before fetching anything, it checks every collected session's workspace
+  for staged or unstaged changes, deleted or conflicted files, and untracked
+  files that aren't ignored. If any session has some, or any existing
+  workspace can't be checked reliably, nothing is delivered: no branch is
+  created, no session (clean, empty or dirty) is marked delivered, session
+  storage is left as it is, and `shotgun deliver` exits 2. Each dirty
+  session is named in a warning, and each one that couldn't be checked gets
+  its own error, so a failed check is never mistaken for uncommitted work or
+  for a clean workspace. Refused sessions keep showing up in the pending
+  sessions notice. Resolve the work inside the session workspaces, keep
+  their storage, and run `shotgun deliver` again. Ignored untracked files
+  (build output, caches) don't block delivery; tracked files count even if
+  they match an ignore rule. The check covers the session's top-level
+  Git-visible workspace, not nested repositories, ignored files, other
+  branches or unreachable history, and your own checkout's uncommitted
+  changes never block it.
 - **creates branches only.** It never moves an existing branch (a
   `shotgun/<id>` that already exists elsewhere is refused, not
   fast-forwarded), and never touches or checks out the branch you're on.
-- **runs nothing from the clone.** Host git reads the clone only as the
-  source of a `git fetch`, which runs none of the clone's hooks, fsmonitor or
-  upload-pack hook. Before fetching, shotgun refuses a clone whose `.git` is
-  a file or symlink, contains any symlink, or has a `commondir` or
-  `objects/info/alternates` redirect, so the fetch can't be pointed at
-  another repo on your machine. Every fetched object is fsck-checked.
+- **runs nothing from the clone.** Before reading it at all, shotgun refuses
+  a clone whose `.git` is a file or symlink, contains any symlink, or has a
+  `commondir` or `objects/info/alternates` redirect, so nothing can be
+  pointed at another repo on your machine. The workspace check then reads
+  the clone's index, refs, local excludes and a few file-comparison
+  settings as plain data into a disposable git dir of shotgun's own, with
+  its own configuration and no system or global config, so the clone's
+  hooks, fsmonitor, filters, includes and `core.worktree` never run or
+  apply; settings it can't honor safely make the check fail rather than
+  pass. Commits then arrive through a `git fetch` that runs none of the
+  clone's hooks, fsmonitor or upload-pack hook, and every fetched object is
+  fsck-checked.
 - **fetches nothing from remotes** (submodule recursion is off).
-- **is all or nothing until branches start landing.** If any session can't
-  be read, nothing is delivered; if creating a branch fails, the branches
-  already created are listed before the error.
+- **is all or nothing until branches start landing.** If any session is
+  dirty or can't be read, nothing is delivered; if creating a branch fails,
+  the branches already created are listed before the error.
 
-A session with no commits of its own, or whose volume is gone, is marked
-delivered without a word.
+A session whose workspace is clean and that has no commits of its own is
+marked delivered without a word, as is one whose volume is gone. Delivery
+makes no promise about history or files beyond what it checks, and it
+neither recovers missing storage nor cleans storage up.
 
 **Guarantee:** a git-mode sandbox cannot write any part of the host repo,
 working tree or git data included.

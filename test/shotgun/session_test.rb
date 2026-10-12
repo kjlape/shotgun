@@ -85,6 +85,47 @@ class Shotgun::SessionTest < Minitest::Test
     assert_equal 0, Shotgun::Session.pending_count(dir, running: -> { flunk "all delivered, no podman" })
   end
 
+  # A batch refused for a dirty session writes nothing, so the launch
+  # reminder keeps counting every blocked session, clean ones included.
+  def test_pending_after_a_refused_delivery
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    system(*git, "init", "-q", "-b", "master", @repo, exception: true)
+    system(*git, "-C", @repo, "commit", "-q", "--allow-empty", "-m", "base", exception: true)
+    base = IO.popen(["git", "-C", @repo, "rev-parse", "HEAD"], &:read).strip
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    volumes = {}
+    record = lambda do |id, commits: 0, dirty: false, delivered: false|
+      clone = File.join(@tmp, "vol-#{id}")
+      system("git", "clone", "-q", @repo, clone, exception: true)
+      commits.times { system(*git, "-C", clone, "commit", "-q", "--allow-empty", "-m", "w", exception: true) }
+      File.write(File.join(clone, "wip.txt"), "x") if dirty
+      rec = Shotgun::Session.new_record(@repo, id: id, base: base).merge("delivered" => delivered)
+      volumes[rec["volume"]] = clone
+      Shotgun::Session.write(dir, rec)
+      rec
+    end
+    record.call("20260927-140000-aaaa", commits: 1)
+    record.call("20260927-130000-bbbb", commits: 1, dirty: true)
+    record.call("20260927-120000-cccc", dirty: true)
+    record.call("20260927-110000-dddd")
+    record.call("20260927-100000-eeee", dirty: true, delivered: true)
+    record.call("20260927-090000-ffff", dirty: true)
+    volumes.delete(Shotgun::Session.volume(@repo, "20260927-110000-dddd"))
+    snapshot = Dir.glob(File.join(dir, "*.json")).sort.to_h { |p| [p, File.binread(p)] }
+
+    running = %w[20260927-090000-ffff]
+    eligible = Shotgun::Session.pending(Shotgun::Session.all(dir), running: running)
+    assert_raises(Shotgun::Deliver::Blocked) do
+      Shotgun::Deliver.prepare(@repo, eligible, mountpoint: ->(v) { volumes[v] }, wrap: [])
+    end
+
+    assert_equal snapshot, Dir.glob(File.join(dir, "*.json")).sort.to_h { |p| [p, File.binread(p)] }
+    assert_equal %w[20260927-140000-aaaa 20260927-130000-bbbb 20260927-120000-cccc 20260927-110000-dddd],
+                 Shotgun::Session.pending(Shotgun::Session.all(dir), running: running).map { |r| r["id"] }
+    assert_equal 4, Shotgun::Session.pending_count(dir, running: -> { running })
+    assert_equal 5, Shotgun::Session.pending_count(dir, running: -> { [] })
+  end
+
   def test_setup_command
     base = "c" * 40
     argv = Shotgun::Session.setup_command(id: "20260927-084215-abcd", base: base,
