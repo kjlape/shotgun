@@ -68,6 +68,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/override.rb` | `.pi-sandbox` parsing and validation | adding an override key |
 | `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS` | changing anything a mount can reach |
 | `lib/shotgun/approval.rb` | approval requests, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
+| `lib/shotgun/harness.rb` | vetted list of host agent config forwarded read-only (with audit notes) | forwarding new agent config |
 | `lib/shotgun/images.rb` | `.pi-sandbox` `image`/`containerfile`: `ensure_pulled` (named image, pulled if missing), `repo_image` (deterministic per-repo tag), `snapshot`/`digest`/`validate_contract` (the text-only image contract), `build` (rechecks approved bytes, builds via a 0600 tempfile copy) | changing image naming, the contract check, or podman build/pull |
 | `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config guards | git-related escapes |
 | `lib/shotgun/scaffold.rb` | `shotgun scaffold`: the contract-correct starting Containerfile (companion files embedded base64 in one template) and the line-preserving `.pi-sandbox` edit | changing the scaffolded recipe or its config edit |

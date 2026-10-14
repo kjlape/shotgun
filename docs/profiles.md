@@ -154,7 +154,9 @@ directives and nothing about the built image. It does **not** verify the
 uid/gid `dev` actually maps to (an `adduser` line could map it elsewhere),
 that the entrypoint binary exists, is executable or behaves as expected,
 metadata inherited from the base image, or any other recipe semantics — and
-there is no post-build image inspection at runtime. The approval prompt
+there is no post-build image inspection at runtime. Strengthening this check
+is tracked in [verify-built-image-contract](../enhancements/verify-built-image-contract.md).
+The approval prompt
 itself (you read the exact instructions before they ever build) is the
 control that keeps this honest.
 
