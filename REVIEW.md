@@ -176,14 +176,14 @@ All commands used the environment prefix above.
   - `XDG_DATA_HOME` **unset**: **9 runs, 64 assertions, 0 failures, 0 errors, 0 skips**.
   - `XDG_DATA_HOME=/home/kjlape/.local/share`: **9 runs, 64 assertions, 0 failures, 0 errors, 0 skips**.
   - No `shotgun-*` volumes and no temporary directories were left behind.
-- Full `SHOTGUN_INTEGRATION=1 bundle exec rake` with `XDG_DATA_HOME` set: **362 runs, 2,237 assertions, 1 failure**. The failure is `GuiIntegrationTest#test_gui_compose_keeps_wayland_socket_and_nested_engine`, and the identical failure happens on `master` (`d58078d`), so it is pre-existing and not caused by this cycle.
-- Full `SHOTGUN_INTEGRATION=1 bundle exec rake` with `XDG_DATA_HOME` unset: 5 failures in `run_integration_test.rb` and `deliver_integration_test.rb`. They try to pull `localhost/shotgun-agent:latest`. The same 5 failures happen on `master` with `XDG_DATA_HOME` unset. They are the finding 4 defect (a temporary `HOME` moves Podman's store) in harness files outside this cycle.
+- Full `SHOTGUN_INTEGRATION=1 bundle exec rake` with `XDG_DATA_HOME` set: **362 runs, 2,237 assertions, 1 failure**. The failure is in `GuiIntegrationTest#test_gui_compose_keeps_wayland_socket_and_nested_engine`, and it was an environment artifact. The prefix above hard-codes `WAYLAND_DISPLAY=wayland-0`, but this host's socket is `wayland-1`. Rerunning `gui_integration_test.rb` with `WAYLAND_DISPLAY=wayland-1` gives **2 runs, 8 assertions, 0 failures**. (An earlier version of this section called it a pre-existing failure; that was wrong.)
+- Full `SHOTGUN_INTEGRATION=1 bundle exec rake` with `XDG_DATA_HOME` unset: 5 failures in `run_integration_test.rb` and `deliver_integration_test.rb`. They try to pull `localhost/shotgun-agent:latest`, and the same 5 tests fail on `master` with `XDG_DATA_HOME` unset. They come from finding 4's defect in harness files outside this cycle. Filed as `bugs/run-deliver-integration-tests-move-podman-store-via-home.md`.
 - `git diff --check master...HEAD`: passes.
 
 ### Remaining risks and follow-ups
 
-- **Image tag leak:** `images_integration_test.rb#test_builds_a_copy_of_the_default_recipe` leaves one `localhost/shotgun-repo-*:repo` tag per run. This is pre-existing. Tags left by this verification were removed by hand; older `shotgun-repo-*` tags on the host predate it and were left alone.
-- **Other integration files:** `run_integration_test.rb` and `deliver_integration_test.rb` should adopt `podman_engine_env`, as described in the previous section.
+- **Image tag leak:** `images_integration_test.rb#test_builds_a_copy_of_the_default_recipe` leaves one `localhost/shotgun-repo-*:repo` tag per run. This is pre-existing and filed as `bugs/images-integration-test-leaks-a-repo-image-per-run.md`. Tags left by this verification were removed by hand; older `shotgun-repo-*` tags on the host predate it and were left alone.
+- **Other integration files:** `run_integration_test.rb` and `deliver_integration_test.rb` should adopt `podman_engine_env`. Filed as `bugs/run-deliver-integration-tests-move-podman-store-via-home.md`.
 - **Contract check under heredocs:** with a heredoc, only the *display* falls back to the verbatim recipe. The text-only contract check still parses heredoc body lines as instructions. This falls under the accepted text-only contract limitation (`enhancements/verify-built-image-contract.md`), and the contract check was not widened.
 - **Scaffold behavior changes:**
   - An in-repo `.pi-sandbox` symlink is now refused, where it used to be followed.
