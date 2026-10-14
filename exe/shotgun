@@ -15,6 +15,7 @@ module Shotgun
       when "deliver" then deliver(argv)
       when "clean" then clean(argv)
       when "scaffold" then scaffold(argv)
+      when "--help", "-h", "help" then help(argv)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
         default_launch([command] + argv, yolo: yolo)
@@ -287,9 +288,27 @@ module Shotgun
       2
     end
 
+    # One usage line, shared by --help and every usage error, so the two can
+    # never drift apart.
+    USAGE = "shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
+            "shotgun run [--yolo] <repo> [--] [args…] | shotgun deliver [<repo>] | " \
+            "shotgun clean [<repo>] [--all] | shotgun scaffold [--file <path>]"
+
+    # --help/-h/help: prints the usage line (every subcommand with its
+    # syntax, scaffold included) plus a hint on scaffold. Pure output, exit 0;
+    # extra arguments are ignored — help is for humans, the machine-facing
+    # contract stays the exit codes.
+    # @param argv [Array<String>] unused remainder of the command line
+    # @return [Integer] always 0
+    def self.help(argv)
+      puts "usage: #{USAGE}"
+      puts "  scaffold [--file <path>]  write a starting Containerfile into the current repo and set the containerfile key"
+      0
+    end
+
     def self.usage_error(message)
       warn "shotgun: #{message}"
-      warn "usage: shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo] <repo> [--] [args…] | shotgun deliver [<repo>] | shotgun clean [<repo>] [--all] | shotgun scaffold [--file <path>]"
+      warn "usage: #{USAGE}"
       2
     end
   end
