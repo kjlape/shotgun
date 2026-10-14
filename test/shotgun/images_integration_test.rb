@@ -18,8 +18,29 @@ class Shotgun::ImagesIntegrationTest < Minitest::Test
         FileUtils.cp(File.expand_path("../../container/#{file}", __dir__), repo)
       end
 
-      image = Shotgun::Images.build(repo, "Containerfile")
+      recipe = File.read(File.join(repo, "Containerfile"))
+      image = Shotgun::Images.build(repo, "Containerfile",
+                                    approved: {path: "Containerfile", digest: Shotgun::Images.digest(recipe)})
       assert_equal Shotgun::Images.repo_image(repo), image
+    end
+  end
+
+  # The byte recheck fires before podman is ever invoked: approved bytes A,
+  # on-disk bytes B must abort, not build.
+  def test_build_refuses_bytes_that_changed_since_the_approval
+    Dir.mktmpdir do |tmp|
+      repo = File.join(File.realpath(tmp), "repo")
+      FileUtils.mkdir_p(repo)
+      FileUtils.touch(File.join(repo, "Gemfile"))
+      %w[Containerfile storage.conf containers.conf entrypoint.sh].each do |file|
+        FileUtils.cp(File.expand_path("../../container/#{file}", __dir__), repo)
+      end
+
+      stale = {path: "Containerfile", digest: Shotgun::Images.digest("FROM scratch\n")}
+      error = assert_raises(Shotgun::Error) do
+        Shotgun::Images.build(repo, "Containerfile", approved: stale)
+      end
+      assert_match(/Containerfile: containerfile changed since approval/, error.message)
     end
   end
 end

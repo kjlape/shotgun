@@ -261,54 +261,56 @@ class Shotgun::PlanTest < Minitest::Test
     assert_match(/memory/, error.message)
   end
 
-  def test_containerfile_builds_the_per_repo_image_into_argv_and_summary
+  def test_containerfile_plans_the_tag_and_snapshot_without_podman
     Dir.mktmpdir do |tmp|
       repo = File.join(File.realpath(tmp), "repo")
       FileUtils.mkdir_p(File.join(repo, "sandbox"))
-      File.write(File.join(repo, "sandbox", "Containerfile"), "USER dev\nWORKDIR /workspace\nENTRYPOINT [\"e\"]\n")
+      text = "USER dev\nWORKDIR /workspace\nENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]\n"
+      File.write(File.join(repo, "sandbox", "Containerfile"), text)
       File.write(File.join(repo, ".pi-sandbox"), "containerfile = \"sandbox/Containerfile\"\n")
-      calls = []
-      build = ->(repo_dir, rel) { calls << [repo_dir, rel]; Shotgun::Images.repo_image(repo_dir) }
 
-      plan = Shotgun::Plan.for(repo, ["echo", "hi"], running: -> { [] }, build: build)
+      plan = Shotgun::Plan.for(repo, ["echo", "hi"], running: -> { [] })
 
-      assert_equal [[File.expand_path(repo), "sandbox/Containerfile"]], calls
-      assert_equal Shotgun::Images.repo_image(repo), plan.image
-      assert_equal "sandbox/Containerfile", plan.containerfile
-      assert_includes plan.argv, Shotgun::Images.repo_image(repo)
+      tag = Shotgun::Images.repo_image(repo)
+      assert_equal tag, plan.image
+      assert_equal({path: "sandbox/Containerfile", digest: Shotgun::Images.digest(text), text: text},
+                   plan.containerfile)
+      assert_equal File.expand_path(repo), plan.repo_dir
+      assert_includes plan.argv, tag
       assert_equal ["echo", "hi"], plan.argv.last(2)
       assert_equal "detected profile: repo", plan.summary.first
-      assert_equal "image: #{Shotgun::Images.repo_image(repo)} (built from sandbox/Containerfile)", plan.summary[1]
+      assert_equal "image: #{tag} (built from sandbox/Containerfile)", plan.summary[1]
+      # no build seam and no podman: planning only resolves, hashes and
+      # contract-checks, and the request carries the exact approved bytes
+      assert_equal plan.containerfile, plan.request.containerfile
       # the tag is the argv tail when there is no agent command
-      assert_equal Shotgun::Images.repo_image(repo), Shotgun::Plan.for(repo, [], running: -> { [] }, build: build).argv.last
+      assert_equal tag, Shotgun::Plan.for(repo, [], running: -> { [] }).argv.last
     end
   end
 
-  def test_containerfile_build_failure_aborts_the_plan
+  def test_containerfile_contract_break_aborts_the_plan
+    Dir.mktmpdir do |tmp|
+      repo = File.join(tmp, "repo")
+      FileUtils.mkdir_p(File.join(repo, "sandbox"))
+      File.write(File.join(repo, ".pi-sandbox"), "containerfile = \"sandbox/Containerfile\"\n")
+      File.write(File.join(repo, "sandbox", "Containerfile"), "USER app\nWORKDIR /workspace\nENTRYPOINT [\"e\"]\n")
+
+      error = assert_raises(Shotgun::Error) do
+        Shotgun::Plan.for(repo, [], running: -> { [] })
+      end
+      assert_match(/sandbox\/Containerfile: must run as user 'dev' with uid\/gid 65535 \(found: USER app\)/,
+                   error.message)
+    end
+  end
+
+  def test_containerfile_missing_file_aborts_the_plan
     Dir.mktmpdir do |tmp|
       repo = File.join(tmp, "repo")
       FileUtils.mkdir_p(repo)
       File.write(File.join(repo, ".pi-sandbox"), "containerfile = \"Containerfile\"\n")
-      build = ->(_repo, rel) { raise Shotgun::Error, "#{rel}: must run as user 'dev' with uid/gid 65535 (found: USER app)" }
 
-      error = assert_raises(Shotgun::Error) do
-        Shotgun::Plan.for(repo, [], running: -> { [] }, build: build)
-      end
-      assert_match(/must run as user 'dev'/, error.message)
-    end
-  end
-
-  def test_dry_run_build_checks_the_contract_and_derives_the_tag_without_podman
-    fixture = File.join(FIXTURES, "containerfile-repo")
-    tag = Shotgun::Plan::DRY_RUN_BUILD.call(fixture, "sandbox/Containerfile")
-    assert_equal Shotgun::Images.repo_image(fixture), tag
-
-    Dir.mktmpdir do |tmp|
-      repo = File.join(tmp, "repo")
-      FileUtils.mkdir_p(File.join(repo, "sandbox"))
-      File.write(File.join(repo, "sandbox", "Containerfile"), "USER app\nWORKDIR /workspace\nENTRYPOINT [\"e\"]\n")
-      error = assert_raises(Shotgun::Error) { Shotgun::Plan::DRY_RUN_BUILD.call(repo, "sandbox/Containerfile") }
-      assert_match(/must run as user 'dev'/, error.message)
+      error = assert_raises(Shotgun::Error) { Shotgun::Plan.for(repo, [], running: -> { [] }) }
+      assert_match(/Containerfile: containerfile not found/, error.message)
     end
   end
 
