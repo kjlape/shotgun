@@ -18,6 +18,12 @@ class Shotgun::GitDirTest < Minitest::Test
     system("git", "-c", "user.name=t", "-c", "user.email=t@t", *args, exception: true)
   end
 
+  # a bare-bones git dir, as git lays one out under .git/modules/<name>
+  def git_dir_at(path)
+    git("init", "-q", "--bare", path)
+    path
+  end
+
   def test_plain_checkout_needs_no_mount
     assert_nil Shotgun::GitDir.mount(@main)
   end
@@ -100,6 +106,58 @@ class Shotgun::GitDirTest < Minitest::Test
       [File.join(repo, "gitdir", "hooks"), "/workspace/gitdir/hooks", "ro"],
       [File.join(repo, "gitdir", "config"), "/workspace/gitdir/config", "ro"]
     ], Shotgun::GitDir.guards(repo)
+  end
+
+  # a submodule's git dir under .git/modules is as writable as .git itself,
+  # and host `git status` recurses into submodules, running their fsmonitor
+  def test_submodule_hooks_and_config_are_guarded_recursively
+    dotgit = File.join(@main, ".git")
+    sub = git_dir_at(File.join(dotgit, "modules", "libs", "sub"))
+    nested = git_dir_at(File.join(sub, "modules", "deep"))
+    FileUtils.rm_rf(File.join(nested, "hooks"))
+    FileUtils.rm_f(File.join(nested, "config"))
+    FileUtils.mkdir_p(File.join(dotgit, "modules", "not-a-git-dir"))
+    guards = Shotgun::GitDir.guards(@main)
+    assert_equal [
+      ["#{sub}/hooks", "/workspace/.git/modules/libs/sub/hooks", "ro"],
+      ["#{sub}/config", "/workspace/.git/modules/libs/sub/config", "ro"],
+      ["#{nested}/hooks", "/workspace/.git/modules/libs/sub/modules/deep/hooks", "ro"],
+      ["#{nested}/config", "/workspace/.git/modules/libs/sub/modules/deep/config", "ro"]
+    ], guards.drop(3)
+    assert File.directory?(File.join(nested, "hooks")), "missing module hooks dir is created so it can be bound"
+    assert File.file?(File.join(nested, "config")), "missing module config is created so it can be bound"
+  end
+
+  def test_worktree_guards_submodules_in_the_common_dir_and_per_worktree_dirs
+    wt = File.join(@tmp, "client-feature")
+    git("-C", @main, "worktree", "add", "-q", wt)
+    common = File.join(@main, ".git")
+    shared = git_dir_at(File.join(common, "modules", "sub"))
+    own = git_dir_at(File.join(common, "worktrees", "client-feature", "modules", "sub"))
+    guards = Shotgun::GitDir.guards(wt)
+    [shared, own].each do |dir|
+      assert_includes guards, ["#{dir}/hooks", "#{dir}/hooks", "ro"]
+      assert_includes guards, ["#{dir}/config", "#{dir}/config", "ro"]
+    end
+  end
+
+  def test_symlinked_module_dirs_are_not_followed
+    dotgit = File.join(@main, ".git")
+    elsewhere = git_dir_at(File.join(@tmp, "elsewhere"))
+    FileUtils.mkdir_p(File.join(dotgit, "modules"))
+    File.symlink(elsewhere, File.join(dotgit, "modules", "sub"))
+    assert_equal 3, Shotgun::GitDir.guards(@main).size
+  end
+
+  def test_plan_binds_submodule_hooks_and_config_read_only
+    git("init", "-q", "-b", "main", File.join(@tmp, "sub"))
+    git("-C", File.join(@tmp, "sub"), "commit", "-q", "--allow-empty", "-m", "s")
+    git("-C", @main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", File.join(@tmp, "sub"), "libs/sub")
+    mod = File.join(@main, ".git", "modules", "libs", "sub")
+    assert File.directory?(mod), "git keeps the submodule's git dir under .git/modules"
+    argv = Shotgun::Plan.for(@main, []).argv
+    assert_includes argv, "#{mod}/hooks:/workspace/.git/modules/libs/sub/hooks:ro"
+    assert_includes argv, "#{mod}/config:/workspace/.git/modules/libs/sub/config:ro"
   end
 
   def test_no_git_dir_needs_no_guards
