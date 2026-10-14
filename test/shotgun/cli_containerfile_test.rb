@@ -138,6 +138,29 @@ module Shotgun
       assert_equal builds_before, podman_builds
     end
 
+    # REVIEW.md finding 2: an added LABEL must not be the only line shown
+    # when the same edit also swaps two RUN instructions.
+    def test_reapproval_prompt_shows_a_moved_run_next_to_an_addition
+      approved = @recipe.sub("USER dev\n", "RUN touch /tmp/marker\nRUN rm /tmp/marker\nUSER dev\n")
+      approve_in_store(approved)
+      File.write(File.join(@repo, "sandbox", "Containerfile"),
+                 @recipe.sub("USER dev\n", "RUN rm /tmp/marker\nRUN touch /tmp/marker\nLABEL extra=added\nUSER dev\n"))
+
+      out, status = pty_run("n\n")
+      assert_equal 2, status.exitstatus, out
+      prompt = out.gsub("\r", "")[/changed since approval:\n(.*?)\n  profile:/m, 1]
+      assert prompt, out
+      assert_equal ["    FROM docker.io/library/alpine:3.24",
+                    "  - RUN touch /tmp/marker",
+                    "    RUN rm /tmp/marker",
+                    "  + RUN touch /tmp/marker",
+                    "  + LABEL extra=added",
+                    "    USER dev",
+                    "    WORKDIR /workspace",
+                    "    ENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]"], prompt.lines(chomp: true)
+      assert_equal 0, podman_builds, "a declined change must not build"
+    end
+
     def test_changed_bytes_without_a_terminal_never_build
       approve_in_store(@recipe)
       File.write(File.join(@repo, "sandbox", "Containerfile"), @recipe + "RUN apk add chromium\n")
