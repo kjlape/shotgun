@@ -102,10 +102,17 @@ module Shotgun
       nil
     end
 
+    # Pulls the plan's named image (if any) after approval and before anything
+    # else runs, so a failed pull never follows an unapproved prompt or writes
+    # session state. SHOTGUN_NO_LAUNCH stays a no-podman-side-effect dry run:
+    # skip the pull along with the launch.
     # Writes git mode's session record first (after approval, and under
     # SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must know about
     # every session volume a launch could have put commits in.
     def self.launch_plan(plan)
+      unless ENV["SHOTGUN_NO_LAUNCH"]
+        Shotgun::Images.ensure_pulled(plan.image)
+      end
       if (record = plan.session)
         Shotgun::Session.write(Shotgun::Session.dir(record["repo"]), record)
       end

@@ -4,10 +4,14 @@ require "toml-rb"
 class Shotgun::Override
   # git: the granted git capability (slice agent-git-commits): the host repo is
   #   bound read-only and the agent commits in a private per-session clone
-  Override = Struct.new(:profile, :paths, :git, keyword_init: true)
+  # image: a named container image to run instead of the default; not gated
+  #   behind an approval prompt (the Containerfile key is the gated one)
+  # containerfile: a repo-relative Containerfile to build the image from
+  #   (slice sandbox-image-config 02); parsed here, acted on there
+  Override = Struct.new(:profile, :paths, :git, :image, :containerfile, keyword_init: true)
 
   FILENAME = ".pi-sandbox"
-  ALLOWED_KEYS = %w[profile paths git].freeze
+  ALLOWED_KEYS = %w[profile paths git image containerfile].freeze
   VALID_PROFILES = Shotgun::PROFILES
 
   # Parses ./.pi-sandbox. Missing file → Override.new(profile: nil, paths: [], git: false), no error.
@@ -17,7 +21,7 @@ class Shotgun::Override
   # @return [Shotgun::Override::Override]
   def self.load(repo_dir)
     path = File.join(repo_dir, FILENAME)
-    return Override.new(profile: nil, paths: [], git: false) unless File.file?(path)
+    return Override.new(profile: nil, paths: [], git: false, image: nil, containerfile: nil) unless File.file?(path)
 
     begin
       parsed = TomlRB.load_file(path, symbolize_keys: true)
@@ -45,7 +49,26 @@ class Shotgun::Override
     git = parsed.fetch(:git, false)
     raise Shotgun::Error, "#{FILENAME}: git must be true or false" unless [true, false].include?(git)
 
-    Override.new(profile: profile, paths: paths, git: git)
+    image = string_key(parsed, :image)
+    containerfile = string_key(parsed, :containerfile)
+    if image && containerfile
+      raise Shotgun::Error, "#{FILENAME}: image and containerfile are mutually exclusive; pick one"
+    end
+
+    Override.new(profile: profile, paths: paths, git: git, image: image, containerfile: containerfile)
+  end
+
+  # image/containerfile are strings; an empty string is treated as absent so
+  # `image = ""` doesn't produce a broken argv. Types are checked before the
+  # mutual-exclusion check so a typo'd number is reported, not silently ignored.
+  # @param parsed [Hash]  @param key [Symbol]  @return [String, nil]
+  # @raise [Shotgun::Error] when the value is set and not a string
+  def self.string_key(parsed, key)
+    value = parsed[key]
+    return nil if value.nil?
+    raise Shotgun::Error, "#{FILENAME}: #{key} must be a string" unless value.is_a?(String)
+
+    value.empty? ? nil : value
   end
 
   # Single precedence function: override wins over detection; both compose+gui extra

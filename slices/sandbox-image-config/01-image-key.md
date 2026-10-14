@@ -1,6 +1,6 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-09-28
 audited: 2026-09-28
 wave: 1
 ---
