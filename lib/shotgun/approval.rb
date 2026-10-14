@@ -1,6 +1,7 @@
 require_relative "error"
 require_relative "paths"
 require_relative "override"
+require_relative "images"
 require "fileutils"
 require "json"
 
@@ -15,21 +16,62 @@ class Shotgun::Approval
   #   detected  the auto-detected profile, shown next to a pin
   #   paths     [[entry, host], ...] "~/..." entries and their resolved mounts
   #   git       whether .pi-sandbox grants the git capability (git = true)
-  Request = Struct.new(:repo, :profile, :detected, :paths, :git, keyword_init: true) do
-    # "git" goes in only when granted: approved? compares records exactly, so
-    # adding the key to every record would expire approvals saved before it
-    # existed and prompt every upgrading user again.
+  #   containerfile  the build grant: {path:, digest:, text:} — the path as
+  #             written in .pi-sandbox, the SHA-256 of the exact bytes, and
+  #             the bytes. nil without a containerfile key. The file lives in
+  #             the writable workspace, so building it is a capability grant
+  #             at the exact-bytes level: any byte change is a new grant.
+  #   approved_containerfile  {digest:, text:} of the store's earlier approval
+  #             for this repo when its digest differs — nil on a first grant
+  #             or while the bytes still match. Display only: the request
+  #             being approved is always `containerfile`, and a yes replaces
+  #             the stored record (new digest, new text).
+  Request = Struct.new(:repo, :profile, :detected, :paths, :git, :containerfile,
+                       :approved_containerfile, keyword_init: true) do
+    # "git" and "containerfile" go in only when granted: approved? compares
+    # records exactly, so adding a key to every record would expire approvals
+    # saved before it existed and prompt every upgrading user again. The
+    # containerfile entry persists the approved text next to its digest so a
+    # later changed-run can show the +/- diff — equality is unaffected,
+    # because a digest match already implies the same bytes.
     # @return [Hash] exactly what an approval is compared against
     def to_record
       base = {"profile" => profile, "paths" => paths}
-      git ? base.merge("git" => true) : base
+      base = base.merge("git" => true) if git
+      if containerfile
+        base = base.merge("containerfile" => {"path" => containerfile[:path],
+                                              "digest" => containerfile[:digest],
+                                              "text" => containerfile[:text]})
+      end
+      base
     end
 
     # @return [Array<String>] the request, one privilege per line
     def lines
       pin = profile == detected ? "#{profile} (detected)" : "#{profile} (pinned; detected: #{detected})"
-      ["profile: #{pin}", *paths.map { |entry, host| "mount read/write: #{entry} → #{host}" },
+      [*containerfile_lines, "profile: #{pin}",
+       *paths.map { |entry, host| "mount read/write: #{entry} → #{host}" },
        *([GIT_LINE] if git)]
+    end
+
+    private
+
+    # The build grant's prompt lines, first so the strongest grant leads: on a
+    # first approval the header plus every instruction line (exactly what the
+    # build would run); once the approved bytes differ, the +/- diff against
+    # the persisted text instead — a stale approval never silently builds
+    # instructions the user never saw.
+    # @return [Array<String>]
+    def containerfile_lines
+      return [] unless containerfile
+
+      if approved_containerfile
+        ["build sandbox image from: #{containerfile[:path]} changed since approval:",
+         *Shotgun::Images.changes(approved_containerfile[:text], containerfile[:text])]
+      else
+        ["build sandbox image from: #{containerfile[:path]} (#{Shotgun::Images.instructions(containerfile[:text]).size} instructions)",
+         *Shotgun::Images.instructions(containerfile[:text])]
+      end
     end
   end
 
@@ -39,18 +81,44 @@ class Shotgun::Approval
 
   # Collects what .pi-sandbox asks for beyond detection: a profile pin that
   # differs from the detected profile, "~/..." paths (repo-relative paths
-  # are already under /workspace and add nothing), and the git capability.
+  # are already under /workspace and add nothing), the git capability, and
+  # the Containerfile build grant. A grant is never silent, so a containerfile
+  # key alone already makes a request.
   # @param repo_dir [String]  @param detected [String]  @param profile [String] resolved
   # @param raw [Array<String>] entries as written  @param hosts [Array<String>]
   #   the matching Paths.expand_and_validate result
   # @param git [Boolean] Override#git; a grant is never silent, so it always asks
+  # @param containerfile [Hash, nil] {path:, digest:, text:} — Images.snapshot
+  #   of the repo's Containerfile; nil without a containerfile key
   # @return [Request, nil] nil when there is nothing beyond the default
-  def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false)
+  def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false, containerfile: nil)
     paths = raw.zip(hosts).select { |entry, _| entry.start_with?("~/") }
-    return nil if profile == detected && paths.empty? && !git
+    return nil if profile == detected && paths.empty? && !git && !containerfile
 
-    Request.new(repo: File.realpath(repo_dir), profile: profile, detected: detected, paths: paths, git: git)
+    repo = File.realpath(repo_dir)
+    Request.new(repo: repo, profile: profile, detected: detected, paths: paths, git: git,
+                containerfile: containerfile,
+                approved_containerfile: containerfile && previous_grant(repo, containerfile[:digest]))
   end
+
+  # The store's approval for this repo, when it approved different bytes: the
+  # digest comparison is what flips the prompt into "changed since approval"
+  # with a +/- diff against the persisted text. nil on a first grant, when the
+  # store has no record for the repo, or while the digest still matches (then
+  # approved? short-circuits the prompt silently anyway).
+  # @param repo [String] store key (the repo's real path)
+  # @param digest [String] SHA-256 of the requested bytes
+  # @return [Hash, nil] {digest:, text:}
+  def self.previous_grant(repo, digest)
+    stored = load_store(store_path)[repo]
+    return nil unless stored.is_a?(Hash) && stored["containerfile"].is_a?(Hash)
+
+    entry = stored["containerfile"]
+    return nil if entry["digest"] == digest
+
+    {digest: entry["digest"], text: entry["text"]}
+  end
+  private_class_method :previous_grant
 
   # @return [String] the approval store under $HOME
   def self.store_path

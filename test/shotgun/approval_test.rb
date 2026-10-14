@@ -27,6 +27,18 @@ class Shotgun::ApprovalTest < Minitest::Test
     Shotgun::Approval.request(@repo, detected: detected, profile: profile, raw: raw, hosts: hosts, git: git)
   end
 
+  # A containerfile build-grant request for these exact bytes.
+  # @param text [String] the Containerfile content
+  def containerfile_request(text, path: "sandbox/Containerfile")
+    Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                              containerfile: {path: path, digest: Shotgun::Images.digest(text), text: text})
+  end
+
+  # A contract-passing two-instruction recipe.
+  def recipe
+    "FROM alpine\nUSER dev\nWORKDIR /workspace\nENTRYPOINT [\"e\"]\n"
+  end
+
   # A terminal whose answer is typed ahead.
   def tty(answer)
     io = StringIO.new(answer)
@@ -145,5 +157,77 @@ class Shotgun::ApprovalTest < Minitest::Test
     refute req.to_record.key?("git")
     assert Shotgun::Approval.approved?(req, @store)
     assert_equal "", check(req, input: StringIO.new)
+  end
+
+  # --- containerfile build grant -------------------------------------------
+
+  def test_containerfile_grant_is_a_request_on_its_own
+    text = recipe
+    req = containerfile_request(text)
+    assert_equal @repo, req.repo
+    assert_equal({path: "sandbox/Containerfile", digest: Shotgun::Images.digest(text), text: text},
+                 req.containerfile)
+    assert_equal ["build sandbox image from: sandbox/Containerfile (4 instructions)",
+                  "FROM alpine", "USER dev", "WORKDIR /workspace", "ENTRYPOINT [\"e\"]",
+                  "profile: repo (detected)"], req.lines
+  end
+
+  def test_containerfile_key_appears_in_the_record_only_when_granted
+    refute request.to_record.key?("containerfile")
+    assert containerfile_request(recipe).to_record.key?("containerfile")
+    assert_equal({"path" => "sandbox/Containerfile", "digest" => Shotgun::Images.digest(recipe),
+                  "text" => recipe}, containerfile_request(recipe).to_record["containerfile"])
+  end
+
+  def test_containerfile_yes_saves_the_exact_bytes_and_is_silent_after
+    out = check(containerfile_request(recipe), input: tty("y\n"))
+    assert_match(/build sandbox image from: sandbox\/Containerfile \(4 instructions\)/, out)
+    assert_match(/FROM alpine/, out)
+    assert_equal({@repo => {"profile" => "repo", "paths" => [],
+                            "containerfile" => {"path" => "sandbox/Containerfile",
+                                                "digest" => Shotgun::Images.digest(recipe),
+                                                "text" => recipe}}},
+                 JSON.parse(File.read(@store)))
+    # approved exact bytes: silent on every later unchanged run
+    assert_equal "", check(containerfile_request(recipe), input: StringIO.new)
+  end
+
+  def test_changed_containerfile_prompts_with_the_diff_and_replaces_the_record
+    old_text = recipe
+    new_text = old_text + "RUN apk add chromium\n"
+    check(containerfile_request(old_text), input: tty("y\n"))
+
+    changed = containerfile_request(new_text)
+    assert changed.approved_containerfile, "store digest ≠ current digest marks the request changed"
+    assert_equal({digest: Shotgun::Images.digest(old_text), text: old_text}, changed.approved_containerfile)
+    out = check(changed, input: tty("yes\n"))
+    assert_match(/build sandbox image from: sandbox\/Containerfile changed since approval:/, out)
+    assert_match(/\+ RUN apk add chromium/, out)
+    stored = JSON.parse(File.read(@store))[@repo]["containerfile"]
+    assert_equal Shotgun::Images.digest(new_text), stored["digest"]
+    assert_equal new_text, stored["text"]
+    assert_equal "", check(containerfile_request(new_text), input: StringIO.new)
+  end
+
+  def test_declined_containerfile_change_leaves_the_store_unchanged
+    check(containerfile_request(recipe), input: tty("y\n"))
+    before = JSON.parse(File.read(@store))[@repo]
+
+    error = assert_raises(Shotgun::Error) { check(containerfile_request(recipe + "RUN apk add chromium\n"), input: tty("n\n")) }
+    assert_match(/not approved/, error.message)
+    assert_equal before, JSON.parse(File.read(@store))[@repo]
+  end
+
+  def test_containerfile_yolo_is_never_saved
+    assert_equal "", check(containerfile_request(recipe), input: StringIO.new, yolo: true)
+    refute File.exist?(@store)
+  end
+
+  def test_changed_containerfile_prompts_even_without_a_terminal
+    check(containerfile_request(recipe), input: tty("y\n"))
+    error = assert_raises(Shotgun::Error) { check(containerfile_request(recipe + "RUN apk add chromium\n"), input: StringIO.new("y\n")) }
+    assert_match(/no terminal/, error.message)
+    assert_match(/changed since approval/, @output.string)
+    assert_match(/\+ RUN apk add chromium/, @output.string)
   end
 end

@@ -1,6 +1,7 @@
 require_relative "error"
 require_relative "launch"
 require_relative "slug"
+require "digest"
 require "open3"
 
 class Shotgun::Images
@@ -57,20 +58,36 @@ class Shotgun::Images
 
   # Reads the repo Containerfile, checks the contract — a pure text check,
   # before any build, so a broken file fails with the named expectation
-  # instead of a podman error — and builds. The context is the repo root so
-  # COPY of repo files works; podman pulls FROM base images itself.
+  # instead of a podman error — and rechecks the exact bytes against the
+  # approved snapshot immediately before podman runs. The context is the repo
+  # root so COPY of repo files works; podman pulls FROM base images itself.
+  # The recheck closes the approval→build window: the file lives in the
+  # writable workspace, so bytes approved at the prompt must not be swapped
+  # for different bytes between prompting and building — approval is of exact
+  # bytes, and SHA-256 equality of the freshly read text is the gate.
   #
   # @param repo_dir [String]
   # @param rel_path [String] containerfile key as written in .pi-sandbox
+  # @param approved [Hash{Symbol => String}] the snapshot the request approved:
+  #   :path (as written) and :digest (SHA-256 hex of the approved bytes) — the
+  #   Plan's containerfile metadata
   # @param runner [#call(Array<String>) -> [Integer, String]] shell seam as in
   #   ensure_pulled; tests inject a fake so no podman ever runs
   # @return [String] the per-repo tag (repo_image)
   # @raise [Shotgun::Error] when the path escapes the repo, the file is
-  #   missing or unreadable, it breaks the contract (the message names the
-  #   expectation, e.g. "sandbox/Containerfile: must run as user 'dev' with
-  #   uid/gid 65535 (found: USER app)"), or the build fails
-  def self.build(repo_dir, rel_path, runner: method(:shell))
-    abs = preflight(repo_dir, rel_path)
+  #   missing or unreadable, the bytes changed since approval, it breaks the
+  #   contract (the message names the expectation, e.g. "sandbox/Containerfile:
+  #   must run as user 'dev' with uid/gid 65535 (found: USER app)"), or the
+  #   build fails
+  def self.build(repo_dir, rel_path, approved:, runner: method(:shell))
+    abs = resolve_containerfile(repo_dir, rel_path)
+    text = read_containerfile(abs, rel_path)
+    if approved[:path] != rel_path || digest(text) != approved[:digest]
+      raise Shotgun::Error, "#{rel_path}: containerfile changed since approval — " \
+                            "run shotgun again to review the new content"
+    end
+    validate_contract(text, path: rel_path)
+
     tag = repo_image(repo_dir)
     status, err = runner.(["podman", "build", "-t", tag, "-f", abs, repo_dir])
     raise Shotgun::Error, "failed to build #{rel_path}: #{err.strip}" unless status.zero?
@@ -78,30 +95,67 @@ class Shotgun::Images
     tag
   end
 
-  # Static contract check only: resolves and reads the Containerfile and
-  # validates its text, building nothing. A preflight, not proof — it sees
-  # instructions, not the built image's actual filesystem ids: a `USER dev`
-  # whose own adduser line maps dev to a different uid still passes. The
-  # dry run (SHOTGUN_NO_LAUNCH) uses this plus repo_image to plan a build
-  # without running podman.
+  # Reads and vets the repo Containerfile without building anything: resolves
+  # it inside the repo (containment), reads the exact bytes, hashes and
+  # contract-checks them. This one snapshot is what the approval prompt shows,
+  # what the approval record persists, and what build later rechecks against —
+  # a single read, so plan, prompt and build all speak about the same bytes.
+  # Pure host file access, no podman; the dry run's only containerfile work.
+  # A text check, not proof: it sees instructions, not the built image's
+  # actual filesystem ids — a `USER dev` whose own adduser line maps dev to a
+  # different uid still passes.
   #
   # @param repo_dir [String]  @param rel_path [String]
-  # @return [String] the resolved absolute Containerfile path
-  # @raise [Shotgun::Error] as build
-  def self.preflight(repo_dir, rel_path)
+  # @return [Hash{Symbol => String}] {path:, digest:, text:}
+  # @raise [Shotgun::Error] as build's early checks
+  def self.snapshot(repo_dir, rel_path)
     abs = resolve_containerfile(repo_dir, rel_path)
-    validate_contract(read_containerfile(abs, rel_path), path: rel_path)
-    abs
+    text = read_containerfile(abs, rel_path)
+    validate_contract(text, path: rel_path)
+    {path: rel_path, digest: digest(text), text: text}
+  end
+
+  # Stable digest of the Containerfile's exact bytes (SHA-256 hex): the
+  # approval record persists it, and build refuses to run podman when the
+  # file's digest no longer matches — any byte change re-prompts.
+  # @param text [String]
+  # @return [String] 64-char lowercase hex
+  def self.digest(text)
+    Digest::SHA256.hexdigest(text)
+  end
+
+  # The instruction lines shown on the first-approval prompt: one per logical
+  # instruction (backslash continuations joined), comment and blank lines
+  # dropped, names upcased. The user grants these exact lines.
+  # @param text [String]
+  # @return [Array<String>] e.g. ["FROM docker.io/library/alpine:3.24", "USER dev"]
+  def self.instructions(text)
+    parsed_instructions(text).map { |name, value| "#{name} #{value}".strip.gsub(/\s+/, " ") }
+  end
+
+  # Unified-diff-style change lines between the approved text and the current
+  # text: "+ ..." for lines only in the new text, "- ..." for lines only in
+  # the old one (added lines first — a plain line-set diff, not an LCS: a
+  # reorder reads as remove+add, which is honest for a byte-granular approval;
+  # the digest, not the diff, is what gets approved). Empty when the texts'
+  # lines match.
+  # @param old_text [String] the approved bytes  @param new_text [String] the current bytes
+  # @return [Array<String>]
+  def self.changes(old_text, new_text)
+    added = line_delta(new_text, old_text).map { |line| "+ #{line}" }
+    removed = line_delta(old_text, new_text).map { |line| "- #{line}" }
+    added + removed
   end
 
   # Checks the image contract against the Containerfile text. Pure and cheap,
   # so the scaffold (slice 04) can verify its template with the same check.
-  # Effective-value based: only the LAST USER/WORKDIR/ENTRYPOINT instruction
-  # counts — an earlier directive or a comment mentioning one proves nothing,
-  # and later stages override earlier ones. WORKDIR accumulates (relative
-  # entries join the previous workdir), so the check resolves to the final
-  # directory. Text limits it honestly: "USER dev" is matched by name/number,
-  # not by what the adduser line actually assigned.
+  # Effective-value based, stage-aware: each FROM resets the tracked values,
+  # because only the LAST stage's USER/WORKDIR/ENTRYPOINT reach the image the
+  # launcher runs — an earlier stage's directive (or a comment mentioning one)
+  # proves nothing about the final image. WORKDIR accumulates within a stage
+  # (relative entries join the previous workdir), so the check resolves to the
+  # final directory. Text limits it honestly: "USER dev" is matched by
+  # name/number, not by what the adduser line actually assigned.
   #
   # @param text [String] the Containerfile content
   # @param path [String] the path as written, for error messages
@@ -109,8 +163,13 @@ class Shotgun::Images
   # @raise [Shotgun::Error] naming the broken expectation
   def self.validate_contract(text, path:)
     user = workdir = entrypoint = nil
-    instructions(text).each do |name, value|
+    parsed_instructions(text).each do |name, value|
       case name
+      when "FROM"
+        # a FROM starts a new stage built from its base image: whatever an
+        # earlier stage set says nothing about the image that actually runs,
+        # so only the final stage's values must satisfy the contract
+        user = workdir = entrypoint = nil
       when "USER" then user = value
       when "WORKDIR" then workdir = effective_workdir(workdir, value)
       when "ENTRYPOINT" then entrypoint = value
@@ -178,10 +237,11 @@ class Shotgun::Images
   end
 
   # Splits the text into logical [instruction, value] pairs: backslash
-  # continuations are joined, comment-only and blank lines are dropped.
+  # continuations are joined, comment-only and blank lines are dropped. The
+  # pair form the contract check and the prompt-line form build on.
   # @param text [String]
   # @return [Array<Array<String>>] [UPCASED instruction, value]
-  def self.instructions(text)
+  def self.parsed_instructions(text)
     out = []
     buffer = nil
     text.each_line do |line|
@@ -200,6 +260,18 @@ class Shotgun::Images
     end
     out
   end
+
+  # Lines of text absent from other, duplicates counted: the raw material of
+  # the +/- change report.
+  # @param text [String]  @param other [String]
+  # @return [Array<String>]
+  def self.line_delta(text, other)
+    counts = other.to_s.lines(chomp: true).tally
+    text.to_s.lines(chomp: true).reject do |line|
+      (counts[line] || 0).positive? && (counts[line] -= 1)
+    end
+  end
+  private_class_method :line_delta
 
   # Relative WORKDIR entries join the previous one, absolute ones replace it.
   # @param current [String, nil]  @param value [String]

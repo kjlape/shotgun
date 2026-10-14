@@ -3,14 +3,16 @@ require_relative "error"
 # request: the Approval::Request to approve before launch, nil when there is none
 # session: git mode's Session.new_record, written by the CLI before launch; nil without git
 # image: the image every profile argv runs — the .pi-sandbox image key, or the
-#   per-repo tag built from its containerfile key; nil (default image) without
+#   per-repo tag derived from its containerfile key; nil (default image) without
 #   either. Explicit metadata so the CLI pulls it without reverse-parsing argv.
-# containerfile: the .pi-sandbox containerfile key (repo-relative path) the
-#   image was built from; nil without one. Additive metadata for the approval
-#   slice (03), which moves the build after the approval — the CLI must not
-#   recover it by parsing argv.
+# containerfile: when .pi-sandbox grants one, the exact-bytes snapshot the
+#   approval covers — {path:, digest:, text:} (Images.snapshot); nil without
+#   one. The CLI builds from it after Approval.check, and Images.build refuses
+#   to run podman when the file's bytes no longer hash to :digest.
+# repo_dir: the repo the plan is for, expanded — the repo-root build context
+#   Images.build needs after approval.
 Plan = Struct.new(:profile, :argv, :summary, :request, :session, :image, :containerfile,
-                  keyword_init: true)
+                  :repo_dir, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → Profile.detect → Override.load → Override.resolve
@@ -30,35 +32,38 @@ class Shotgun::Plan
   # returned on the Plan for the CLI's pre-launch pull (Images.ensure_pulled).
   # It is not approval-gated.
   # A .pi-sandbox `containerfile` key instead builds a per-repo image from a
-  # Containerfile in the repo (Images.build, which checks the image contract
-  # first) and slots the resulting tag in exactly the same places, with an
-  # `image: <tag> (built from <key>)` summary line. A build failure raises
-  # Shotgun::Error — no launch, no partial state. The build is approval-gated
-  # in slice 03; until then it runs here, and the CLI passes DRY_RUN_BUILD
-  # under SHOTGUN_NO_LAUNCH so planning stays side-effect-free.
+  # Containerfile in the repo. Planning stays podman-free: the Containerfile
+  # is resolved inside the repo, its exact bytes hashed and contract-checked
+  # (Images.snapshot — a broken file fails here, before any prompt), and the
+  # deterministic per-repo tag (Images.repo_image) slots into argv and the
+  # `image: <tag> (built from <key>)` summary line exactly like a named image.
+  # Nothing is built: the snapshot rides on the request and the Plan, and the
+  # ordering is request → approve → build → launch — the CLI approves the
+  # request (Approval.check) and only then builds, rechecking the bytes
+  # against the snapshot immediately before podman runs (Images.build).
   # Ended, undelivered session records add a notice right after the profile
   # line, whether or not git = true is still set: records from earlier git
   # sessions still hold work.
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
-  # @param build [#call(String, String) -> String] the containerfile build
-  #   seam: (repo_dir, rel_path) → image tag. Defaults to Images.build; tests
-  #   stub it, and the dry run passes DRY_RUN_BUILD.
   # @return [Plan]
-  # @raise [Shotgun::Error] on any validation failure, or from the build
-  def self.for(repo_dir, args, running: -> { Shotgun::Session.running_ids },
-               build: DEFAULT_BUILD)
+  # @raise [Shotgun::Error] on any validation failure — including a
+  #   Containerfile that escapes the repo, can't be read, or breaks the image
+  #   contract
+  def self.for(repo_dir, args, running: -> { Shotgun::Session.running_ids })
     facts = Shotgun::Scan.repo_facts(repo_dir)
     Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
     detected = Shotgun::Profile.detect(facts)
     profile, raw_paths = Shotgun::Override.resolve(detected, override)
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
+    abs = File.expand_path(repo_dir)
+    containerfile = override.containerfile && Shotgun::Images.snapshot(abs, override.containerfile)
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
-                                                  hosts: extra_paths, git: override.git)
+                                                  hosts: extra_paths, git: override.git,
+                                                  containerfile: containerfile)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     forward = Shotgun::Harness.forwarding(Shotgun::Harness::AGENT)
-    abs = File.expand_path(repo_dir)
     if override.git
       git_mount = Shotgun::GitDir.mount(abs, root: "/host")
       git_mount &&= [*git_mount, "ro,z"]
@@ -75,8 +80,10 @@ class Shotgun::Plan
       command = args
     end
 
-    # build before argv construction: every profile layer slots the image in
-    built_image = override.containerfile && build.(abs, override.containerfile)
+    # planning never shells out to podman: the tag the CLI will build after
+    # approval is deterministic (repo_image), so argv and summary can name it
+    # before any build happens
+    built_image = containerfile && Shotgun::Images.repo_image(abs)
 
     launch = RepoLaunch.new(
       repo_dir: abs,
@@ -133,21 +140,8 @@ class Shotgun::Plan
     ]
 
     Plan.new(profile: profile, argv: argv, summary: summary, request: request, session: session,
-             image: override.image || built_image, containerfile: override.containerfile)
+             image: override.image || built_image, containerfile: containerfile, repo_dir: abs)
   end
-
-  # The build seam Plan.for uses by default: Images.build, resolved at call
-  # time so tests and the dry run can inject their own.
-  DEFAULT_BUILD = ->(repo_dir, rel_path) { Shotgun::Images.build(repo_dir, rel_path) }
-
-  # The dry run's build seam (SHOTGUN_NO_LAUNCH): checks the Containerfile
-  # contract — a pure text check, no podman — and derives the tag a build
-  # would produce, without building. Slice 03 moves the real build after the
-  # approval and gets rid of the need for this.
-  DRY_RUN_BUILD = lambda { |repo_dir, rel_path|
-    Shotgun::Images.preflight(repo_dir, rel_path)
-    Shotgun::Images.repo_image(repo_dir)
-  }
 
   # A hint only: launch never delivers or prompts because of it.
   # @param count [Integer] > 0  @return [String]

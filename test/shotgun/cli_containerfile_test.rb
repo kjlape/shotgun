@@ -1,22 +1,68 @@
 require_relative "../test_helper"
 require "open3"
 require "fileutils"
+require "json"
+require "shellwords"
 require "tmpdir"
+require "pty"
+require "English"
 
 module Shotgun
-  # The CLI's dry run (SHOTGUN_NO_LAUNCH) must stay side-effect-free with a
-  # containerfile key: it checks the contract (pure text) and derives the
-  # tag, but never runs `podman build` — slice 03 moves the real build after
-  # the approval.
+  # Containerfile builds through the CLI. The dry run (SHOTGUN_NO_LAUNCH)
+  # stays side-effect-free — contract checked, tag derived, approval checks
+  # retained — while the real build waits behind the approval gate. Podman is
+  # replaced by a PATH shim that logs every invocation, so the tests can
+  # prove exactly which podman calls a run made: a declined, terminal-less or
+  # changed-bytes run must never reach `podman build`, and a built tag is
+  # never pulled or re-probed.
   class CliContainerfileTest < Minitest::Test
     FIXTURE = File.expand_path("../fixtures/containerfile-repo", __dir__)
+    SHIM = <<~'SH'
+      #!/bin/sh
+      echo "$*" >> "$PODMAN_LOG"
+      exit 0
+    SH
+
+    def setup
+      @tmp = File.realpath(Dir.mktmpdir)
+      @home = File.join(@tmp, "home")
+      @repo = File.join(@tmp, "repo")
+      @shim = File.join(@tmp, "bin")
+      @log = File.join(@tmp, "podman.log")
+      FileUtils.mkdir_p([@home, @repo, @shim])
+      File.write(File.join(@shim, "podman"), SHIM)
+      File.chmod(0o755, File.join(@shim, "podman"))
+      @recipe = "FROM docker.io/library/alpine:3.24\nUSER dev\nWORKDIR /workspace\n" \
+                "ENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]\n"
+      FileUtils.mkdir_p(File.join(@repo, "sandbox"))
+      File.write(File.join(@repo, "sandbox", "Containerfile"), @recipe)
+      File.write(File.join(@repo, ".pi-sandbox"), "containerfile = \"sandbox/Containerfile\"\n")
+    end
+
+    def teardown
+      FileUtils.rm_rf(@tmp)
+    end
 
     def test_dry_run_prints_the_built_from_summary_and_argv_without_building
-      out, err, status = Open3.capture3(no_launch_env, exe, "run", FIXTURE)
+      approve_in_store(File.read(File.join(FIXTURE, "sandbox", "Containerfile")), repo: FIXTURE)
+      out, err, status = Open3.capture3(dry_env, exe, "run", FIXTURE)
       assert_equal 0, status.exitstatus, err
       assert_match(/detected profile: repo\nimage: localhost\/shotgun-.+:repo \(built from sandbox\/Containerfile\)/, out)
-      refute_match(/podman build/, err)
       assert_match(/would run: .*localhost\/shotgun-.+:repo$/, err)
+      assert_empty podman_calls, "the dry run derives the tag without podman"
+    end
+
+    # approval checks are retained in the dry run: an unapproved build grant
+    # refuses, exactly like on the real path
+    def test_dry_run_refuses_an_unapproved_containerfile_without_a_terminal
+      out, err, status = Open3.capture3(dry_env, exe, "run", @repo)
+      assert_equal 2, status.exitstatus
+      assert_empty out
+      assert_match(/^shotgun: .*asks for more than the detected default/, err)
+      assert_match(/build sandbox image from: sandbox\/Containerfile \(4 instructions\)/, err)
+      assert_match(/^shotgun: not launching/, err)
+      refute_match(/would run/, err)
+      assert_empty podman_calls, "no podman side effect may follow the refusal"
     end
 
     def test_dry_run_reports_a_contract_break_instead_of_a_plan
@@ -26,17 +72,126 @@ module Shotgun
         File.write(File.join(repo, ".pi-sandbox"), "containerfile = \"sandbox/Containerfile\"\n")
         File.write(File.join(repo, "sandbox", "Containerfile"), "USER app\nWORKDIR /workspace\nENTRYPOINT [\"e\"]\n")
 
-        out, err, status = Open3.capture3(no_launch_env, exe, "run", repo)
+        out, err, status = Open3.capture3(dry_env, exe, "run", repo)
         assert_equal 2, status.exitstatus
         assert_empty out
         assert_match(/must run as user 'dev' with uid\/gid 65535 \(found: USER app\)/, err)
       end
     end
 
+    # The real path on a PTY: the prompt shows the instruction list, a yes
+    # saves the exact bytes and builds — exactly one podman build, no pull.
+    def test_first_run_prompts_builds_once_and_never_pulls
+      out, status = pty_run("y\n")
+      assert_equal 0, status.exitstatus, out
+      assert_match(/build sandbox image from: sandbox\/Containerfile \(4 instructions\)/, out)
+      assert_match(/approve and remember for this repo\? \[y\/N\]/, out)
+      record = JSON.parse(File.read(store))
+      assert_equal({"path" => "sandbox/Containerfile",
+                    "digest" => Shotgun::Images.digest(@recipe),
+                    "text" => @recipe}, record[File.realpath(@repo)]["containerfile"])
+      assert_equal 1, podman_builds
+      assert podman_calls.any? { |argv| argv.start_with?("run ") }, "the launch follows the build"
+      assert_empty podman_calls.grep(/pull/), "a built tag is never pulled"
+      assert_empty podman_calls.grep(/image exists/), "a built tag is never probed for a pull"
+    end
+
+    def test_second_unchanged_run_is_silent_and_still_builds
+      pty_run("y\n")
+      builds_before = podman_builds
+
+      _out, err, status = Open3.capture3(real_env, exe, "run", @repo)
+      assert_equal 0, status.exitstatus, err
+      refute_match(/approve and remember/, err)
+      refute_match(/build sandbox image from/, err)
+      assert_equal builds_before + 1, podman_builds, "the unchanged run still builds"
+    end
+
+    def test_edited_containerfile_reprompts_with_the_change_and_a_decline_builds_nothing
+      pty_run("y\n")
+      builds_before = podman_builds
+      File.write(File.join(@repo, "sandbox", "Containerfile"), @recipe + "RUN apk add chromium\n")
+
+      out, status = pty_run("n\n")
+      assert_equal 2, status.exitstatus, out
+      assert_match(/build sandbox image from: sandbox\/Containerfile changed since approval:/, out)
+      assert_match(/\+ RUN apk add chromium/, out)
+      assert_equal builds_before, podman_builds, "a declined change must not build"
+
+      # the changed prompt shows without a terminal, too — and still no build
+      _out, err, status = Open3.capture3(real_env, exe, "run", @repo)
+      assert_equal 2, status.exitstatus
+      assert_match(/\+ RUN apk add chromium/, err)
+      assert_equal builds_before, podman_builds
+    end
+
+    def test_changed_bytes_without_a_terminal_never_build
+      approve_in_store(@recipe)
+      File.write(File.join(@repo, "sandbox", "Containerfile"), @recipe + "RUN apk add chromium\n")
+
+      _out, err, status = Open3.capture3(real_env, exe, "run", @repo)
+      assert_equal 2, status.exitstatus
+      assert_match(/no terminal/, err)
+      assert_equal 0, podman_builds, "no build after changed bytes"
+    end
+
     private
 
-    def no_launch_env
-      {"SHOTGUN_NO_LAUNCH" => "1"}
+    # Seeds the approval store the way a prior "yes" would have: the exact
+    # bytes with their digest, keyed by the repo's real path.
+    def approve_in_store(text, repo: @repo)
+      record = {File.realpath(repo) => {"profile" => "repo", "paths" => [],
+                                        "containerfile" => {"path" => "sandbox/Containerfile",
+                                                            "digest" => Shotgun::Images.digest(text),
+                                                            "text" => text}}}
+      FileUtils.mkdir_p(File.dirname(store))
+      File.write(store, JSON.generate(record))
+    end
+
+    def store
+      File.join(@home, ".config", "shotgun", "approvals.json")
+    end
+
+    # @return [Array<String>] one entry per podman invocation, args joined
+    def podman_calls
+      File.exist?(@log) ? File.readlines(@log).map(&:chomp) : []
+    end
+
+    def podman_builds
+      podman_calls.count { |argv| argv.start_with?("build ") }
+    end
+
+    def dry_env
+      {"SHOTGUN_NO_LAUNCH" => "1", "HOME" => @home,
+       "PATH" => "#{@shim}:#{ENV.fetch("PATH")}", "PODMAN_LOG" => @log}
+    end
+
+    def real_env
+      {"HOME" => @home, "PATH" => "#{@shim}:#{ENV.fetch("PATH")}", "PODMAN_LOG" => @log}
+    end
+
+    # A real pty, so Approval.check sees input.tty? and asks; the answer is
+    # typed ahead. Stdout and stderr are both the pty, and the pty echoes the
+    # typed input, so callers match with regexes. The child's exit status
+    # comes from reaping it here (PTY.spawn does not wait in block form).
+    # (PTY.spawn takes no env hash here, hence the sh -c wrapper.)
+    def pty_run(answer)
+      command = "cd #{Shellwords.escape(@repo)} && HOME=#{Shellwords.escape(@home)} " \
+                "PATH=#{Shellwords.escape("#{@shim}:#{ENV.fetch('PATH')}")} " \
+                "PODMAN_LOG=#{Shellwords.escape(@log)} " \
+                "exec #{Shellwords.escape(exe)} run #{Shellwords.escape(@repo)}"
+      out = +""
+      PTY.spawn("/bin/sh", "-c", command) do |r, w, pid|
+        w.write(answer)
+        w.close
+        begin
+          loop { out << r.readpartial(4096) }
+        rescue Errno::EIO, EOFError
+          nil
+        end
+        @pty_status = Process.waitpid2(pid)[1]
+      end
+      [out.gsub("\r\n", "\n"), @pty_status]
     end
 
     def exe

@@ -96,28 +96,36 @@ module Shotgun
     end
 
     def self.plan_for(repo_dir, args)
-      # SHOTGUN_NO_LAUNCH stays a side-effect-free dry run: derive the
-      # containerfile image's tag (and check its contract) without building.
-      if ENV["SHOTGUN_NO_LAUNCH"]
-        Shotgun::Plan.for(repo_dir, args, build: Shotgun::Plan::DRY_RUN_BUILD)
-      else
-        Shotgun::Plan.for(repo_dir, args)
-      end
+      # Planning is podman-free by construction: the containerfile snapshot is
+      # hashed and contract-checked with file reads only, so SHOTGUN_NO_LAUNCH
+      # needs no special plan path — the dry run skips podman entirely in
+      # launch_plan, while approval checks (above) still apply.
+      Shotgun::Plan.for(repo_dir, args)
     rescue Shotgun::Error => e
       usage_error(e.message)
       nil
     end
 
-    # Pulls the plan's named image (if any) after approval and before anything
-    # else runs, so a failed pull never follows an unapproved prompt or writes
-    # session state. SHOTGUN_NO_LAUNCH stays a no-podman-side-effect dry run:
-    # skip the pull along with the launch.
-    # Writes git mode's session record first (after approval, and under
+    # Builds the plan's per-repo image from the approved Containerfile snapshot
+    # — a named image is pulled instead, and a built tag is never pulled (the
+    # build just made it; ensure_pulled on it could only fail). Runs after
+    # approval and before anything else writes state, so a failed or declined
+    # build never follows an unapproved prompt or leaves a session record
+    # behind; Images.build rechecks the exact approved bytes immediately
+    # before podman runs, so bytes approved are bytes built.
+    # SHOTGUN_NO_LAUNCH stays a no-podman dry run: no pull, no build, no
+    # launch. Writes git mode's session record after the build (and under
     # SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must know about
     # every session volume a launch could have put commits in.
     def self.launch_plan(plan)
       unless ENV["SHOTGUN_NO_LAUNCH"]
-        Shotgun::Images.ensure_pulled(plan.image)
+        if plan.containerfile
+          Shotgun::Images.build(plan.repo_dir, plan.containerfile[:path],
+                                approved: {path: plan.containerfile[:path],
+                                           digest: plan.containerfile[:digest]})
+        else
+          Shotgun::Images.ensure_pulled(plan.image)
+        end
       end
       if (record = plan.session)
         Shotgun::Session.write(Shotgun::Session.dir(record["repo"]), record)
