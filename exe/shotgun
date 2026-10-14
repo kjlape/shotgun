@@ -112,7 +112,8 @@ module Shotgun
     # approval and before anything else writes state, so a failed or declined
     # build never follows an unapproved prompt or leaves a session record
     # behind; Images.build rechecks the exact approved bytes immediately
-    # before podman runs, so bytes approved are bytes built.
+    # before podman runs and feeds podman a private copy of them, so bytes
+    # approved are bytes built.
     # SHOTGUN_NO_LAUNCH stays a no-podman dry run: no pull, no build, no
     # launch. Writes git mode's session record after the build (and under
     # SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must know about

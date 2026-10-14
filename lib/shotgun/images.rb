@@ -3,6 +3,7 @@ require_relative "launch"
 require_relative "slug"
 require "digest"
 require "open3"
+require "tempfile"
 
 class Shotgun::Images
   # The image contract every repo Containerfile must satisfy: the sandbox
@@ -61,10 +62,15 @@ class Shotgun::Images
   # instead of a podman error — and rechecks the exact bytes against the
   # approved snapshot immediately before podman runs. The context is the repo
   # root so COPY of repo files works; podman pulls FROM base images itself.
-  # The recheck closes the approval→build window: the file lives in the
-  # writable workspace, so bytes approved at the prompt must not be swapped
-  # for different bytes between prompting and building — approval is of exact
-  # bytes, and SHA-256 equality of the freshly read text is the gate.
+  # The recheck catches a stale plan — the file lives in the writable
+  # workspace, so bytes approved at the prompt may no longer match disk — but
+  # a digest check of a writable path cannot by itself close the window to
+  # podman's own read of that path: the recipe could be edited between the
+  # check and podman opening it. So the build never hands podman the
+  # writable original — the validated bytes are copied to a private 0600
+  # tempfile outside the repo, and that copy is what podman reads. Approval
+  # is of exact bytes, and bytes approved are the bytes built, whatever
+  # happens to the original afterwards (the next run's recheck re-prompts).
   #
   # @param repo_dir [String]
   # @param rel_path [String] containerfile key as written in .pi-sandbox
@@ -89,10 +95,23 @@ class Shotgun::Images
     validate_contract(text, path: rel_path)
 
     tag = repo_image(repo_dir)
-    status, err = runner.(["podman", "build", "-t", tag, "-f", abs, repo_dir])
-    raise Shotgun::Error, "failed to build #{rel_path}: #{err.strip}" unless status.zero?
+    # The private copy podman reads instead of the writable original (see
+    # above): a Tempfile — 0600 by construction, outside the repo — flushed by
+    # close before podman opens the path, and unlinked on every exit: success,
+    # failed build, anything raised in between. The original is left as-is;
+    # the context stays the repo root.
+    file = Tempfile.new("shotgun-containerfile-")
+    begin
+      file.write(text)
+      file.close
+      status, err = runner.(["podman", "build", "-t", tag, "-f", file.path, repo_dir])
+      raise Shotgun::Error, "failed to build #{rel_path}: #{err.strip}" unless status.zero?
 
-    tag
+      tag
+    ensure
+      file.close unless file.closed?
+      file.unlink
+    end
   end
 
   # Reads and vets the repo Containerfile without building anything: resolves
@@ -135,16 +154,24 @@ class Shotgun::Images
 
   # Unified-diff-style change lines between the approved text and the current
   # text: "+ ..." for lines only in the new text, "- ..." for lines only in
-  # the old one (added lines first — a plain line-set diff, not an LCS: a
-  # reorder reads as remove+add, which is honest for a byte-granular approval;
-  # the digest, not the diff, is what gets approved). Empty when the texts'
-  # lines match.
+  # the old one (added lines first — a multiset line diff, not an LCS: it only
+  # has to be honest, never minimal, since the digest, not the diff, is what
+  # gets approved). A pure reorder — same lines, different order — would read
+  # as no change under that diff, and RUN order is behavior, so when the
+  # multiset diff comes back empty while the texts still differ the report is
+  # conservative instead: every new line as "+", every old line as "-", so a
+  # swap of instructions can never present as an unchanged file.
   # @param old_text [String] the approved bytes  @param new_text [String] the current bytes
-  # @return [Array<String>]
+  # @return [Array<String>] empty only when the texts are equal
   def self.changes(old_text, new_text)
     added = line_delta(new_text, old_text).map { |line| "+ #{line}" }
     removed = line_delta(old_text, new_text).map { |line| "- #{line}" }
-    added + removed
+    return added + removed unless added.empty? && removed.empty?
+    return [] if old_text == new_text
+
+    # a reorder the multiset diff cannot see: render both sides whole
+    new_text.to_s.lines(chomp: true).map { |line| "+ #{line}" } +
+      old_text.to_s.lines(chomp: true).map { |line| "- #{line}" }
   end
 
   # Checks the image contract against the Containerfile text. Pure and cheap,
@@ -237,19 +264,25 @@ class Shotgun::Images
   end
 
   # Splits the text into logical [instruction, value] pairs: backslash
-  # continuations are joined, comment-only and blank lines are dropped. The
-  # pair form the contract check and the prompt-line form build on.
+  # continuations are joined — the marker is checked on the raw line and only
+  # then stripped from the fragment, so a continuation may itself end in a
+  # marker without ending the instruction early (a three-line RUN is one
+  # instruction) — comment-only and blank lines are dropped. The pair form the
+  # contract check and the prompt-line form build on.
   # @param text [String]
   # @return [Array<Array<String>>] [UPCASED instruction, value]
   def self.parsed_instructions(text)
     out = []
     buffer = nil
-    text.each_line do |line|
-      line = line.sub(/\r?\n\z/, "")
-      # the trailing backslash sits at the end of the previous fragment, the
-      # continuation may end one too
-      buffer = buffer ? "#{buffer.sub(/\\\z/, '')} #{line.sub(/\\\z/, '')}" : line
-      next if buffer.end_with?("\\")
+    text.each_line do |raw|
+      line = raw.sub(/\r?\n\z/, "")
+      # a trailing backslash continues the instruction onto the next line; it
+      # is dropped from the fragment but remembered across it, so an
+      # instruction may span any number of continuation lines
+      continuing = line.end_with?("\\")
+      fragment = line.sub(/\\\z/, "")
+      buffer = buffer ? "#{buffer} #{fragment}" : fragment
+      next if continuing
 
       stripped = buffer.strip
       buffer = nil

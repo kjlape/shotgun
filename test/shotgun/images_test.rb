@@ -56,28 +56,68 @@ class Shotgun::ImagesTest < Minitest::Test
     assert_match(/\Alocalhost\/shotgun-.+:repo\z/, Shotgun::Images.repo_image(a))
   end
 
-  def test_build_invokes_the_runner_with_podman_build_and_returns_the_tag
+  # Podman builds from a private copy of the approved bytes, never from the
+  # writable original: -f points at a 0600 tempfile outside the repo, its
+  # content is the exact validated text, the context stays the repo root, and
+  # the copy is gone when build returns.
+  def test_build_feeds_podman_a_private_copy_of_the_approved_bytes
     Dir.mktmpdir do |tmp|
       repo = File.join(File.realpath(tmp), "repo")
       FileUtils.mkdir_p(File.join(repo, "sandbox"))
-      File.write(File.join(repo, "sandbox", "Containerfile"), contract_recipe)
+      original = File.join(repo, "sandbox", "Containerfile")
+      File.write(original, contract_recipe)
       calls = []
-      runner = ->(argv) { calls << argv; [0, ""] }
+      reads = []
+      modes = []
+      runner = ->(argv) {
+        calls << argv
+        reads << File.read(argv[5])
+        modes << File.stat(argv[5]).mode
+        [0, ""]
+      }
 
       tag = Shotgun::Images.build(repo, "sandbox/Containerfile", approved: approved(contract_recipe), runner: runner)
 
       assert_equal Shotgun::Images.repo_image(repo), tag
-      assert_equal [["podman", "build", "-t", tag, "-f",
-                     File.join(repo, "sandbox", "Containerfile"), repo]], calls
+      argv = calls.fetch(0)
+      assert_equal ["podman", "build", "-t", tag, "-f", argv[5], repo], argv
+      refute_equal original, argv[5], "podman must never see the writable original path"
+      refute argv[5].start_with?(File.realpath(repo) + File::SEPARATOR), "the private copy lives outside the repo"
+      assert_equal contract_recipe, reads.fetch(0), "podman reads the exact approved bytes"
+      assert_equal 0o600, modes.fetch(0) & 0o777, "the private copy is owner-only"
+      refute File.exist?(argv[5]), "the private copy is removed after the build"
+      assert_equal contract_recipe, File.read(original), "the original is left in place for the next run's recheck"
+    end
+  end
+
+  # The approval race, made deterministic: the runner (standing in for podman)
+  # rewrites the writable original between build's digest check and its own
+  # read of the -f path — podman still builds the approved bytes. The edit
+  # stays behind for the next run's recheck to catch and re-prompt.
+  def test_build_reads_the_approved_bytes_even_when_the_original_changes_under_podman
+    with_containerfile(contract_recipe) do |repo, rel|
+      original = File.join(repo, "sandbox", "Containerfile")
+      read_by_podman = nil
+      runner = ->(argv) {
+        File.write(original, "USER 0\nWORKDIR /workspace\nWORKDIR /workspace\nENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]\n")
+        read_by_podman = File.read(argv[5])
+        [0, ""]
+      }
+
+      Shotgun::Images.build(repo, rel, approved: approved(contract_recipe), runner: runner)
+      assert_equal contract_recipe, read_by_podman, "podman builds the bytes the approval covered"
+      refute_equal contract_recipe, File.read(original), "the racy edit stays for the next run's recheck to catch"
     end
   end
 
   def test_build_failure_raises_with_podmans_stderr
     with_containerfile(contract_recipe) do |repo, rel|
-      runner = ->(_argv) { [1, "layer 2/2: something went wrong"] }
+      paths = []
+      runner = ->(argv) { paths << argv[5]; [1, "layer 2/2: something went wrong"] }
       error = assert_raises(Shotgun::Error) { Shotgun::Images.build(repo, rel, approved: approved(contract_recipe), runner: runner) }
       assert_match(/failed to build #{Regexp.escape(rel)}/, error.message)
       assert_match(/something went wrong/, error.message)
+      assert paths.all? { |path| !File.exist?(path) }, "a failed build removes its private copy too"
     end
   end
 
@@ -137,6 +177,13 @@ class Shotgun::ImagesTest < Minitest::Test
                  Shotgun::Images.instructions(text)
   end
 
+  # A continuation fragment may itself end in a marker: the three-line RUN is
+  # one instruction, not a truncated two-line one plus junk.
+  def test_instructions_join_every_line_of_an_ongoing_continuation
+    text = "RUN apk add curl \\\n  --no-cache \\\n  chromium\nUSER dev\n"
+    assert_equal ["RUN apk add curl --no-cache chromium", "USER dev"], Shotgun::Images.instructions(text)
+  end
+
   def test_changes_reports_added_and_removed_instruction_lines
     old = "FROM alpine\nUSER dev\nWORKDIR /workspace\nENTRYPOINT [\"e\"]\n"
     appended = old.sub("USER dev", "RUN apk add chromium\nUSER dev")
@@ -145,6 +192,18 @@ class Shotgun::ImagesTest < Minitest::Test
     # a rewritten line shows both sides
     assert_equal ["+ USER 65535", "- USER dev"], Shotgun::Images.changes(old, old.gsub("USER dev", "USER 65535"))
     assert_empty Shotgun::Images.changes(old, old)
+  end
+
+  # A pure reorder — same lines, different order — is a behavior change (RUN
+  # order matters), so it must never read as no change: when the multiset
+  # diff comes back empty and the texts still differ, the report renders both
+  # sides whole instead of nothing.
+  def test_changes_reports_a_reorder_instead_of_nothing
+    old = "RUN echo one\nRUN echo two\nUSER dev\n"
+    swapped = "RUN echo two\nRUN echo one\nUSER dev\n"
+    assert_equal ["+ RUN echo two", "+ RUN echo one", "+ USER dev",
+                  "- RUN echo one", "- RUN echo two", "- USER dev"],
+                 Shotgun::Images.changes(old, swapped)
   end
 
   # --- build rechecks the approved bytes immediately before podman ----------
