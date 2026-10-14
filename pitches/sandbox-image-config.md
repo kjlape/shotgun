@@ -1,8 +1,8 @@
 ---
-status: in_progress
+status: completed
 pitched: 2026-09-28
 started: 2026-09-28
-completed: ~
+completed: 2026-10-14
 audited: ~
 slices: slices/sandbox-image-config/
 ---
