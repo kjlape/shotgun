@@ -51,7 +51,7 @@ class Shotgun::ComposeIntegrationTest < Minitest::Test
           web:
             image: "docker.io/library/busybox:latest"
             command: ["httpd", "-f", "-p", "80"]
-            volumes: ["#{ENV.fetch("HOME")}/.ssh:/etc/leak:ro"]
+            volumes: ["#{SHOTGUN_REAL_HOME}/.ssh:/etc/leak:ro"]
       YML
 
       # the host path does not exist inside the sandbox: compose must fail to

@@ -7,3 +7,21 @@ require "shotgun"
 # would change what they build. Subprocesses, including exe/shotgun, inherit it.
 ENV["GIT_CONFIG_GLOBAL"] = File::NULL
 ENV["GIT_CONFIG_NOSYSTEM"] = "1"
+
+# Every launch, dry runs included, records the repo's profile in
+# ~/.config/shotgun/approvals.json (Approval.check), so a test that runs
+# exe/shotgun under the real HOME would write to the user's own store. Point
+# HOME at a throwaway dir for the whole run (tests that need a specific HOME
+# still set their own). Rootless podman keeps its image/volume store and
+# config under $XDG_DATA_HOME/$XDG_CONFIG_HOME, falling back to $HOME, so pin
+# those to the real ones first: integration tests keep the prebuilt image.
+# SHOTGUN_REAL_HOME is for tests that need a path that exists on the host
+# but not in the sandbox (the user's own ~/.ssh), never for writing.
+require "tmpdir"
+require "fileutils"
+SHOTGUN_REAL_HOME = ENV.fetch("HOME").dup.freeze
+ENV["XDG_DATA_HOME"] = File.join(SHOTGUN_REAL_HOME, ".local", "share") if ENV["XDG_DATA_HOME"].to_s.empty?
+ENV["XDG_CONFIG_HOME"] = File.join(SHOTGUN_REAL_HOME, ".config") if ENV["XDG_CONFIG_HOME"].to_s.empty?
+test_home = Dir.mktmpdir("shotgun-test-home")
+ENV["HOME"] = test_home
+Minitest.after_run { FileUtils.rm_rf(test_home) }
