@@ -125,6 +125,49 @@ class Shotgun::ScaffoldTest < Minitest::Test
     end
   end
 
+  # The config write would clobber a Containerfile written to the config's own
+  # path (and leave TOML where a recipe belongs), so every spelling of that path
+  # is refused before anything is written.
+  CONFIG_ALIASES = [".pi-sandbox", "sandbox/../.pi-sandbox", "./.pi-sandbox"].freeze
+
+  def test_run_refuses_a_target_that_is_the_config_file_and_writes_nothing
+    CONFIG_ALIASES.each do |rel|
+      Dir.mktmpdir do |tmp|
+        repo = repo_in(tmp)
+        error = assert_raises(Shotgun::Error, rel) { Shotgun::Scaffold.run(repo, rel_path: rel) }
+        assert_match(/config/, error.message, rel)
+        assert_includes error.message, ".pi-sandbox", rel
+        assert_empty Dir.children(repo), "nothing created for #{rel}"
+      end
+    end
+  end
+
+  def test_run_refuses_a_target_that_is_the_config_file_and_keeps_its_bytes
+    CONFIG_ALIASES.each do |rel|
+      Dir.mktmpdir do |tmp|
+        repo = repo_in(tmp)
+        config = "profile = \"repo\"\n# keep me\n"
+        File.write(File.join(repo, ".pi-sandbox"), config)
+        error = assert_raises(Shotgun::Error, rel) { Shotgun::Scaffold.run(repo, rel_path: rel) }
+        assert_match(/config/, error.message, rel)
+        assert_equal config, File.read(File.join(repo, ".pi-sandbox")), rel
+        assert_equal [".pi-sandbox"], Dir.children(repo), "nothing else created for #{rel}"
+      end
+    end
+  end
+
+  def test_run_refuses_a_target_that_is_a_symlink_to_the_config_file
+    Dir.mktmpdir do |tmp|
+      repo = repo_in(tmp)
+      config = "profile = \"repo\"\n"
+      File.write(File.join(repo, ".pi-sandbox"), config)
+      File.symlink(".pi-sandbox", File.join(repo, "alias"))
+      error = assert_raises(Shotgun::Error) { Shotgun::Scaffold.run(repo, rel_path: "alias") }
+      assert_includes error.message, ".pi-sandbox"
+      assert_equal config, File.read(File.join(repo, ".pi-sandbox"))
+    end
+  end
+
   def test_run_refuses_an_image_key_and_writes_nothing
     Dir.mktmpdir do |tmp|
       repo = repo_in(tmp)
