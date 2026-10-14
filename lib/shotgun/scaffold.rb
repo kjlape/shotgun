@@ -2,6 +2,7 @@ require_relative "error"
 require_relative "images"
 require_relative "override"
 require "fileutils"
+require "toml-rb"
 
 class Shotgun::Scaffold
   # Where the scaffolded Containerfile lands unless the CLI's --file says
@@ -168,15 +169,20 @@ CONF
   # The config edit is line-preserving: existing profile/paths/git lines and
   # comments stay put, and only an empty-string `image`/`containerfile` line
   # (which Override.load reads as unset, but a TOML duplicate key would be) is
-  # replaced or dropped.
+  # replaced or dropped — in every one-line spelling of that key (see
+  # EMPTY_KEY_LINE). A config whose empty value the line editor can't match is
+  # refused outright by verify_config, which parses the generated text before
+  # the first write, so a scaffold either edits the config correctly or not at
+  # all.
   # @param repo_dir [String] the repo to scaffold in
   # @param rel_path [String] target Containerfile path, repo-relative
   # @return [String] the rel_path as written into the config
   # @raise [Shotgun::Error] when the repo directory is missing, the target
   #   path escapes the repo (including through a symlinked parent), the target
-  #   already exists (never overwritten — a dangling symlink counts), or
+  #   already exists (never overwritten — a dangling symlink counts),
   #   .pi-sandbox is malformed, a symlink out of the repo, a directory, or
-  #   already sets image or containerfile (mutual exclusion)
+  #   already sets image or containerfile (mutual exclusion), or the edit
+  #   scaffold would make doesn't read back as a valid, conflict-free config
   def self.run(repo_dir, rel_path: DEFAULT_REL_PATH)
     root = repo_root(repo_dir)
     rel = check_rel(rel_path)
@@ -213,12 +219,16 @@ CONF
       raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: containerfile is already set (#{override.containerfile}) — remove it first"
     end
 
+    existing = File.file?(config_path) ? File.read(config_path) : nil
     new_config =
-      if File.file?(config_path)
-        upsert_config_line(File.read(config_path), rel)
+      if existing
+        upsert_config_line(existing, rel)
       else
         "#{toml_key("containerfile", rel)}\n"
       end
+    # before the Containerfile lands, so a config scaffold can't edit safely
+    # costs the repo nothing at all
+    verify_config(existing, new_config, rel)
 
     write_all(root, target, rel, config_path, new_config)
     rel
@@ -267,33 +277,119 @@ CONF
   end
   private_class_method :resolve_target
 
+  # Every one-line spelling of an empty image/containerfile value that TOML
+  # allows: the key may be bare, double-quoted or single-quoted (TOML's three
+  # key forms), the value an empty basic (`""`), literal (`''`) or single-line
+  # multi-line (`""""""`, `''''''`) string, with any spacing around `=` and an
+  # optional trailing comment. Every one of these loads as *unset*
+  # (Override.string_key) yet still owns the key name, so appending a second
+  # one is a TOML duplicate key — the escape this fixes: a scanner that only
+  # recognized the bare `""` spelling corrupted .pi-sandbox *after* it had
+  # already written the Containerfile.
+  EMPTY_KEY_LINE = /\A
+                   (?<indent>[ \t]*)
+                   (?<key>"image"|"containerfile"|'image'|'containerfile'|image|containerfile)
+                   (?<eq>[ \t]*=[ \t]*)
+                   (?<empty>"{6}|'{6}|"{2}|'{2})
+                   (?<tail>[ \t]*(?:\#[^\n]*)?)
+                   \z/x
+
   # Rewrites only the empty-string image/containerfile lines of an existing
   # config (Override.load reads those as unset, but leaving them in place
   # would make the appended key a TOML duplicate) and appends the containerfile
-  # line. Everything else — profile/paths/git, comments, order — is kept.
+  # line. Everything else — profile/paths/git, comments, order, and each key's
+  # own spelling and spacing — is kept. A value that spans lines is not a line
+  # this scanner can rewrite, so it stays untouched and verify_config refuses
+  # the edit outright rather than writing a duplicate key.
   # @param text [String] current .pi-sandbox content  @param rel [String]
   # @return [String] the new content, always carrying the containerfile key
-  # @raise [Shotgun::Error] when a nonempty image/containerfile line is found
-  #   (run's callers refuse first; this is the belt to the braces)
   def self.upsert_config_line(text, rel)
-    empty = /\A([ \t]*)(image|containerfile)([ \t]*=[ \t]*)(""|'')[ \t]*(#[^\n]*)?\z/
-    replaced = false
+    placed = false
     body = text.lines.map do |line|
-      match = empty.match(line.chomp)
+      match = EMPTY_KEY_LINE.match(line.chomp)
       next line unless match
 
-      if match[2] == "containerfile"
-        replaced = true
-        "#{match[1]}containerfile#{match[3]}#{toml_quote(rel)}#{match[5] ? " #{match[5]}" : ""}\n"
+      if bare_key(match[:key]) == "containerfile"
+        placed = true
+        "#{match[:indent]}#{match[:key]}#{match[:eq]}#{toml_quote(rel)}#{match[:tail]}\n"
       else
         # drop `image = ""` but keep its comment, if it had one
-        match[5] ? "#{match[5]}\n" : ""
+        comment = match[:tail].to_s[/#[^\n]*/]
+        comment ? "#{match[:indent]}#{comment}\n" : ""
       end
     end.join
     body = "#{body}\n" unless body.empty? || body.end_with?("\n")
-    replaced ? body : "#{body}#{toml_key("containerfile", rel)}\n"
+    placed ? body : "#{body}#{toml_key("containerfile", rel)}\n"
   end
   private_class_method :upsert_config_line
+
+  # @param key [String] a matched key token, quoted or bare
+  # @return [String] the key name it spells
+  def self.bare_key(key)
+    key.delete('"\'')
+  end
+  private_class_method :bare_key
+
+  # Checks the config `run` is about to write against the one already in the
+  # repo, key for key, before either lands on disk. TOML forbids duplicate keys
+  # and the line scanner only knows the spellings in EMPTY_KEY_LINE, so an
+  # empty containerfile value it can't match (a multi-line string, say) would
+  # otherwise become exactly the duplicate key that used to corrupt the config
+  # mid-scaffold. Re-parsing catches that by semantics rather than text:
+  # containerfile must read back as the path scaffold set, image must not be
+  # set, and every other key must hold the value it had before — which also
+  # catches a rewrite that reached inside a multi-line string value and edited
+  # the line living in it. Anything else is a safe refusal with the repo
+  # untouched: no directory, no Containerfile, no config write.
+  # @param old_text [String, nil] the config being edited, nil when creating it
+  # @param new_text [String] the generated config
+  # @param rel [String] the containerfile path scaffold is setting
+  # @return [void]
+  # @raise [Shotgun::Error] naming .pi-sandbox when the generated config isn't a
+  #   valid key-for-key edit: unparseable (a duplicate key among those), a
+  #   containerfile that doesn't read back as rel, an image key left set, or any
+  #   other key changed
+  def self.verify_config(old_text, new_text, rel)
+    others = ->(keys) { keys.reject { |key, _| key == :image || key == :containerfile } }
+    before = old_text ? parse_config(old_text) : {}
+    after = parse_config(new_text)
+
+    unless after[:containerfile] == rel
+      raise Shotgun::Error,
+            "#{Shotgun::Override::FILENAME}: scaffold can't rewrite it safely — containerfile would " \
+            "read back as #{after[:containerfile].inspect} (it is set in a form scaffold doesn't edit); " \
+            "set the key by hand"
+    end
+    # an empty image line is one this scanner didn't recognize; Override.load
+    # reads it as unset and mutual exclusion stays intact, so leave it alone
+    if after[:image].is_a?(String) && !after[:image].empty?
+      raise Shotgun::Error,
+            "#{Shotgun::Override::FILENAME}: scaffold can't rewrite it safely — image would still be set " \
+            "(#{after[:image].inspect}); remove that line first"
+    end
+    return if others.(before) == others.(after)
+
+    changed = (others.(before).keys | others.(after).keys).uniq
+              .reject { |key| others.(before)[key] == others.(after)[key] }
+    raise Shotgun::Error,
+          "#{Shotgun::Override::FILENAME}: scaffold can't rewrite it safely — the edit would change " \
+          "#{changed.join(", ")}; edit the file by hand"
+  end
+  private_class_method :verify_config
+
+  # @param text [String] config content
+  # @return [Hash{Symbol => Object}] the parsed top-level keys
+  # @raise [Shotgun::Error] when the text isn't valid TOML — TomlRB reports a
+  #   duplicate key here (ValueOverwriteError), the escape the line scanner
+  #   can't see on its own
+  def self.parse_config(text)
+    TomlRB.parse(text, symbolize_keys: true)
+  rescue TomlRB::Error => e
+    raise Shotgun::Error,
+          "#{Shotgun::Override::FILENAME}: scaffold can't rewrite it safely — the result would not be " \
+          "valid TOML (#{e.message.lines.first.to_s.strip}); edit the file by hand"
+  end
+  private_class_method :parse_config
 
   # @param key [String]  @param value [String]
   # @return [String] a `key = "value"` TOML line without the newline
