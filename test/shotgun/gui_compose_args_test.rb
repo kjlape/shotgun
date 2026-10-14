@@ -28,7 +28,7 @@ class Shotgun::GuiComposeArgsTest < Minitest::Test
   def test_mounts_include_socket_and_repo_and_state
     args = Shotgun::ComposeLaunch.gui_compose_args(launch)
     mounts = args.each_cons(2).select { |f, _| f == "-v" }.map(&:last)
-    assert_includes mounts, "/home/kjlape/dev/guiapp:/workspace:Z"
+    assert_includes mounts, "/home/kjlape/dev/guiapp:/workspace:z"
     assert_includes mounts, "shotgun-guiapp-abc123:/home/dev/.pi"
     assert_includes mounts, "/run/user/1000/wayland-1:/run/user/dev/wayland-1"
   end

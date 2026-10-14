@@ -15,7 +15,7 @@ class Shotgun::LaunchTest < Minitest::Test
     args = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(launch) }
     assert_equal [
       "podman", "run", "--rm", "-i", "--userns=keep-id:uid=65535,gid=65535",
-      "-v", "/home/kjlape/dev/client:/workspace:Z",
+      "-v", "/home/kjlape/dev/client:/workspace:z",
       "-v", "shotgun-client-abc123:/home/dev/.pi",
       "-w", "/workspace",
       "localhost/shotgun-agent:latest",
@@ -50,9 +50,13 @@ class Shotgun::LaunchTest < Minitest::Test
     end
   end
 
-  def test_repo_mount_is_rw_Z
+  # shared :z, never private :Z: a private label is per container, so a
+  # second session (or a session on the main checkout while a worktree
+  # sandbox runs) would relabel the repo and cut the earlier one off
+  def test_repo_mount_is_rw_shared_label
     args = Shotgun::Launch.podman_args(launch)
-    assert_includes args, "/home/kjlape/dev/client:/workspace:Z"
+    assert_includes args, "/home/kjlape/dev/client:/workspace:z"
+    refute(args.any? { |a| a.end_with?(":Z") || a.include?(":Z,") }, "no private SELinux label")
   end
 
   def test_state_volume_mounts_at_agent_state_path
@@ -65,9 +69,9 @@ class Shotgun::LaunchTest < Minitest::Test
     joined = args.join(" ")
     refute_includes joined, "$HOME"
     refute_includes joined, "/var/run/docker.sock"
-    # exactly two mounts: repo (rw :Z) + state volume — nothing else reachable
+    # exactly two mounts: repo (rw, shared :z) + state volume — nothing else reachable
     mounts = args.each_cons(2).select { |f, _| f == "-v" }.map(&:last)
-    assert_equal ["/home/kjlape/dev/client:/workspace:Z", "shotgun-client-abc123:/home/dev/.pi"], mounts
+    assert_equal ["/home/kjlape/dev/client:/workspace:z", "shotgun-client-abc123:/home/dev/.pi"], mounts
   end
 
   def test_defaults_image
@@ -94,11 +98,11 @@ class Shotgun::LaunchTest < Minitest::Test
       "localhost/shotgun-agent:latest",
       "echo", "hi"
     ], args
-    refute(args.any? { |a| a.end_with?(":/workspace:Z") })
+    refute(args.any? { |a| a.end_with?(":/workspace:z") })
 
     # unset: today's argv
     plain = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(launch) }
-    assert_includes plain, "/home/kjlape/dev/client:/workspace:Z"
+    assert_includes plain, "/home/kjlape/dev/client:/workspace:z"
     refute_includes plain, "--label"
   end
 end

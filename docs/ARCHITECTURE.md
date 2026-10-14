@@ -97,7 +97,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 
 ## Invariants (don't break these)
 
-- The only read/write host mounts are the repo (`/workspace`, `:Z`), the named state volume (`/home/dev/.pi`), and `~/.dotdir` paths the user approved.
+- The only read/write host mounts are the repo (`/workspace`, shared SELinux label `:z`), the named state volume (`/home/dev/.pi`), and `~/.dotdir` paths the user approved.
 - In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes the session record after approval and before launch.
 - Host git reads a session volume only after `Deliver.check_clone`, and in exactly two ways: `WorkspaceStatus` reads Git-visible workspace state through a trusted, configuration-isolated temp git dir (inside `podman unshare`, writing only its own temp files), and `git fetch` uses it as upload-pack's source (`--strict`). Everything written into the host repo is written by the host user; delivery creates branches with an empty old value, so it never moves an existing one, and no session volume is mounted anywhere new.
 - No host container socket, ever. Compose talks only to the nested engine.

@@ -54,7 +54,7 @@ class Shotgun::ComposeLaunchTest < Minitest::Test
     end
     # keep-id is deliberately replaced by explicit range maps
     refute_includes args.join(" "), "keep-id"
-    assert_includes args, "/home/kjlape/dev/client:/workspace:Z"
+    assert_includes args, "/home/kjlape/dev/client:/workspace:z"
     assert_includes args, "shotgun-client-abc123:/home/dev/.pi"
   end
 
