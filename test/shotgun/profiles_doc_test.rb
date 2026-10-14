@@ -32,4 +32,15 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/not.*covered.*without any re-prompt|are \*\*not\*\* covered/, doc)
     assert_match(/no image publishing or pushing, no digest pinning/, doc)
   end
+
+  # The host-side git check must say it is host-side, what it refuses, and
+  # that the post-session half is a warning that needs shotgun to see the end.
+  def test_repo_section_documents_the_host_side_git_check_and_its_limits
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    assert_match(/checks the\s+workspace's git metadata \*\*on the host\*\*/, doc)
+    assert_match(/never runs\s+git on the repo/, doc)
+    assert_match(/`commondir` file in a main checkout's `\.git`/, doc)
+    assert_match(/the post-session warning is a warning, not a block/, doc)
+    assert_match(/The scan prunes nothing/, doc)
+  end
 end
