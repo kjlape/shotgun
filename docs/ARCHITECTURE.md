@@ -1,6 +1,6 @@
 # Architecture
 
-Shotgun turns a repo directory into one `podman run …` command, then execs it. Almost everything is pure functions that build argv arrays. Only `Runner`, `Approval` (it prompts and writes a file), `GitDir.guards` (it creates missing hooks/config), the `Session` store and `Deliver` (host git and podman, for `shotgun deliver`) touch the outside world.
+Shotgun turns a repo directory into one `podman run …` command, then execs it. Almost everything is pure functions that build argv arrays. Only `Runner`, `Approval` (it prompts and writes a file), `Images` (podman pull/build for a `.pi-sandbox` image/containerfile), `GitDir.guards` (it creates missing hooks/config), the `Session` store and `Deliver` (host git and podman, for `shotgun deliver`) touch the outside world.
 
 ## Launch pipeline
 
@@ -9,11 +9,14 @@ Shotgun turns a repo directory into one `podman run …` command, then execs it.
 ```
 Scan.repo_facts          repo files → RepoFacts (has_compose_file, has_gui_markers)
 Paths.validate_repo      refuse /, $HOME, home ancestors, protected paths
-Override.load            parse ./.pi-sandbox (TOML: profile, paths)
+Override.load            parse ./.pi-sandbox (TOML: profile, paths, git,
+                         image, containerfile)
 Profile.detect           RepoFacts → "repo" | "compose" | "gui" | "gui-compose"
 Override.resolve         a pinned profile wins over detection
 Paths.expand_and_validate  vet .pi-sandbox paths (repo-relative or ~/.dotdir only)
-Approval.request         what .pi-sandbox asks for beyond detection (or nil)
+Approval.request         what .pi-sandbox asks for beyond detection (or nil);
+                         a containerfile grant rides with its exact-bytes
+                         snapshot (Images.snapshot)
 Paths.mounts             ~/… entries → bind mounts under /home/dev
 Harness.forwarding       vetted agent config → read-only mounts
 GitDir.mount / .guards   worktree common dir; read-only hooks/config
@@ -24,7 +27,7 @@ GitDir.mount / .guards   worktree common dir; read-only hooks/config
                             sessions; silent when podman can't be asked)
 ```
 
-The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt), prints the summary, and calls `Runner.run(argv)`.
+The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt), prints the summary, and — unless `SHOTGUN_NO_LAUNCH` — pulls a named `image` (`Images.ensure_pulled`) or builds the granted `containerfile` (`Images.build`: it rechecks the approved bytes immediately before podman runs and feeds podman a private 0600 copy of them, so bytes approved are bytes built), writes git mode's session record, and calls `Runner.run(argv)`. A built tag is never pulled; the dry run (`SHOTGUN_NO_LAUNCH=1`) skips the pull/build entirely while keeping the approval check. `shotgun --help`/`-h`/`help` prints the usage line and exits 0; there is no `--plan` flag.
 
 ## Delivery (`shotgun deliver`)
 
@@ -57,7 +60,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 
 | File | Responsibility | Edit when… |
 |---|---|---|
-| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, default launch, `--yolo`, exit codes (2 usage/refusal/failed delivery, 3 launch failure) | adding flags or subcommands |
+| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `--help`, default launch, `--yolo`, exit codes (2 usage/refusal/failed delivery, 3 launch failure) | adding flags or subcommands |
 | `lib/shotgun.rb` | require list | adding a module |
 | `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
@@ -65,8 +68,9 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/override.rb` | `.pi-sandbox` parsing and validation | adding an override key |
 | `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS` | changing anything a mount can reach |
 | `lib/shotgun/approval.rb` | approval requests, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
-| `lib/shotgun/harness.rb` | vetted list of host agent config forwarded read-only (with audit notes) | forwarding new agent config |
+| `lib/shotgun/images.rb` | `.pi-sandbox` `image`/`containerfile`: `ensure_pulled` (named image, pulled if missing), `repo_image` (deterministic per-repo tag), `snapshot`/`digest`/`validate_contract` (the text-only image contract), `build` (rechecks approved bytes, builds via a 0600 tempfile copy) | changing image naming, the contract check, or podman build/pull |
 | `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config guards | git-related escapes |
+| `lib/shotgun/scaffold.rb` | `shotgun scaffold`: the contract-correct starting Containerfile (companion files embedded base64 in one template) and the line-preserving `.pi-sandbox` edit | changing the scaffolded recipe or its config edit |
 | `lib/shotgun/launch.rb` | base `repo` argv: keep-id userns, `/workspace`, state volume, `-i`/`-t` | changing base mounts or flags |
 | `lib/shotgun/compose_launch.rb` | nested-engine argv: uid/gid maps, fuse, tun, seccomp, `DOCKER_HOST`; `gui_compose_args` | nested Podman issues |
 | `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
@@ -98,7 +102,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 - No host container socket, ever. Compose talks only to the nested engine.
 - `.pi-sandbox` lives in the writable workspace, so it's untrusted. Anything beyond detection goes through `Approval`.
 - Every path, including forwarded config and symlink targets, is checked with `Paths.home_exposure` and `Paths.protected_hit`.
-- UID 65535 has to match in three places: `Launch::AGENT_UID`, `ComposeLaunch::DEV_UID`, and the Containerfile. The comment block in `compose_launch.rb` explains why.
+- UID 65535 has to match in three places: `Launch::AGENT_UID`, `ComposeLaunch::DEV_UID`, and the Containerfile — derived via `Images::UID`/`Images::GID` (which the scaffold also builds from). The comment block in `compose_launch.rb` explains why.
 - Errors are raised as `Shotgun::Error` (`lib/shotgun/error.rb`). The CLI prints them as `shotgun: <msg>`.
 
 ## Other docs

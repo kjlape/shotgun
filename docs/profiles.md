@@ -98,6 +98,80 @@ neither recovers missing storage nor cleans storage up.
 **Guarantee:** a git-mode sandbox cannot write any part of the host repo,
 working tree or git data included.
 
+## Sandbox image
+
+By default every sandbox runs the same image, `localhost/shotgun-agent:latest`
+(built from `container/` — unchanged by any of this). A repo's `.pi-sandbox`
+can point the sandbox at a different image, with **exactly one** of two keys;
+setting both is a configuration error, and omitting both keeps today's
+behavior untouched:
+
+```toml
+image = "quay.io/me/rust-dev:latest"      # run this image; pulled when missing
+containerfile = "sandbox/Containerfile"   # build a per-repo image from this file
+```
+
+### `image`: run a named image
+
+The named image is shown in the pre-launch summary and, when it is not
+already on the host, pulled before launch. It is deliberately **not**
+approval-gated: you run `shotgun` from the repo yourself, the name is printed
+on every launch, and the other `.pi-sandbox` keys are trusted-or-validated
+without prompts too. Naming an image grants no host reach a container run
+does not already have.
+
+### `containerfile`: build from a repo file
+
+The Containerfile sits in the writable workspace, so building from it is a
+capability grant — the same trust level as whitelisting host paths. The first
+launch prints the recipe's instructions and asks `[y/N]`; a yes is saved in
+`~/.config/shotgun/approvals.json` against the file's **exact bytes** (a
+SHA-256 digest), and later launches are silent — they still rebuild the
+image, but never re-ask while the bytes are unchanged. There is no caching
+policy: the build runs on every launch (only podman's own layer cache makes
+it cheap). Any byte change — an added, removed or reordered instruction —
+re-prompts with a `+`/`-` diff of the change, and declining builds nothing
+(the launch exits 2). With no terminal to ask on, a changed containerfile
+refuses the launch instead of building unreviewed instructions.
+
+The build context is the repo root, so the recipe can `COPY` repo files. The
+digest the approval covers is the Containerfile's bytes only: files the
+recipe `COPY`s and whatever its `RUN` commands download are **not** covered —
+they can change (or be changed) between approvals without any re-prompt.
+
+### The image contract
+
+Whatever the recipe builds must satisfy what the launcher expects, because
+repo-file ownership and (for compose profiles) nested-container plumbing
+depend on it: the final stage must declare `USER dev` (uid/gid 65535),
+`WORKDIR /workspace`, and `ENTRYPOINT /usr/local/bin/shotgun-entrypoint`.
+Shotgun checks these declared directives in the Containerfile text before
+any prompt or build, and refuses with the broken expectation named.
+
+This is a **text-only preflight, and a weaker guarantee than it may read**:
+it validates the declared final-stage `USER`/`WORKDIR`/`ENTRYPOINT`
+directives and nothing about the built image. It does **not** verify the
+uid/gid `dev` actually maps to (an `adduser` line could map it elsewhere),
+that the entrypoint binary exists, is executable or behaves as expected,
+metadata inherited from the base image, or any other recipe semantics — and
+there is no post-build image inspection at runtime. The approval prompt
+itself (you read the exact instructions before they ever build) is the
+control that keeps this honest.
+
+`shotgun scaffold [--file <path>]` writes a contract-correct starting
+Containerfile into the repo you are standing in and sets the `containerfile`
+key. The scaffold is the default image's recipe with the customization points
+marked (and the default image's companion files embedded), so it passes the
+contract by construction. It is pure file work: no build, no prompt, no
+approval record — the first launch treats the new file like any other
+Containerfile.
+
+**Not in this cycle:** no image publishing or pushing, no digest pinning, no
+more than one image or Containerfile per repo, and no image caching or
+pruning policy — the per-repo images shotgun builds
+(`localhost/shotgun-<repo>:repo`) are never managed, pruned or
+garbage-collected; remove them yourself with `podman rmi`.
+
 ## Forwarded agent config
 
 Whatever agent runs in the image needs its configuration, so a small vetted

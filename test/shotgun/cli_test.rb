@@ -22,6 +22,17 @@ module Shotgun
       end
     end
 
+    # --help/-h/help exit 0 and name every subcommand — the scaffold syntax
+    # from the sandbox-image-config cycle is the part the slice pins.
+    def test_help_prints_usage_naming_scaffold_and_exits_zero
+      ["--help", "-h", "help"].each do |flag|
+        out, err, status = Open3.capture3(exe, flag)
+        assert_equal 0, status.exitstatus, err
+        assert_empty err
+        assert_match(%r{shotgun scaffold \[--file <path>\]}, out)
+      end
+    end
+
     def test_detect_missing_directory_exits_nonzero
       out, err, status = Open3.capture3(exe, "detect", "/nonexistent/nope")
       refute_equal 0, status.exitstatus
