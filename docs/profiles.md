@@ -15,6 +15,10 @@ on the host.
 The git dir's `hooks/` and `config` (and `config.worktree` files, when
 `extensions.worktreeConfig` is on) are mounted read-only, as is a linked
 worktree's `.git` file, so the agent can't plant code for host git to run.
+The same goes for every submodule git dir that exists at launch under
+`.git/modules/` (nested submodules and a linked worktree's own submodules
+included), since host `git status` recurses into submodules. A submodule the
+agent adds during the session gets no such mount.
 Git inside the sandbox can still commit, but commands that write config
 (`git remote add`, `git push -u`) fail there; run them on the host.
 

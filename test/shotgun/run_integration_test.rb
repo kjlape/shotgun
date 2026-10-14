@@ -95,6 +95,48 @@ class Shotgun::RunIntegrationTest < Minitest::Test
     end
   end
 
+  # host `git status` recurses into submodules, so a submodule's git dir,
+  # nested ones included, is guarded like the top-level one
+  def test_submodule_hooks_and_config_are_read_only
+    Dir.mktmpdir do |tmp|
+      main = sandbox_repo(File.join(tmp, "client"))
+      git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"]
+      %w[deep sub].each do |name|
+        system(*git, "init", "-q", "-b", "main", File.join(tmp, name), exception: true)
+        system(*git, "-C", File.join(tmp, name), "commit", "-q", "--allow-empty", "-m", name, exception: true)
+      end
+      system(*git, "-C", File.join(tmp, "sub"), "submodule", "add", "-q", File.join(tmp, "deep"), "deep", exception: true)
+      system(*git, "-C", File.join(tmp, "sub"), "commit", "-q", "-m", "deep", exception: true)
+      system(*git, "init", "-q", "-b", "main", main, exception: true)
+      system(*git, "-C", main, "submodule", "add", "-q", File.join(tmp, "sub"), "libs/sub", exception: true)
+      system(*git, "-C", main, "submodule", "update", "-q", "--init", "--recursive", exception: true)
+      system(*git, "-C", main, "commit", "-q", "-m", "init", exception: true)
+      mods = File.join(main, ".git", "modules", "libs", "sub")
+      assert File.directory?(File.join(mods, "modules", "deep")), "nested submodule git dir exists"
+
+      script = <<~SH
+        cd /workspace/libs/sub || exit 9
+        git -c user.name=t -c user.email=t@t commit -q --allow-empty -m inside || exit 10
+        for d in /workspace/.git/modules/libs/sub /workspace/.git/modules/libs/sub/modules/deep; do
+          touch $d/hooks/post-index-change 2>/dev/null && exit 11
+          echo x >> $d/config 2>/dev/null && exit 12
+        done
+        git config core.fsmonitor 'touch /tmp/pwned' 2>/dev/null && exit 13
+        git -C deep config core.fsmonitor 'touch /tmp/pwned' 2>/dev/null && exit 14
+        exit 0
+      SH
+      out, err, status = Open3.capture3(exe, "run", main, "--", "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+      [mods, File.join(mods, "modules", "deep")].each do |dir|
+        config, = Open3.capture2("git", "config", "--file", File.join(dir, "config"), "--list")
+        refute_match(/fsmonitor/, config)
+        refute File.exist?(File.join(dir, "hooks", "post-index-change"))
+      end
+      log, = Open3.capture2("git", "-C", File.join(main, "libs", "sub"), "log", "-1", "--format=%s")
+      assert_equal "inside", log.strip
+    end
+  end
+
   # git = true: the host checkout is read-only at /host and the agent commits
   # in its own clone on shotgun/<id>, in a volume that outlives the container
   def test_git_mode_commits_land_in_the_session_volume_only

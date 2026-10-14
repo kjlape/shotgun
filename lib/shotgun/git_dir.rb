@@ -45,9 +45,10 @@ class Shotgun::GitDir
   # bound too (read-only when it is a worktree's file): a mount point can't be
   # renamed or replaced, so the agent can't swap in a git dir of its own.
   # config.worktree counts only under extensions.worktreeConfig, which the
-  # read-only config fixes. Missing hooks dirs and config files are created
+  # read-only config fixes. Each existing submodule git dir, nested ones
+  # included, gets the same hooks/config guards. Missing hooks dirs and config files are created
   # on the host first; podman can't bind a missing source. The binds carry no
-  # SELinux label: the repo's :Z or the common dir's :z already covers them.
+  # SELinux label: the repo's or the common dir's :z already covers them.
   # @param repo_dir [String] absolute repo path, after mount has validated it
   # @return [Array<Array(String, String, String)>] [host, container, options]
   #   binds, parents before children
@@ -72,18 +73,58 @@ class Shotgun::GitDir
       end
     end
 
+    guards.concat(guard_git_dir(host, container))
+    submodule_dirs(host).each do |dir|
+      guards.concat(guard_git_dir(dir, File.join(container, Shotgun::Paths.relative_to(dir, host))))
+    end
+    guards
+  end
+
+  # The read-only hooks, config and (under extensions.worktreeConfig)
+  # config.worktree binds for one git dir, creating any that are missing.
+  def self.guard_git_dir(host, container)
     FileUtils.mkdir_p(File.join(host, "hooks"))
     FileUtils.touch(File.join(host, "config"))
-    guards << [File.join(host, "hooks"), File.join(container, "hooks"), "ro"]
-    guards << [File.join(host, "config"), File.join(container, "config"), "ro"]
+    guards = [
+      [File.join(host, "hooks"), File.join(container, "hooks"), "ro"],
+      [File.join(host, "config"), File.join(container, "config"), "ro"]
+    ]
     return guards unless worktree_config?(File.join(host, "config"))
 
-    [host, *Dir.glob(File.join(host, "worktrees", "*/")).map { |d| d.chomp("/") }.sort].each do |dir|
+    [host, *worktree_dirs(host)].each do |dir|
       target = File.join(container, Shotgun::Paths.relative_to(dir, host), "config.worktree")
       FileUtils.touch(File.join(dir, "config.worktree"))
       guards << [File.join(dir, "config.worktree"), target, "ro"]
     end
     guards
+  end
+
+  def self.worktree_dirs(gitdir)
+    Dir.glob(File.join(gitdir, "worktrees", "*/")).map { |d| d.chomp("/") }.sort
+  end
+
+  # Submodule git dirs sit under the common dir's modules/ (or, for a
+  # submodule checked out in a linked worktree, that worktree's
+  # worktrees/<name>/modules/), named by the submodule's name, which may hold
+  # slashes; a submodule's own submodules nest under its modules/. All of
+  # them sit inside the writable .git or common-dir mount, and host
+  # `git status` recurses into submodules, so each needs the same guards.
+  # Symlinks are not followed: the bind would land on their target.
+  # @return [Array<String>] submodule git dirs, parents before children
+  def self.submodule_dirs(gitdir)
+    [gitdir, *worktree_dirs(gitdir)].flat_map { |dir| git_dirs_under(File.join(dir, "modules")) }
+  end
+
+  def self.git_dirs_under(dir)
+    return [] if File.symlink?(dir) || !File.directory?(dir)
+
+    Dir.children(dir).sort.flat_map do |child|
+      path = File.join(dir, child)
+      next [] if File.symlink?(path) || !File.directory?(path)
+      next git_dirs_under(path) unless File.file?(File.join(path, "HEAD")) && File.directory?(File.join(path, "objects"))
+
+      [path, *submodule_dirs(path)]
+    end
   end
 
   # @param root [String] the repo's path in the sandbox
@@ -150,5 +191,6 @@ class Shotgun::GitDir
     false
   end
 
-  private_class_method :common_dir, :worktree_config?
+  private_class_method :common_dir, :worktree_config?, :guard_git_dir, :worktree_dirs,
+                       :submodule_dirs, :git_dirs_under
 end
