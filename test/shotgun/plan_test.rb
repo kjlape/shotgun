@@ -204,7 +204,7 @@ class Shotgun::PlanTest < Minitest::Test
         assert_includes plan.argv, "#{repo}:/host:ro,z"
         assert_includes plan.argv, "#{session["volume"]}:/workspace"
         assert_includes plan.argv, "shotgun.session=#{id}"
-        refute_includes joined, ":/workspace:Z"
+        refute_includes joined, "#{repo}:/workspace"
         refute_includes joined, "/.git/hooks", "no GitDir.guards binds in git mode"
         refute_includes joined, "/.git:/workspace/.git"
         # the agent command runs after the clone setup
@@ -220,7 +220,7 @@ class Shotgun::PlanTest < Minitest::Test
         File.write(File.join(repo, ".pi-sandbox"), "git = false\n")
         plain = Shotgun::Plan.for(repo, ["echo", "hi"])
         assert_nil plain.session
-        assert_includes plain.argv, "#{repo}:/workspace:Z"
+        assert_includes plain.argv, "#{repo}:/workspace:z"
         assert_includes plain.summary, "mounting: #{repo} → /workspace"
         assert_includes plain.summary, "read-only: git hooks and config"
         assert_equal ["echo", "hi"], plain.argv.last(2)

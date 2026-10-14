@@ -16,9 +16,15 @@ class Shotgun::Launch
   KEEP_ID = "--userns=keep-id:uid=#{AGENT_UID},gid=#{AGENT_UID}"
 
   # PodmanArgs emits: podman run --rm -i [-t] --userns=keep-id:uid=65535,gid=65535
-  #   -v <repo_dir>:/workspace:Z -v <state_volume>:/home/dev/.pi
+  #   -v <repo_dir>:/workspace:z -v <state_volume>:/home/dev/.pi
   #   [-v <host>:<container>:<options> per extra mount] -w /workspace <image> <command>.
-  #   Exactly these mounts — never $HOME, never a socket. Extra mounts default
+  #   Exactly these mounts — never $HOME, never a socket. The repo gets the
+  #   shared SELinux label (:z), not the private one (:Z): a private label
+  #   belongs to one container, so a second session on the repo — or a session
+  #   on the main checkout while a worktree sandbox shares its .git — would
+  #   relabel it and cut the earlier session off. The tradeoff is that any
+  #   container may read and write the repo as far as SELinux goes; the mount list, not
+  #   the label, is what keeps other sandboxes out of it. Extra mounts default
   #   to shared :z so a whitelisted ~/.bundle stays usable by the host and
   #   other sandboxes; GitDir.guards pass their own (ro/rw, no relabel).
   #   -i always, so piped stdin and its EOF reach the command; -t only when
@@ -52,7 +58,7 @@ class Shotgun::Launch
 
   # @return [Array<String>] the /workspace (and in git mode /host) mounts and labels
   def self.workspace_args(repo, launch)
-    return ["-v", "#{repo}:/workspace:Z"] unless launch.workspace_volume
+    return ["-v", "#{repo}:/workspace:z"] unless launch.workspace_volume
 
     ["-v", "#{repo}:/host:ro,z", "-v", "#{launch.workspace_volume}:/workspace",
      *(launch.labels || {}).flat_map { |k, v| ["--label", "#{k}=#{v}"] }]

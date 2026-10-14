@@ -18,6 +18,13 @@ worktree's `.git` file, so the agent can't plant code for host git to run.
 Git inside the sandbox can still commit, but commands that write config
 (`git remote add`, `git push -u`) fail there; run them on the host.
 
+On SELinux hosts every profile mounts the repo with the shared label (`:z`),
+not a private one, so several sessions on one repo, or a session on the main
+checkout next to worktree sandboxes, can all keep using it. A private label
+would let only the most recent container in. The tradeoff is that SELinux
+doesn't keep other containers out of the repo; isolation comes from shotgun
+mounting it only into its own sandboxes.
+
 **Guarantee:** the agent cannot write outside the repo (or read `$HOME` beyond
 the vetted list below) and cannot exec against a host container engine.
 

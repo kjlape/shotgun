@@ -47,7 +47,7 @@ class Shotgun::GUILaunchTest < Minitest::Test
     args = Shotgun::GUILaunch.gui_args(launch(allow_x11: true))
     mounts = args.each_cons(2).select { |f, _| f == "-v" }.map(&:last)
     assert_equal [
-      "/home/kjlape/dev/guiapp:/workspace:Z",
+      "/home/kjlape/dev/guiapp:/workspace:z",
       "shotgun-guiapp-abc123:/home/dev/.pi",
       "/run/user/1000/wayland-1:/run/user/dev/wayland-1",
       "/tmp/.X11-unix:/tmp/.X11-unix:ro"

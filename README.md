@@ -459,7 +459,7 @@ Launch / ComposeLaunch / GUILaunch
 
 1. **Nested compose I/O:** Slightly uglier than host Docker; file watchers can be flaky across overlay. This trade is in scope.
 2. **Native GUI isolation:** The weakest profile. Wayland is a hole by design (input, clipboard, surfaces). Treat `gui` as "cannot see other repos," not "cannot pester the compositor."
-3. **SELinux:** `:Z` may bite on Fedora/RHEL-alikes. Requires `--security-opt seccomp=unconfined` on some systems.
+3. **SELinux:** mounts use the shared `:z` label so parallel sessions can share a repo. Requires `--security-opt seccomp=unconfined` on some systems.
 4. **No GPU passthrough:** Not yet. GPU access requires additional device mounting beyond current design.
 5. **Port publishing:** Nested compose publishes ports inside the parent unless explicitly published further. Use host container ports for the parent's published ports.
 6. **Agent state persistence:** Session volumes outlive sessions; shotgun doesn't clean them up. Manual cleanup of old `/home/dev/.pi` volumes if needed.
