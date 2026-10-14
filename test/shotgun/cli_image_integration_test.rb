@@ -17,6 +17,20 @@ require "English"
 class Shotgun::CliImageIntegrationTest < Minitest::Test
   include Shotgun::IntegrationTest
 
+  # The CLI runs under a temporary HOME (to isolate approvals), but the podman
+  # it drives must still use the parent's image/volume store: otherwise the
+  # prebuilt default image is invisible, builds land in a store under the
+  # tmpdir, and teardown cleans the wrong store.
+  def test_cli_podman_shares_the_parent_engine_store
+    Dir.mktmpdir do |tmp|
+      wrapper_env(tmp)
+      parent, = Open3.capture2("podman", "info", "--format", "{{.Store.GraphRoot}}")
+      child, = Open3.capture2(env, File.join(@shim, "podman"), "info", "--format", "{{.Store.GraphRoot}}")
+      refute_empty parent.strip
+      assert_equal parent.strip, child.strip
+    end
+  end
+
   def test_named_local_image_launches_without_pulling
     Dir.mktmpdir do |tmp|
       repo = sandbox_repo(File.join(File.realpath(tmp), "repo"))
@@ -45,6 +59,7 @@ class Shotgun::CliImageIntegrationTest < Minitest::Test
       assert_match(/created sandbox\/Containerfile/, out)
       assert_match(/containerfile = "sandbox\/Containerfile"/, File.read(File.join(repo, ".pi-sandbox")))
 
+      register_built_image(repo)
       out, status = pty_run(repo, "y\n", "--", "sh", "-c", "whoami && id -u")
       assert_equal 0, status.exitstatus, out
       assert_match(/build sandbox image from: sandbox\/Containerfile \(\d+ instructions\)/, out)
@@ -59,7 +74,6 @@ class Shotgun::CliImageIntegrationTest < Minitest::Test
       assert_equal 1, podman_builds, out
       assert podman_calls.any? { |argv| argv.start_with?("run ") }, out
       assert_empty podman_calls.grep(/\Apull/), "a built tag is never pulled"
-      register_built_image(repo)
     end
   end
 
@@ -69,7 +83,6 @@ class Shotgun::CliImageIntegrationTest < Minitest::Test
       wrapper_env(tmp)
 
       pty_run(repo, "y\n", "--", "echo", "first")
-      register_built_image(repo)
       builds_before = podman_builds
 
       out, err, status = Open3.capture3(env, exe, "run", repo, "--", "echo", "second")
@@ -99,7 +112,6 @@ class Shotgun::CliImageIntegrationTest < Minitest::Test
       assert_match(/\+ RUN echo sandboxed-wiring-check/, out)
       assert_match(/third/, out)
       assert_equal builds_before + 1, podman_builds, out
-      register_built_image(repo)
     end
   end
 
@@ -109,7 +121,6 @@ class Shotgun::CliImageIntegrationTest < Minitest::Test
       wrapper_env(tmp)
 
       pty_run(repo, "y\n", "--", "echo", "first")
-      register_built_image(repo)
       builds_before = podman_builds
 
       File.open(File.join(repo, "sandbox", "Containerfile"), "a") { |f| f.write("RUN echo declined-change\n") }
@@ -126,16 +137,20 @@ class Shotgun::CliImageIntegrationTest < Minitest::Test
   private
 
   # Wraps real podman in a logging shim so tests can count builds and pulls
-  # while podman itself stays real (it is exec'd, never faked).
+  # while podman itself stays real (it is exec'd, never faked). The shim pins
+  # podman's store to the parent's (podman_engine_env), so the temporary HOME
+  # the CLI gets for approvals never moves podman onto a store in the tmpdir.
   def wrapper_env(tmp)
     podman = IO.popen(["sh", "-c", "command -v podman"], &:read).strip
     flunk "podman not found on PATH" if podman.empty?
     @shim = File.join(tmp, "bin")
     @log = File.join(tmp, "podman.log")
     FileUtils.mkdir_p(@shim)
+    engine = podman_engine_env.map { |k, v| "#{k}=#{Shellwords.escape(v)}" }.join(" ")
     File.write(File.join(@shim, "podman"), <<~SH)
       #!/bin/sh
       echo "$*" >> "$PODMAN_LOG"
+      export #{engine}
       exec #{podman} "$@"
     SH
     File.chmod(0o755, File.join(@shim, "podman"))
@@ -159,6 +174,7 @@ class Shotgun::CliImageIntegrationTest < Minitest::Test
     FileUtils.mkdir_p(repo)
     FileUtils.touch(File.join(repo, "Gemfile"))
     wrapper_env(tmp)
+    register_built_image(repo)
     Open3.capture3(env, exe, "scaffold", chdir: repo)
     repo
   end
@@ -196,8 +212,10 @@ class Shotgun::CliImageIntegrationTest < Minitest::Test
     podman_calls.count { |argv| argv.start_with?("build ") }
   end
 
-  # Only the per-repo tags the tests actually built are removed — never the
-  # default image, which the named-image test runs by name.
+  # Only the per-repo tags the tests build are removed — never the default
+  # image, which the named-image test runs by name. Callers register a repo
+  # before its first build, so a build or assertion that fails midway still
+  # leaves nothing behind (rmi -f of a tag that was never built is a no-op).
   def register_built_image(repo)
     @sandbox_images ||= []
     @sandbox_images << Shotgun::Images.repo_image(File.realpath(repo))

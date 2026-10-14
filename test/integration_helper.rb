@@ -40,6 +40,21 @@ module Shotgun::IntegrationTest
   def exe
     File.expand_path("../exe/shotgun", __dir__)
   end
+
+  # Rootless podman keeps its image/volume store under $XDG_DATA_HOME and its
+  # storage/containers config under $XDG_CONFIG_HOME, each falling back to
+  # $HOME. A test that hands the CLI a temporary HOME would otherwise move
+  # podman onto a fresh store inside the tmpdir: the prebuilt default image
+  # vanishes, and teardown (which runs under the real HOME) cleans the wrong
+  # store. Pinning these to the test process's own values keeps setup,
+  # launches and teardown on one store. Only the test's podman sees them.
+  # @return [Hash{String=>String}] XDG_DATA_HOME and XDG_CONFIG_HOME
+  def podman_engine_env
+    home = ENV.fetch("HOME")
+    xdg = ->(name, fallback) { ENV[name].to_s.empty? ? File.join(home, fallback) : ENV[name] }
+    {"XDG_DATA_HOME" => xdg.call("XDG_DATA_HOME", ".local/share"),
+     "XDG_CONFIG_HOME" => xdg.call("XDG_CONFIG_HOME", ".config")}
+  end
 end
 
 # Safety net for a test that forgets sandbox_repo: name any shotgun volume the
