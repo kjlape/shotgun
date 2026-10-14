@@ -180,8 +180,126 @@ class Shotgun::ScaffoldTest < Minitest::Test
       Shotgun::Scaffold.run(repo)
 
       config = File.read(File.join(repo, ".pi-sandbox"))
-      assert_equal 1, config.lines.count { |line| line =~ /\Acontainerfile\s*=/ }, "no TOML duplicate key"
+      assert_equal 1, containerfile_key_lines(config), "no TOML duplicate key"
       assert_equal REL, Shotgun::Override.load(repo).containerfile
+    end
+  end
+
+  # TOML spells the same key several ways, and Override.load reads every empty
+  # one as unset — quoted key names, literal ('') and single-line multi-line
+  # ("""""" / '''''') empty strings. A line edit that only recognizes
+  # `containerfile = ""` appends a second containerfile key onto those, and a
+  # TOML duplicate key makes the next load fail: the repo ends up with a
+  # scaffolded Containerfile and a corrupted config. So every empty spelling
+  # that is one line long is rewritten in place, keeping its own key style.
+  def test_run_rewrites_every_single_line_empty_containerfile_spelling
+    forms = [
+      "containerfile = \"\"\n",
+      "\"containerfile\" = \"\"\n",
+      "'containerfile' = ''\n",
+      "containerfile = \"\"\"\"\"\"\n",
+      "containerfile = ''''''\n",
+      "  \"containerfile\"   =   \"\"   # keep me\n",
+      "\"image\" = \"\"\ncontainerfile = \"\"\n"
+    ]
+    forms.each do |config|
+      Dir.mktmpdir do |tmp|
+        repo = repo_in(tmp)
+        File.write(File.join(repo, ".pi-sandbox"), "#{config}profile = \"repo\"\n")
+
+        assert_equal REL, Shotgun::Scaffold.run(repo), config
+
+        written = File.read(File.join(repo, ".pi-sandbox"))
+        assert_equal 1, containerfile_key_lines(written), "one containerfile key for #{config.inspect}"
+        assert_includes written, "profile = \"repo\"", config.inspect
+        assert_equal REL, Shotgun::Override.load(repo).containerfile, config.inspect
+        assert_nil Shotgun::Override.load(repo).image, config.inspect
+      end
+    end
+  end
+
+  # The manager's repro, spelled out: the quoted key has to keep working for
+  # the *real* config shapes — comment preserved, profile preserved, and the
+  # generated file still loadable by Override (which rejects duplicate keys).
+  def test_run_replaces_a_quoted_empty_containerfile_key_and_keeps_the_config_loadable
+    Dir.mktmpdir do |tmp|
+      repo = repo_in(tmp)
+      File.write(File.join(repo, ".pi-sandbox"),
+                 "\"containerfile\" = \"\" # placeholder\nprofile = \"repo\"\ngit = true\n")
+
+      Shotgun::Scaffold.run(repo)
+
+      config = File.read(File.join(repo, ".pi-sandbox"))
+      assert_includes config, "# placeholder", "the comment survives"
+      assert_includes config, "profile = \"repo\""
+      assert_includes config, "git = true"
+      parsed = Shotgun::Override.load(repo)
+      assert_equal REL, parsed.containerfile
+      assert_equal "repo", parsed.profile
+      assert_equal true, parsed.git
+      assert File.file?(File.join(repo, REL))
+    end
+  end
+
+  # Same for `image`: a quoted or multi-line-spelled empty image line is still
+  # an unset key, and leaving it while appending containerfile would be a
+  # duplicate — so it is dropped (comment kept) like the bare form.
+  def test_run_drops_quoted_and_multiline_empty_image_lines
+    ["\"image\" = \"\" # not using images\n", "'image' = ''\n", "image = \"\"\"\"\"\"\n"].each do |line|
+      Dir.mktmpdir do |tmp|
+        repo = repo_in(tmp)
+        File.write(File.join(repo, ".pi-sandbox"), "#{line}profile = \"repo\"\n")
+
+        Shotgun::Scaffold.run(repo)
+
+        config = File.read(File.join(repo, ".pi-sandbox"))
+        assert_equal 0, image_key_lines(config), "image key dropped from #{line.inspect}"
+        assert_includes config, "profile = \"repo\""
+        assert_includes config, "containerfile = \"#{REL}\"", line.inspect
+        parsed = Shotgun::Override.load(repo)
+        assert_nil parsed.image, line.inspect
+        assert_equal REL, parsed.containerfile, line.inspect
+      end
+    end
+  end
+
+  # A value that spans lines (`containerfile = """\n"""`) is empty as far as
+  # Override.load is concerned but is not one line, so the line editor cannot
+  # rewrite it and appending would duplicate the key. Rather than corrupt the
+  # config, scaffold refuses to write anything: the generated text is parsed
+  # and checked before the first file hits disk.
+  def test_run_refuses_a_multiline_empty_containerfile_value_and_creates_nothing
+    Dir.mktmpdir do |tmp|
+      repo = repo_in(tmp)
+      config = "containerfile = \"\"\"\n\"\"\"\nprofile = \"repo\"\n"
+      File.write(File.join(repo, ".pi-sandbox"), config)
+
+      error = assert_raises(Shotgun::Error) { Shotgun::Scaffold.run(repo) }
+      assert_match(/scaffold can.t rewrite it safely/, error.message)
+      assert_match(/containerfile/, error.message)
+      refute File.exist?(File.join(repo, REL)), "no Containerfile behind a refused config edit"
+      refute File.exist?(File.join(repo, "sandbox")), "no directory either"
+      assert_equal config, File.read(File.join(repo, ".pi-sandbox")), "the config is untouched"
+    end
+  end
+
+  # The parse check is not only about duplicate keys: rewriting a key-looking
+  # line that lives inside a multi-line string value would silently change
+  # another key (paths here) while still setting containerfile correctly. The
+  # generated config is compared against the original key by key, so any such
+  # edit is refused instead of written.
+  def test_run_refuses_an_edit_that_would_perturb_another_key
+    Dir.mktmpdir do |tmp|
+      repo = repo_in(tmp)
+      config = "profile = \"repo\"\npaths = [\"\"\"\nimage = \"\"\n\"\"\"]\n"
+      File.write(File.join(repo, ".pi-sandbox"), config)
+
+      error = assert_raises(Shotgun::Error) { Shotgun::Scaffold.run(repo) }
+      assert_match(/scaffold can.t rewrite it safely/, error.message)
+      assert_match(/paths/, error.message)
+      refute File.exist?(File.join(repo, REL))
+      refute File.exist?(File.join(repo, "sandbox"))
+      assert_equal config, File.read(File.join(repo, ".pi-sandbox"))
     end
   end
 
@@ -274,6 +392,18 @@ class Shotgun::ScaffoldTest < Minitest::Test
   end
 
   private
+
+  # Key lines in any single-line spelling TOML allows for them, so a test can
+  # assert "exactly one containerfile key" the way TomlRB counts it — a bare
+  # `\Acontainerfile\s*=` check would miss `"containerfile" = ...` and let a
+  # duplicate key through.
+  def containerfile_key_lines(config)
+    config.lines.count { |line| line =~ /\A\s*("containerfile"|'containerfile'|containerfile)\s*=/ }
+  end
+
+  def image_key_lines(config)
+    config.lines.count { |line| line =~ /\A\s*("image"|'image'|image)\s*=/ }
+  end
 
   # @param tmp [String] a tmpdir
   # @return [String] a fresh, real-pathed empty repo directory inside it
