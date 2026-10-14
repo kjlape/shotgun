@@ -11,3 +11,7 @@
 **Impact:** code runs on the host during normal use of git, the same result the read-only `hooks`/`config` mounts were meant to prevent. A path that doesn't exist yet can't be blocked with a mount.
 
 **Fix direction:** check on the host rather than mount: before or after a session, refuse (or warn) when `.git/commondir` exists in a main checkout, or when a worktree's `commondir`/`gitdir` no longer resolves to what it did at launch.
+
+## Decision
+
+Fixed in `70a544f` (`Shotgun::GitTopology.verify!`, called from `Plan.for` in every mode, git mode included). Before launch, shotgun refuses a main checkout with a `.git/commondir`. It also refuses a linked worktree whose `commondir` doesn't physically resolve back to the common dir holding its `worktrees/<name>` entry, or whose common dir has its own `commondir`. This also catches a variant confirmed on git 2.55: `worktrees/` symlinked into a planted git dir. The check reads files only and never runs git. `53c817a` also reports changed redirects after the session. Follow-up not fixed: with `core.hooksPath` pointing inside the repo, the top-level hooks live in the writable workspace.
