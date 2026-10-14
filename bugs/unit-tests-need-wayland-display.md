@@ -1,0 +1,13 @@
+# Two unit tests fail unless `WAYLAND_DISPLAY` is set
+
+**Severity:** papercut · **Where:** `test/shotgun/plan_test.rb:8`, `test/shotgun/cli_approval_test.rb:47`
+**Estimated effort:** penny
+**Estimated value:** dime
+
+`PlanTest#test_profile_table` and `CliApprovalTest#test_saved_approval_launches_without_asking` reach the `gui` profile's Wayland check. Without `WAYLAND_DISPLAY` in the environment they fail with `gui profile: WAYLAND_DISPLAY is not set`.
+
+**Repro:** `env -u WAYLAND_DISPLAY bundle exec rake` gives 2 failures. With `WAYLAND_DISPLAY=wayland-1` (this host's socket), there are none.
+
+**Impact:** the documented `bundle exec rake` fails in a headless shell (CI, agent shells, ssh), even though the unit suite isn't meant to need a compositor.
+
+**Fix direction:** have these tests set `WAYLAND_DISPLAY` (and `XDG_RUNTIME_DIR`, if it is checked) to a fixture socket path, or stub the check the way other gui unit tests do.

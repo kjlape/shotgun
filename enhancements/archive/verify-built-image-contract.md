@@ -12,3 +12,19 @@
 - How should validation tie to the exact built image identity so a mutable tag cannot invalidate the result before launch?
 - Which entrypoint/layout expectations are mandatory across profiles, and which need profile-specific checks?
 - For recipes containing heredocs, should the text preflight refuse outright, skip heredoc bodies (which requires modeling the heredoc grammar), or defer entirely to built-image verification?
+
+## Decision
+
+Implemented in `5a16aef`, `e281d75` and `b062305`, for repo-built images only.
+
+- **Heredocs:** the text preflight skips heredoc bodies in RUN/COPY/ADD. An unterminated heredoc fails closed.
+- **Build and verify:** `Images.build` reads the image ID from `podman build --iidfile` and runs `Images.verify` on that ID, then the launch runs the ID in place of the mutable tag.
+  - `podman image inspect` checks Config.User, WorkingDir, and an exec-form Entrypoint.
+  - A probe container checks uid/gid 65535, the name `dev`, and an executable entrypoint. The probe has no mounts, `--network=none`, `--cap-drop=all`, `no-new-privileges`, `--read-only`, `--pull=never` and a 30 s timeout.
+  - Any failure names the unmet expectation and exits 3 before launch.
+
+Remaining open questions:
+- Images named with the `image` key are not verified.
+- There are no profile-specific checks, such as the compose engine's `/etc/subuid`.
+- The probe trusts the image's own `/bin/sh` and `id`, so it catches mistakes, not an image built to lie. A no-exec alternative would read `/etc/passwd` via `podman create` + `podman cp`.
+- A shell-form ENTRYPOINT passes the text preflight but fails the image check. See `bugs/shell-form-entrypoint-passes-preflight-then-fails-after-build.md`.
