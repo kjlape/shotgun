@@ -21,3 +21,7 @@ The comparison prints one new `localhost/shotgun-repo-*:repo` tag. This was seen
 ## Open Questions
 
 - The host has roughly 40 older `shotgun-repo-*:repo` tags. It is not known how many came from this test and how many from other runs, so they were left alone.
+
+## Decision
+
+Fixed in `2bac07b`: the test now removes the per-repo tag in an `ensure` block. Verified with the repro above: one leaked tag before the fix, none after. The host's older `shotgun-repo-*:repo` tags were left alone.

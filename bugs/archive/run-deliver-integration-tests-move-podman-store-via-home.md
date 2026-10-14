@@ -23,3 +23,7 @@ All of them pass when `XDG_DATA_HOME` is set explicitly.
 **Impact:** the git-mode and deliver acceptance tests fail in the documented clean test environment unless the developer happens to export `XDG_DATA_HOME`. Any volumes or containers created under the temporary store also escape the helper's teardown, which runs Podman under the real `HOME`.
 
 **Fix direction:** pass `podman_engine_env` (`test/integration_helper.rb`, added for finding 4) together with `HOME` on each CLI invocation at the lines above (`run_integration_test.rb:120`; `deliver_integration_test.rb:37, 42, 58, 80, 94, 106, 136, 153, 200, 216, 247`). Then rerun with `XDG_DATA_HOME` unset.
+
+## Decision
+
+Fixed in `9746748`. All 12 CLI invocations in `run_integration_test.rb` and `deliver_integration_test.rb` now pass `podman_engine_env` along with `HOME`. With `XDG_DATA_HOME` unset, the repro above went from 9 runs and 5 failures to 9 runs and 0 failures, and Podman no longer tries to pull from the `localhost` registry.

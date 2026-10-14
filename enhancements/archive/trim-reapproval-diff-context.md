@@ -15,3 +15,7 @@ Keep the `"+ "`, `"- "` and `"  "` prefixes, so `approval.rb` stays unchanged. A
 **Open questions:**
 - When a move's two ends are far apart, is a context window around each end enough for a reviewer to understand the reorder? Or should moves force wider context, or both full versions as before?
 - Does an elision marker need to be visually distinct in the PTY prompt so it can't be mistaken for a recipe line, for example by not matching any valid instruction?
+
+## Decision
+
+Implemented in `40ca7b5`. The diff keeps 3 context lines around each changed line, and windows that overlap or touch merge. A longer unchanged stretch becomes one `@@ N unchanged lines @@` marker; a one-line gap is shown instead. A far move gets a window around each end. The marker can't pass for a recipe line, because every recipe line in the prompt carries a `"+ "`, `"- "` or `"  "` prefix. The line-ending-only fallback still shows both versions in full. `approval.rb` is unchanged.
