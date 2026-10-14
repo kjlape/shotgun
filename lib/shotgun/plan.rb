@@ -11,16 +11,21 @@ require_relative "error"
 #   to run podman when the file's bytes no longer hash to :digest.
 # repo_dir: the repo the plan is for, expanded — the repo-root build context
 #   Images.build needs after approval.
+# profile_change: the Approval::ProfileChange between the profile this repo
+#   last launched with and the resolved one; nil when unchanged. The CLI
+#   approves (or silently records) it with the request (Approval.check).
 Plan = Struct.new(:profile, :argv, :summary, :request, :session, :image, :containerfile,
-                  :repo_dir, keyword_init: true)
+                  :repo_dir, :profile_change, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → Profile.detect → Override.load → Override.resolve
-  # → Paths.expand_and_validate → Approval.request → Paths.mounts → GitDir.mount → GitDir.guards → dispatch to Launch.podman_args /
+  # → Paths.expand_and_validate → Approval.request → Approval.profile_change → Paths.mounts → GitDir.mount → GitDir.guards → dispatch to Launch.podman_args /
   # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
   # → builds summary lines in pitch order.
   # @param repo_dir [String]  @param args [Array<String>] argv to run inside
-  # Plan.for only reports the request; the caller approves it (Approval.check).
+  # Plan.for only reports the request and the profile change against the
+  # profile the repo last launched with; the caller approves them
+  # (Approval.check), which also records the new profile.
   # With git = true (repo profile only; Override.resolve refuses the rest) the
   # repo is bound read-only at /host, /workspace is a fresh session volume the
   # agent command first clones /host into, and GitDir.guards is skipped:
@@ -62,6 +67,7 @@ class Shotgun::Plan
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
                                                   hosts: extra_paths, git: override.git,
                                                   containerfile: containerfile)
+    profile_change = Shotgun::Approval.profile_change(repo_dir, profile: profile, facts: facts)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     forward = Shotgun::Harness.forwarding(Shotgun::Harness::AGENT)
     if override.git
@@ -140,7 +146,8 @@ class Shotgun::Plan
     ]
 
     Plan.new(profile: profile, argv: argv, summary: summary, request: request, session: session,
-             image: override.image || built_image, containerfile: containerfile, repo_dir: abs)
+             image: override.image || built_image, containerfile: containerfile, repo_dir: abs,
+             profile_change: profile_change)
   end
 
   # A hint only: launch never delivers or prompts because of it.

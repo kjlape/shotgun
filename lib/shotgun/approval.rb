@@ -2,6 +2,7 @@ require_relative "error"
 require_relative "paths"
 require_relative "override"
 require_relative "images"
+require_relative "profile"
 require "fileutils"
 require "json"
 
@@ -77,6 +78,38 @@ class Shotgun::Approval
 
   GIT_LINE = "git: host repo read-only at /host, agent commits in a private clone at /workspace"
 
+  # Detection reads files in the writable /workspace, so the agent can widen
+  # the next launch by adding one (a compose.yml, a gtk dependency). The store
+  # remembers the profile each repo last launched with; a resolved profile
+  # that differs from it is a ProfileChange.
+  #   repo      real path of the repo (the store key)
+  #   from      the recorded profile (or, for an older entry without one, the
+  #             approved request's profile); nil for a repo never launched
+  #             (or only with --yolo, which records nothing)
+  #   to        the resolved profile this launch would use
+  #   triggers  repo-relative files behind the grants `to` gains (Scan's
+  #             compose_markers / gui_markers)
+  ProfileChange = Struct.new(:repo, :from, :to, :triggers, keyword_init: true) do
+    # Only a change that gains a grant (Profile.wider?) asks; a first launch
+    # or a narrowing change is recorded silently.
+    # @return [Boolean]
+    def wider?
+      !from.nil? && Shotgun::Profile.wider?(from, to)
+    end
+
+    # @param label [String] what the first line calls the change
+    # @return [Array<String>] the change, shown in the prompt
+    def lines(label = "profile")
+      ["#{label}: #{from} → #{to}",
+       *("detected from: #{triggers.join(", ")}" if triggers.any?)]
+    end
+  end
+
+  # The per-repo record key holding the last launched profile. It sits next
+  # to the request record but outside it: approved? compares the request
+  # record without this key, so recording a profile never expires an approval.
+  LAUNCHED = "launched_profile"
+
   STORE = File.join(".config", "shotgun", "approvals.json") # under $HOME; see Paths::PROTECTED_DIRS
 
   # Collects what .pi-sandbox asks for beyond detection: a profile pin that
@@ -99,6 +132,28 @@ class Shotgun::Approval
     Request.new(repo: repo, profile: profile, detected: detected, paths: paths, git: git,
                 containerfile: containerfile,
                 approved_containerfile: containerfile && previous_grant(repo, containerfile[:digest]))
+  end
+
+  # Compares the resolved profile with the one the repo last launched with.
+  # @param repo_dir [String]  @param profile [String] the resolved profile
+  # @param facts [Shotgun::RepoFacts] the scan behind detection; its markers
+  #   name the files that triggered each grant `profile` gains
+  # @param store [String] approval store path
+  # @return [ProfileChange, nil] nil when the recorded profile is unchanged
+  # @raise [Shotgun::Error] on a malformed store
+  def self.profile_change(repo_dir, profile:, facts:, store: store_path)
+    repo = File.realpath(repo_dir)
+    stored = load_store(store)[repo]
+    # an approval saved before launch profiles were recorded still names the
+    # profile the user approved, the best baseline there is
+    from = stored.is_a?(Hash) ? stored[LAUNCHED] || stored["profile"] : nil
+    from = nil unless Shotgun::PROFILES.include?(from)
+    return nil if from == profile
+
+    gained = from ? Shotgun::Profile.gained(from, profile) : []
+    triggers = [*(Array(facts.compose_markers) if gained.include?(:nested_engine)),
+                *(Array(facts.gui_markers) if gained.include?(:wayland))]
+    ProfileChange.new(repo: repo, from: from, to: profile, triggers: triggers)
   end
 
   # The store's approval for this repo, when it approved different bytes: the
@@ -125,45 +180,87 @@ class Shotgun::Approval
     File.join(Shotgun::Paths.home, STORE)
   end
 
-  # Approves request before launch: a saved approval for this exact request,
-  # --yolo, or a y/N prompt on input (saved on yes). Never prompts without a TTY.
+  # Approves request and change before launch: a saved approval for this
+  # exact request, --yolo, or a y/N prompt on input (saved on yes). Never
+  # prompts without a TTY.
+  # An approved request (saved or answered here) covers the profile it
+  # resolves to — its record holds that profile, and a profile change under
+  # it already asks again — so a widening change is shown inside the request
+  # prompt instead of as a second one. With no request, only a widening
+  # change asks; an unseen repo or a narrowing change is recorded silently.
+  # --yolo approves both without asking and records nothing.
   # @param request [Request, nil]  @param yolo [Boolean] approve without asking or saving
+  # @param change [ProfileChange, nil] the resolved profile vs the recorded one
   # @param input [IO] where the answer is read; its tty? decides whether to ask
   # @param output [IO] where the request and prompt are written
   # @param store [String] approval store path
-  # @raise [Shotgun::Error] if the request is declined or cannot be asked about
-  def self.check(request, yolo: false, input: $stdin, output: $stderr, store: store_path)
-    return if request.nil? || yolo || approved?(request, store)
+  # @raise [Shotgun::Error] if the request or change is declined or cannot be asked about
+  def self.check(request, change: nil, yolo: false, input: $stdin, output: $stderr, store: store_path)
+    return if yolo
 
-    output.puts "shotgun: #{File.join(request.repo, Shotgun::Override::FILENAME)} asks for more than the detected default:"
-    request.lines.each { |line| output.puts "  #{line}" }
+    if request
+      unless approved?(request, store)
+        output.puts "shotgun: #{File.join(request.repo, Shotgun::Override::FILENAME)} asks for more than the detected default:"
+        lines = [*(change.lines("profile since the last launch") if change&.wider?), *request.lines]
+        ask(lines, "this request is not approved", "request not approved", input: input, output: output)
+        save(request, store)
+      end
+    elsif change&.wider?
+      output.puts "shotgun: #{change.repo}: the detected profile widened since the last launch:"
+      ask(change.lines, "this profile change is not approved", "profile change not approved",
+          input: input, output: output)
+    end
+    record_profile(change.repo, change.to, store) if change
+  end
+
+  # Shows lines and reads a y/N answer.
+  # @raise [Shotgun::Error] without a TTY, or on anything but yes
+  def self.ask(lines, unapproved, declined, input:, output:)
+    lines.each { |line| output.puts "  #{line}" }
     unless input.tty?
-      raise Shotgun::Error, "not launching: this request is not approved and there is no terminal to ask on " \
+      raise Shotgun::Error, "not launching: #{unapproved} and there is no terminal to ask on " \
                             "(run shotgun interactively to approve it, or pass --yolo)"
     end
 
     output.print "approve and remember for this repo? [y/N] "
     output.flush
     answer = input.gets.to_s.strip.downcase
-    raise Shotgun::Error, "not launching: request not approved" unless %w[y yes].include?(answer)
-
-    save(request, store)
+    raise Shotgun::Error, "not launching: #{declined}" unless %w[y yes].include?(answer)
   end
+  private_class_method :ask
 
   # @return [Boolean] whether store holds an approval of exactly this request
   def self.approved?(request, store)
-    load_store(store)[request.repo] == request.to_record
+    stored = load_store(store)[request.repo]
+    stored.is_a?(Hash) && stored.except(LAUNCHED) == request.to_record
   end
 
-  # Records request as this repo's approval, replacing any earlier one.
+  # Records request as this repo's approval, replacing any earlier one but
+  # keeping the recorded launch profile.
   def self.save(request, store)
     records = load_store(store)
-    records[request.repo] = request.to_record
+    previous = records[request.repo].is_a?(Hash) ? records[request.repo].slice(LAUNCHED) : {}
+    records[request.repo] = request.to_record.merge(previous)
+    write_store(records, store)
+  end
+
+  # Records profile as the one repo last launched with, keeping its approval.
+  # @param repo [String] store key  @param profile [String]  @param store [String]
+  def self.record_profile(repo, profile, store)
+    records = load_store(store)
+    existing = records[repo].is_a?(Hash) ? records[repo] : {}
+    records[repo] = existing.merge(LAUNCHED => profile)
+    write_store(records, store)
+  end
+
+  # Atomic 0600 write (tmp + rename), so a reader never sees half a store.
+  def self.write_store(records, store)
     FileUtils.mkdir_p(File.dirname(store), mode: 0o700)
     tmp = "#{store}.#{Process.pid}.tmp"
     File.write(tmp, JSON.pretty_generate(records) + "\n", perm: 0o600)
     File.rename(tmp, store)
   end
+  private_class_method :write_store
 
   # @return [Hash{String => Hash}] repo → approved record; {} when there is no store
   def self.load_store(store)

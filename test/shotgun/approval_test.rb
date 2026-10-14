@@ -47,9 +47,9 @@ class Shotgun::ApprovalTest < Minitest::Test
   end
 
   # @return [String] what was shown; also kept in @output when check raises
-  def check(req, input:, yolo: false)
+  def check(req, input:, yolo: false, change: nil)
     @output = StringIO.new
-    Shotgun::Approval.check(req, yolo: yolo, input: input, output: @output, store: @store)
+    Shotgun::Approval.check(req, change: change, yolo: yolo, input: input, output: @output, store: @store)
     @output.string
   end
 
@@ -229,5 +229,146 @@ class Shotgun::ApprovalTest < Minitest::Test
     assert_match(/no terminal/, error.message)
     assert_match(/changed since approval/, @output.string)
     assert_match(/\+ RUN apk add chromium/, @output.string)
+  end
+
+  # --- profile changes since the last launch ---------------------------------
+
+  # A scan of a repo with these markers.
+  def facts(compose: [], gui: [])
+    Shotgun::RepoFacts.new(has_compose_file: compose.any?, has_gui_markers: gui.any?, name: "client",
+                           compose_markers: compose, gui_markers: gui)
+  end
+
+  def change(profile, facts: facts(compose: ["compose.yml"], gui: ["app.desktop"]))
+    Shotgun::Approval.profile_change(@repo, profile: profile, facts: facts, store: @store)
+  end
+
+  # Records profile as the repo's last launch (an unseen repo is silent).
+  def launched(profile)
+    check(nil, input: StringIO.new, change: change(profile)) if change(profile)
+  end
+
+  def stored
+    JSON.parse(File.read(@store))[@repo]
+  end
+
+  def check_change(profile, input:, request: nil, yolo: false, facts: nil)
+    @output = StringIO.new
+    ch = facts ? change(profile, facts: facts) : change(profile)
+    Shotgun::Approval.check(request, change: ch, yolo: yolo, input: input, output: @output, store: @store)
+    @output.string
+  end
+
+  def test_unseen_repo_records_its_profile_silently
+    ch = change("compose")
+    assert_nil ch.from
+    refute ch.wider?
+    assert_equal "", check_change("compose", input: StringIO.new)
+    assert_equal({"launched_profile" => "compose"}, stored)
+  end
+
+  def test_same_profile_is_no_change_and_writes_nothing
+    launched("repo")
+    before = File.mtime(@store)
+    assert_nil change("repo")
+    assert_equal "", check(nil, input: StringIO.new)
+    assert_equal before, File.mtime(@store)
+  end
+
+  def test_narrower_change_is_recorded_silently
+    launched("gui-compose")
+    refute change("compose").wider?
+    assert_equal "", check_change("compose", input: StringIO.new)
+    assert_equal "compose", stored["launched_profile"]
+  end
+
+  def test_wider_change_shows_the_change_and_its_trigger_and_records_on_yes
+    launched("repo")
+    out = check_change("compose", input: tty("y\n"))
+    assert_match(/the detected profile widened since the last launch/, out)
+    assert_match(/^  profile: repo → compose$/, out)
+    assert_match(/^  detected from: compose\.yml$/, out)
+    refute_match(/app\.desktop/, out, "gui markers don't explain a compose grant")
+    assert_match(%r{approve and remember for this repo\? \[y/N\]}, out)
+    assert_equal "compose", stored["launched_profile"]
+    assert_equal "", check(nil, input: StringIO.new), "approved: silent after"
+  end
+
+  def test_wider_change_declined_refuses_and_keeps_the_record
+    launched("repo")
+    error = assert_raises(Shotgun::Error) { check_change("gui", input: tty("n\n")) }
+    assert_match(/not launching: profile change not approved/, error.message)
+    assert_match(/detected from: app\.desktop/, @output.string)
+    assert_equal "repo", stored["launched_profile"]
+  end
+
+  def test_compose_and_gui_each_widen_the_other
+    launched("compose")
+    assert_raises(Shotgun::Error) { check_change("gui", input: tty("n\n")) }
+    check_change("gui", input: tty("y\n"))
+    error = assert_raises(Shotgun::Error) { check_change("compose", input: StringIO.new) }
+    assert_match(/no terminal/, error.message)
+  end
+
+  def test_wider_change_without_a_tty_refuses
+    launched("repo")
+    error = assert_raises(Shotgun::Error) { check_change("gui-compose", input: StringIO.new("y\n")) }
+    assert_match(/not launching: this profile change is not approved and there is no terminal/, error.message)
+    assert_match(/--yolo/, error.message)
+    assert_match(/profile: repo → gui-compose/, @output.string)
+    assert_match(/detected from: compose\.yml, app\.desktop/, @output.string)
+    assert_equal "repo", stored["launched_profile"]
+  end
+
+  def test_yolo_approves_a_wider_change_without_asking_or_recording
+    launched("repo")
+    assert_equal "", check_change("compose", input: StringIO.new, yolo: true)
+    assert_equal "repo", stored["launched_profile"]
+  end
+
+  def test_yolo_records_nothing_for_an_unseen_repo
+    assert_equal "", check_change("compose", input: StringIO.new, yolo: true)
+    refute File.exist?(@store)
+  end
+
+  def test_recording_a_profile_keeps_the_approval_and_vice_versa
+    check(request, input: tty("y\n"))
+    approved = stored
+    Shotgun::Approval.record_profile(@repo, "repo", @store)
+    assert_equal approved.merge("launched_profile" => "repo"), stored
+    assert Shotgun::Approval.approved?(request, @store), "the launch record never expires an approval"
+    Shotgun::Approval.save(request, @store)
+    assert_equal "repo", stored["launched_profile"], "saving an approval keeps the launch record"
+  end
+
+  def test_wider_change_under_a_new_request_asks_once
+    launched("repo")
+    req = request(profile: "compose", detected: "compose", raw: ["~/.bundle"])
+    out = check_change("compose", input: tty("y\n"), request: req)
+    assert_equal 1, out.scan("approve and remember").size
+    assert_match(/^  profile since the last launch: repo → compose$/, out)
+    assert_match(%r{mount read/write: ~/\.bundle}, out)
+    assert_equal "compose", stored["launched_profile"]
+    assert Shotgun::Approval.approved?(req, @store)
+  end
+
+  def test_an_approved_request_covers_its_profile
+    req = request(profile: "compose", detected: "repo", raw: [])
+    check(req, input: tty("y\n"))
+    Shotgun::Approval.record_profile(@repo, "repo", @store)
+    # repo → compose is wider, but the saved approval of this exact request
+    # already names compose: no second prompt, and the record catches up
+    assert_equal "", check_change("compose", input: StringIO.new, request: req)
+    assert_equal "compose", stored["launched_profile"]
+  end
+
+  def test_legacy_record_without_a_launch_profile_uses_the_approved_profile
+    FileUtils.mkdir_p(File.dirname(@store))
+    File.write(@store, JSON.generate(@repo => {"profile" => "repo", "paths" => []}))
+    assert_equal "repo", change("compose").from
+    assert_nil change("repo"), "same as the approved profile: no change"
+    assert_raises(Shotgun::Error) { check_change("compose", input: StringIO.new) }
+    check_change("compose", input: tty("y\n"))
+    assert_equal({"profile" => "repo", "paths" => [], "launched_profile" => "compose"}, stored)
   end
 end

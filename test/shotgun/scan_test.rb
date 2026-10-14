@@ -125,6 +125,25 @@ class Shotgun::ScanTest < Minitest::Test
     end
   end
 
+  def test_names_the_files_behind_each_flag
+    in_tmp_repo do |dir|
+      FileUtils.touch File.join(dir, "compose.yml")
+      FileUtils.touch File.join(dir, "Dockerfile")
+      FileUtils.mkdir File.join(dir, "data")
+      FileUtils.touch File.join(dir, "data", "app.desktop")
+      File.write File.join(dir, "Cargo.toml"), %([dependencies]\ngtk4 = "0.9"\n)
+      FileUtils.mkdir_p File.join(dir, "build-aux", "flatpak")
+      File.write File.join(dir, "build-aux", "flatpak", "org.example.App.json"), %({\n  "app-id": "org.example.App"\n})
+      facts = Shotgun::Scan.repo_facts(dir)
+      assert_equal ["compose.yml"], facts.compose_markers
+      assert_equal ["data/app.desktop", "Cargo.toml", "build-aux/flatpak/org.example.App.json"], facts.gui_markers
+    end
+    in_tmp_repo do |dir|
+      facts = Shotgun::Scan.repo_facts(dir)
+      assert_equal [[], []], [facts.compose_markers, facts.gui_markers]
+    end
+  end
+
   def test_raises_for_nonexistent_directory
     assert_raises(Shotgun::Error) { Shotgun::Scan.repo_facts("/nonexistent/nope") }
   end
