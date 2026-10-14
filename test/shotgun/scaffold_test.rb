@@ -428,6 +428,128 @@ class Shotgun::ScaffoldTest < Minitest::Test
     end
   end
 
+  def test_run_refuses_a_config_symlink_that_stays_inside_the_repo
+    Dir.mktmpdir do |tmp|
+      repo = repo_in(tmp)
+      File.write(File.join(repo, "real.toml"), "profile = \"repo\"\n")
+      File.symlink("real.toml", File.join(repo, ".pi-sandbox"))
+
+      error = assert_raises(Shotgun::Error) { Shotgun::Scaffold.run(repo) }
+      assert_match(/\.pi-sandbox: is a symlink/, error.message)
+      assert File.symlink?(File.join(repo, ".pi-sandbox")), "the link is left alone"
+      assert_equal "profile = \"repo\"\n", File.read(File.join(repo, "real.toml"))
+      refute File.exist?(File.join(repo, "sandbox"))
+    end
+  end
+
+  # --- write-time races ------------------------------------------------------
+  #
+  # An agent in an already-running sandbox can rewrite the repo between
+  # scaffold's checks and its writes. The `hook:` seam runs at each write
+  # boundary so these swaps land deterministically, exactly where the race
+  # window is.
+
+  SENTINEL = "DO NOT OVERWRITE\n"
+
+  def test_run_never_writes_through_a_config_swapped_for_an_outside_symlink
+    Dir.mktmpdir do |tmp|
+      Dir.mktmpdir do |elsewhere|
+        repo = repo_in(tmp)
+        config = File.join(repo, ".pi-sandbox")
+        File.write(config, "profile = \"repo\"\n")
+        sentinel = File.join(elsewhere, "credentials")
+        File.write(sentinel, SENTINEL)
+        swap = lambda do |stage|
+          next unless stage == :replace_config
+
+          File.unlink(config)
+          File.symlink(sentinel, config)
+        end
+
+        begin
+          Shotgun::Scaffold.run(repo, hook: swap)
+        rescue Shotgun::Error
+          nil # failing cleanly is fine too; writing outside is not
+        end
+
+        assert_equal SENTINEL, File.binread(sentinel), "the outside file is untouched"
+        refute File.symlink?(config), "the swapped-in link is replaced, never followed"
+        assert_equal "profile = \"repo\"\ncontainerfile = \"#{REL}\"\n", File.read(config)
+      end
+    end
+  end
+
+  def test_run_never_overwrites_a_target_created_after_the_existence_check
+    Dir.mktmpdir do |tmp|
+      repo = repo_in(tmp)
+      config = File.join(repo, ".pi-sandbox")
+      File.write(config, "profile = \"repo\"\n")
+      target = File.join(repo, REL)
+      plant = ->(stage) { File.write(target, "FROM competing\n") if stage == :create_target }
+
+      error = assert_raises(Shotgun::Error) { Shotgun::Scaffold.run(repo, hook: plant) }
+      assert_match(/#{Regexp.escape(REL)}: .*already exists/, error.message)
+      assert_equal "FROM competing\n", File.read(target), "the competing file is never overwritten"
+      assert_equal "profile = \"repo\"\n", File.read(config), "the config is untouched"
+    end
+  end
+
+  def test_run_never_follows_a_target_symlink_planted_after_the_existence_check
+    Dir.mktmpdir do |tmp|
+      Dir.mktmpdir do |elsewhere|
+        repo = repo_in(tmp)
+        sentinel = File.join(elsewhere, "credentials")
+        File.write(sentinel, SENTINEL)
+        target = File.join(repo, REL)
+        plant = ->(stage) { File.symlink(sentinel, target) if stage == :create_target }
+
+        error = assert_raises(Shotgun::Error) { Shotgun::Scaffold.run(repo, hook: plant) }
+        assert_match(/already exists/, error.message)
+        assert_equal SENTINEL, File.binread(sentinel), "the outside file is untouched"
+        assert File.symlink?(target), "the planted link is left alone"
+        refute File.exist?(File.join(repo, ".pi-sandbox")), "no config for a failed scaffold"
+      end
+    end
+  end
+
+  def test_run_never_writes_through_a_parent_directory_swapped_for_an_outside_symlink
+    Dir.mktmpdir do |tmp|
+      Dir.mktmpdir do |elsewhere|
+        repo = repo_in(tmp)
+        parent = File.join(repo, "sandbox")
+        FileUtils.mkdir_p(parent)
+        swap = lambda do |stage|
+          next unless stage == :create_target
+
+          File.rename(parent, File.join(repo, "sandbox.moved"))
+          File.symlink(elsewhere, parent)
+        end
+
+        begin
+          Shotgun::Scaffold.run(repo, hook: swap)
+        rescue Shotgun::Error
+          nil # failing cleanly is fine too; writing outside is not
+        end
+
+        assert_empty Dir.children(elsewhere), "nothing is created outside the repo"
+      end
+    end
+  end
+
+  def test_a_failed_config_write_keeps_the_original_bytes_and_leaves_no_temp_file
+    Dir.mktmpdir do |tmp|
+      repo = repo_in(tmp)
+      original = "profile = \"repo\"   # spacing kept\n"
+      File.write(File.join(repo, ".pi-sandbox"), original)
+      fail_at_replace = ->(stage) { raise Errno::ENOSPC if stage == :replace_config }
+
+      error = assert_raises(Shotgun::Error) { Shotgun::Scaffold.run(repo, hook: fail_at_replace) }
+      assert_match(/scaffold failed/, error.message)
+      assert_equal original, File.binread(File.join(repo, ".pi-sandbox"))
+      assert_equal [".pi-sandbox"], Dir.children(repo), "no temp file, no half-scaffold"
+    end
+  end
+
   def test_missing_repo_is_reported_descriptively
     error = assert_raises(Shotgun::Error) { Shotgun::Scaffold.run("/nonexistent/scaffold-repo") }
     assert_match(/repo directory not found/, error.message)
