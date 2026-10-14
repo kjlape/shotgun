@@ -1,8 +1,8 @@
 # Review: sandbox image configuration
 
-**Branch:** `cycle/sandbox-image-config`  
-**Reviewed HEAD:** `3104318fb83aa2d69453db2625c144d2f82e04fb`  
-**Base:** `master` at `d58078de043fb302691ef2fd8d4ab3d45129a12b`  
+**Branch:** `cycle/sandbox-image-config`\
+**Reviewed HEAD:** `3104318fb83aa2d69453db2625c144d2f82e04fb`\
+**Base:** `master` at `d58078de043fb302691ef2fd8d4ab3d45129a12b`\
 **Recommendation:** changes requested before landing, particularly the three P1 findings below.
 
 Reviewed the five slices, their overview and reconciliation decisions, the pitch, workflow, changed implementation, tests, and security documentation. No product code was changed, and no branches were merged or pushed.
@@ -134,3 +134,60 @@ The entire pre-existing real-Podman suite was **not** rerun. A separate read-onl
 The cycle delivers named-image wiring, approval-before-build ordering, private-copy build input, scaffold convenience, help, and the documentation/integration matrix within the planned modules. Planning remains Podman-free for image preparation. Serialization of slices 03/04 is justified by their shared ownership of `exe/shotgun`.
 
 The explicitly human-accepted text-only image-contract preflight and its follow-up (`enhancements/verify-built-image-contract.md`) are **not** new blockers in this review. Likewise, approvals not covering mutable `COPY` inputs/downloads, no image caching/pruning policy, and the existing open git/SELinux bugs remain documented/out of scope. Nothing here requests digest pinning, image publishing, capability expansion, or changes to the default image.
+
+## Resolution (2026-10-14)
+
+The review text above is kept as written. Its original form is commit `ec6fe16`; the only edit since is that the header's trailing-space line breaks became backslash breaks, so `git diff --check` passes. All five findings are fixed on `cycle/sandbox-image-config`. Each fix was built by one Builder, on its own branch and worktree created with `bin/cycle builder`. Writes were serialized by file ownership:
+
+- `images.rb`: finding 1, then finding 2
+- `scaffold.rb`: finding 5, then finding 3
+- finding 4 ran in parallel and touched only the integration harness
+
+Each Builder wrote its regression test first and showed it failing on the unfixed code. The Manager then reran each red/green pair independently against the cycle branch's previous implementation before merging with `bin/cycle merge`.
+
+**Deviation:** the Builders ran as Claude Code general-purpose agents, given `.pi/agents/Builder.md` as binding instructions. The `bin/builders` roster contains only pi/openrouter models, which this session's `Agent` tool cannot select. The human approved this deviation. Finding 5 ran on Sonnet; findings 1–4 ran on Opus.
+
+| # | Fix commit(s) | Merge | Regression evidence (red → green) |
+|---|---|---|---|
+| 1 | `f9201b1` drop comment lines before joining containerfile continuations | `b8c0063` | 6 unit/CLI failures on the old parser → green. A real-Podman comparison (`images_integration_test.rb`, `test_every_step_podman_runs_is_on_the_approval_list`) asserts that Podman's `STEP n/m:` list equals `Images.instructions`. |
+| 2 | `ab67301` show moved containerfile lines in the re-approval diff; `13b8756` show unchanged lines as context | `2fa79b2` | 6 failures on the old `changes` → green. The REVIEW repro now renders `- RUN touch`, `  RUN rm`, `+ RUN touch`, `+ LABEL extra=added`. |
+| 3 | `fa9e749` write scaffold files race-safely without following swapped paths | `f15a946` | The old write path, given only the test hook seam, had 5 failures: the outside sentinel was overwritten, a file was created in an outside directory, and a planted target was clobbered. With the fix, green. |
+| 4 | `dac7918` keep the cli image integration tests on the parent podman store | `60c479d` | With `XDG_DATA_HOME` unset, the old harness gave 7 runs, 1 failure, 4 errors (pull refused, `ENOTEMPTY`). It now passes 9/9. A new guard test asserts that the CLI's Podman `GraphRoot` equals the parent's. |
+| 5 | `5804220` refuse a scaffold target that is the sandbox config file | `e255163` | 4 failures (unit and CLI) → green. Covers `.pi-sandbox`, `./.pi-sandbox`, `sandbox/../.pi-sandbox`, and an in-repo symlink to the config. |
+
+**How each fix works:**
+
+1. Comment and blank lines are dropped *before* continuations are joined, which matches Podman. The parser also stopped hiding steps in two related ways, both fixed:
+   - a continuation still open at end-of-file was dropped
+   - a `# escape=` directive was ignored
+
+   Recipes with a heredoc are shown verbatim in the first-approval prompt, because the parser does not model heredoc bodies.
+2. `Images.changes` is now an order-sensitive LCS line diff with full context (`"  "` for unchanged lines), so a moved instruction shows both where it was removed and where it now runs.
+3. The scaffold's write phase pins the repo root and each target parent with no-follow directory opens. It writes relative to those descriptors through `/proc/self/fd`, creates the Containerfile with `O_EXCL|O_NOFOLLOW`, and replaces `.pi-sandbox` by writing an exclusive temp file and then `rename(2)`. If anything fails, the original config bytes are kept.
+4. The test's Podman shim pins `XDG_DATA_HOME` and `XDG_CONFIG_HOME` to the parent's values (`podman_engine_env` in `test/integration_helper.rb`). The CLI keeps its temporary approvals `HOME`. Built tags are registered for cleanup before the first build.
+5. A target that resolves to the config path, either lexically or by inode, is refused before anything is written.
+
+### Verification on the integrated branch (`2fa79b2`)
+
+All commands used the environment prefix above.
+
+- `bundle exec rake`: **362 runs, 2,036 assertions, 0 failures, 0 errors, 23 skips**.
+- New real-Podman matrix (`cli_image_integration_test` + `images_integration_test`):
+  - `XDG_DATA_HOME` **unset**: **9 runs, 64 assertions, 0 failures, 0 errors, 0 skips**.
+  - `XDG_DATA_HOME=/home/kjlape/.local/share`: **9 runs, 64 assertions, 0 failures, 0 errors, 0 skips**.
+  - No `shotgun-*` volumes and no temporary directories were left behind.
+- Full `SHOTGUN_INTEGRATION=1 bundle exec rake` with `XDG_DATA_HOME` set: **362 runs, 2,237 assertions, 1 failure**. The failure is `GuiIntegrationTest#test_gui_compose_keeps_wayland_socket_and_nested_engine`, and the identical failure happens on `master` (`d58078d`), so it is pre-existing and not caused by this cycle.
+- Full `SHOTGUN_INTEGRATION=1 bundle exec rake` with `XDG_DATA_HOME` unset: 5 failures in `run_integration_test.rb` and `deliver_integration_test.rb`. They try to pull `localhost/shotgun-agent:latest`. The same 5 failures happen on `master` with `XDG_DATA_HOME` unset. They are the finding 4 defect (a temporary `HOME` moves Podman's store) in harness files outside this cycle.
+- `git diff --check master...HEAD`: passes.
+
+### Remaining risks and follow-ups
+
+- **Image tag leak:** `images_integration_test.rb#test_builds_a_copy_of_the_default_recipe` leaves one `localhost/shotgun-repo-*:repo` tag per run. This is pre-existing. Tags left by this verification were removed by hand; older `shotgun-repo-*` tags on the host predate it and were left alone.
+- **Other integration files:** `run_integration_test.rb` and `deliver_integration_test.rb` should adopt `podman_engine_env`, as described in the previous section.
+- **Contract check under heredocs:** with a heredoc, only the *display* falls back to the verbatim recipe. The text-only contract check still parses heredoc body lines as instructions. This falls under the accepted text-only contract limitation (`enhancements/verify-built-image-contract.md`), and the contract check was not widened.
+- **Scaffold behavior changes:**
+  - An in-repo `.pi-sandbox` symlink is now refused, where it used to be followed.
+  - Replacing the config by rename splits hard links and resets ownership to the invoking user. Mode bits are kept.
+  - The scaffold now requires Linux `/proc`; without it the scaffold fails cleanly rather than writing.
+  - An agent that moves a pinned parent directory *within* the repo mid-scaffold can make the Containerfile land in the moved directory. That is still inside the repo, so it is not an outside write.
+- **Long prompts:** the re-approval prompt now prints the whole Containerfile as context, which grows long for large recipes. When several minimal diffs are equally valid, the LCS tie-break picks one, but each of them is correct.
