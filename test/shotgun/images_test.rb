@@ -184,6 +184,47 @@ class Shotgun::ImagesTest < Minitest::Test
     assert_equal ["RUN apk add curl --no-cache chromium", "USER dev"], Shotgun::Images.instructions(text)
   end
 
+  # Podman drops comment lines before it joins continuations, so a comment
+  # ending in a backslash continues nothing: the RUN after it is a real step
+  # and must reach the approval list (REVIEW.md finding 1).
+  def test_instructions_never_let_a_comment_swallow_the_next_instruction
+    text = "FROM localhost/shotgun-agent:latest\n# merely a comment \\\nRUN echo REVIEW_HIDDEN_INSTRUCTION\n" \
+           "USER dev\nWORKDIR /workspace\nENTRYPOINT [\"/usr/local/bin/shotgun-entrypoint\"]\n"
+    assert_includes Shotgun::Images.instructions(text), "RUN echo REVIEW_HIDDEN_INSTRUCTION"
+    assert_equal 5, Shotgun::Images.instructions(text).size
+  end
+
+  # A comment (or blank line) inside a continuation neither continues nor
+  # ends the instruction: podman runs `RUN echo a b` here.
+  def test_instructions_skip_comments_and_blanks_inside_a_continuation
+    text = "RUN echo a \\\n   # mid comment \\\n\n  b\nUSER dev\n"
+    assert_equal ["RUN echo a b", "USER dev"], Shotgun::Images.instructions(text)
+  end
+
+  # Podman continues on a backslash followed by trailing blanks, and still
+  # runs an instruction whose last line continues into end-of-file.
+  def test_instructions_follow_podman_on_trailing_blanks_and_a_final_continuation
+    text = "RUN echo e \\  \n  f\nRUN echo z \\"
+    assert_equal ["RUN echo e f", "RUN echo z"], Shotgun::Images.instructions(text)
+  end
+
+  # A `# escape=` parser directive changes the continuation marker: a
+  # backslash is then literal, so the following line is its own instruction.
+  def test_instructions_honor_the_escape_parser_directive
+    text = "# escape=`\nFROM localhost/shotgun-agent:latest\nRUN echo a `\n  b\nRUN echo d \\\nRUN echo e\n"
+    assert_equal ["FROM localhost/shotgun-agent:latest", "RUN echo a b", "RUN echo d \\", "RUN echo e"],
+                 Shotgun::Images.instructions(text)
+  end
+
+  # Heredoc bodies are not instructions and their `#` lines are content, not
+  # comments; the parser does not model them, so the prompt shows the whole
+  # recipe verbatim rather than a list that drops part of it.
+  def test_instructions_show_a_heredoc_recipe_verbatim
+    text = "FROM localhost/shotgun-agent:latest\nCOPY <<EOF /etc/motd\n# not a comment\nhello\nEOF\nUSER dev\n"
+    assert_equal ["FROM localhost/shotgun-agent:latest", "COPY <<EOF /etc/motd", "# not a comment",
+                  "hello", "EOF", "USER dev"], Shotgun::Images.instructions(text)
+  end
+
   def test_changes_reports_added_and_removed_instruction_lines
     old = "FROM alpine\nUSER dev\nWORKDIR /workspace\nENTRYPOINT [\"e\"]\n"
     appended = old.sub("USER dev", "RUN apk add chromium\nUSER dev")

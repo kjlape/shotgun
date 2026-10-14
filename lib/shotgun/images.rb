@@ -19,6 +19,12 @@ class Shotgun::Images
   WORKDIR = "/workspace"
   ENTRYPOINT = "/usr/local/bin/shotgun-entrypoint"
 
+  # A heredoc opener (`<<EOF`, `<<-"EOF"`): podman supports them, the
+  # instruction parser does not model them, so their presence switches the
+  # approval prompt to the verbatim recipe. A false match only costs a more
+  # literal prompt.
+  HEREDOC = /<<-?["']?[A-Za-z_][\w.-]*/
+
   # Pulls a named image if it isn't present locally. One imperative shell for
   # podman image operations, shared by later sandbox-image-config slices.
   #
@@ -144,11 +150,16 @@ class Shotgun::Images
   end
 
   # The instruction lines shown on the first-approval prompt: one per logical
-  # instruction (backslash continuations joined), comment and blank lines
-  # dropped, names upcased. The user grants these exact lines.
+  # instruction (continuations joined), comment and blank lines dropped,
+  # names upcased. The user grants these exact lines. A recipe with a heredoc
+  # is shown verbatim instead (every non-blank line as written): the parser
+  # does not model heredoc bodies, whose `#` lines are content rather than
+  # comments, and a faithful raw recipe beats a tidy list that omits a step.
   # @param text [String]
   # @return [Array<String>] e.g. ["FROM docker.io/library/alpine:3.24", "USER dev"]
   def self.instructions(text)
+    return text.lines(chomp: true).reject { |line| line.strip.empty? } if text.match?(HEREDOC)
+
     parsed_instructions(text).map { |name, value| "#{name} #{value}".strip.gsub(/\s+/, " ") }
   end
 
@@ -263,36 +274,56 @@ class Shotgun::Images
     raise Shotgun::Error, "#{rel_path}: containerfile not readable: #{e.message}"
   end
 
-  # Splits the text into logical [instruction, value] pairs: backslash
-  # continuations are joined — the marker is checked on the raw line and only
-  # then stripped from the fragment, so a continuation may itself end in a
-  # marker without ending the instruction early (a three-line RUN is one
-  # instruction) — comment-only and blank lines are dropped. The pair form the
+  # Splits the text into logical [instruction, value] pairs the way podman
+  # reads a Containerfile, so the approval list shows every step podman runs:
+  # comment lines (first non-blank character `#`) and blank lines are removed
+  # *before* continuations are joined — they neither continue nor end an
+  # instruction, so a comment ending in the marker cannot swallow the real
+  # instruction after it. The continuation marker is a trailing escape
+  # character (backslash, or the `# escape=` directive's), optionally followed
+  # by blanks; it is checked on the raw line and only then stripped, so an
+  # instruction may span any number of lines, and one still continuing at
+  # end-of-file is still an instruction (podman runs it). The pair form the
   # contract check and the prompt-line form build on.
   # @param text [String]
   # @return [Array<Array<String>>] [UPCASED instruction, value]
   def self.parsed_instructions(text)
+    marker = /#{Regexp.escape(escape_character(text))}[ \t]*\z/
     out = []
     buffer = nil
+    flush = lambda do
+      name, value = buffer.to_s.strip.split(/\s+/, 2)
+      out << [name.upcase, value.to_s.strip] if name
+      buffer = nil
+    end
     text.each_line do |raw|
       line = raw.sub(/\r?\n\z/, "")
-      # a trailing backslash continues the instruction onto the next line; it
-      # is dropped from the fragment but remembered across it, so an
-      # instruction may span any number of continuation lines
-      continuing = line.end_with?("\\")
-      fragment = line.sub(/\\\z/, "")
+      next if line.strip.empty? || line.lstrip.start_with?("#")
+
+      continuing = line.match?(marker)
+      fragment = line.sub(marker, "")
       buffer = buffer ? "#{buffer} #{fragment}" : fragment
-      next if continuing
-
-      stripped = buffer.strip
-      buffer = nil
-      next if stripped.empty? || stripped.start_with?("#")
-
-      name, value = stripped.split(/\s+/, 2)
-      out << [name.upcase, value.to_s.strip] if name
+      flush.call unless continuing
     end
+    flush.call if buffer
     out
   end
+
+  # The continuation character: a `# escape=` parser directive (backslash or
+  # backtick) may change it, but only among the directive lines at the very
+  # top of the file — podman stops reading directives at the first line that
+  # is not one, after which `# escape=` is an ordinary comment.
+  # @param text [String]
+  # @return [String] "\\" or "`"
+  def self.escape_character(text)
+    text.each_line do |raw|
+      directive = raw.match(/\A#[ \t]*([a-zA-Z][a-zA-Z0-9]*)[ \t]*=[ \t]*(\S+)[ \t]*\r?\n?\z/)
+      break unless directive
+      return directive[2] if directive[1].casecmp?("escape") && ["\\", "`"].include?(directive[2])
+    end
+    "\\"
+  end
+  private_class_method :escape_character
 
   # Lines of text absent from other, duplicates counted: the raw material of
   # the +/- change report.

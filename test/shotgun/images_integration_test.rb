@@ -43,4 +43,34 @@ class Shotgun::ImagesIntegrationTest < Minitest::Test
       assert_match(/Containerfile: containerfile changed since approval/, error.message)
     end
   end
+
+  # REVIEW.md finding 1, checked against podman itself: every step podman
+  # reports running must appear on Shotgun's approval list. The recipes cover
+  # the continued comment, comments and blanks inside a continuation, a
+  # backslash with trailing blanks, a final continuation, and `# escape=`.
+  def test_every_step_podman_runs_is_on_the_approval_list
+    recipes = {
+      "continuation" => "FROM localhost/shotgun-agent:latest\n# merely a comment \\\n" \
+                        "RUN echo REVIEW_HIDDEN_INSTRUCTION\nRUN echo a \\\n   # mid comment \\\n\n  b\n" \
+                        "RUN echo e \\  \n  f\n  # indented comment \\\nRUN echo g \\",
+      "escape" => "# escape=`\nFROM localhost/shotgun-agent:latest\nRUN echo a `\n  b\n" \
+                  "# c \\\nRUN echo d \\\nRUN echo e\n"
+    }
+    recipes.each do |name, recipe|
+      Dir.mktmpdir do |tmp|
+        File.write(File.join(tmp, "Containerfile"), recipe)
+        tag = "localhost/shotgun-parser-check-#{Process.pid}-#{name}:test"
+        begin
+          out, status = Open3.capture2e("podman", "build", "--no-cache", "-t", tag,
+                                        "-f", File.join(tmp, "Containerfile"), tmp)
+          assert status.success?, out
+          steps = out.scan(%r{^STEP \d+/\d+: (.*)$}).flatten.map { |s| s.strip.gsub(/\s+/, " ") }
+          refute_empty steps, out
+          assert_equal steps, Shotgun::Images.instructions(recipe), "#{name}: podman ran\n#{out}"
+        ensure
+          system("podman", "rmi", "-f", tag, out: File::NULL, err: File::NULL)
+        end
+      end
+    end
+  end
 end
