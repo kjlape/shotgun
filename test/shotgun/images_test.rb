@@ -287,6 +287,44 @@ class Shotgun::ImagesTest < Minitest::Test
                  Shotgun::Images.changes(old, new)
   end
 
+  # A one-line edit in a long recipe shows only a window of context around
+  # it, with each elided stretch collapsed to a marker that no prefix or
+  # Containerfile instruction could be mistaken for.
+  def test_changes_trims_context_around_a_single_edit_in_a_long_recipe
+    lines = (1..30).map { |n| "RUN echo #{n}" }
+    old = "#{lines.join("\n")}\n"
+    new = old.sub("RUN echo 15\n", "RUN echo fifteen\n")
+    assert_equal ["@@ 11 unchanged lines @@", "  RUN echo 12", "  RUN echo 13", "  RUN echo 14",
+                  "+ RUN echo fifteen", "- RUN echo 15",
+                  "  RUN echo 16", "  RUN echo 17", "  RUN echo 18", "@@ 12 unchanged lines @@"],
+                 Shotgun::Images.changes(old, new)
+  end
+
+  # A move whose ends are far apart gets a context window around each end, so
+  # both its old neighbors and its new ones are visible.
+  def test_changes_shows_context_around_both_ends_of_a_far_move
+    lines = (1..30).map { |n| "RUN echo #{n}" }
+    old = "#{lines.join("\n")}\n"
+    moved = lines.dup
+    moved.insert(24, moved.delete_at(4)) # "RUN echo 5" now runs after "RUN echo 25"
+    assert_equal ["  RUN echo 1", "  RUN echo 2", "  RUN echo 3", "  RUN echo 4", "- RUN echo 5",
+                  "  RUN echo 6", "  RUN echo 7", "  RUN echo 8", "@@ 14 unchanged lines @@",
+                  "  RUN echo 23", "  RUN echo 24", "  RUN echo 25", "+ RUN echo 5",
+                  "  RUN echo 26", "  RUN echo 27", "  RUN echo 28", "@@ 2 unchanged lines @@"],
+                 Shotgun::Images.changes(old, "#{moved.join("\n")}\n")
+  end
+
+  # Windows that overlap or touch merge, and a one-line gap between them is
+  # shown rather than replaced by a marker that saves nothing.
+  def test_changes_merges_nearby_windows_and_shows_a_one_line_gap
+    lines = (1..9).map { |n| "RUN echo #{n}" }
+    old = "#{lines.join("\n")}\n"
+    new = old.sub("RUN echo 1\n", "RUN echo one\n").sub("RUN echo 9\n", "RUN echo nine\n")
+    assert_equal ["+ RUN echo one", "- RUN echo 1", *(2..8).map { |n| "  RUN echo #{n}" },
+                  "+ RUN echo nine", "- RUN echo 9"],
+                 Shotgun::Images.changes(old, new)
+  end
+
   # --- build rechecks the approved bytes immediately before podman ----------
 
   def test_build_refuses_bytes_that_changed_since_approval
