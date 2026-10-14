@@ -72,7 +72,12 @@ class Shotgun::CliImageIntegrationTest < Minitest::Test
       assert_equal Shotgun::Images.digest(File.read(File.join(repo, "sandbox", "Containerfile"))),
                    record[File.realpath(repo)]["containerfile"]["digest"]
       assert_equal 1, podman_builds, out
-      assert podman_calls.any? { |argv| argv.start_with?("run ") }, out
+      # the scaffold's built image passes the built-image verification (a
+      # sealed probe run), and the launch runs the verified ID, not the tag
+      probe, launch = podman_calls.grep(/\Arun /).partition { |argv| argv.include?("--network=none") }
+      assert_equal 1, probe.size, podman_calls.inspect
+      assert_equal 1, launch.size, podman_calls.inspect
+      assert_match(/ sha256:\h{64} (-- )?sh -c /, launch.first)
       assert_empty podman_calls.grep(/\Apull/), "a built tag is never pulled"
     end
   end

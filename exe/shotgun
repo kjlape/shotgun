@@ -120,12 +120,19 @@ module Shotgun
     # launch. Writes git mode's session record after the build (and under
     # SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must know about
     # every session volume a launch could have put commits in.
+    # A built image is verified against the contract inside Images.build, and
+    # the launch runs the verified image ID in the tag's argv slot — not the
+    # mutable per-repo tag, which another build of the same repo could move
+    # between the verification and podman run. The tag still names the image
+    # in the summary (and in the dry run, which builds nothing).
     def self.launch_plan(plan)
+      argv = plan.argv
       unless ENV["SHOTGUN_NO_LAUNCH"]
         if plan.containerfile
-          Shotgun::Images.build(plan.repo_dir, plan.containerfile[:path],
-                                approved: {path: plan.containerfile[:path],
-                                           digest: plan.containerfile[:digest]})
+          id = Shotgun::Images.build(plan.repo_dir, plan.containerfile[:path],
+                                     approved: {path: plan.containerfile[:path],
+                                                digest: plan.containerfile[:digest]})
+          argv = pin_image(argv, plan.image, id)
         else
           Shotgun::Images.ensure_pulled(plan.image)
         end
@@ -133,10 +140,22 @@ module Shotgun
       if (record = plan.session)
         Shotgun::Session.write(Shotgun::Session.dir(record["repo"]), record)
       end
-      Shotgun::Runner.run(plan.argv)
+      Shotgun::Runner.run(argv)
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"
       3
+    end
+
+    # Swaps the image slot of a profile argv for the verified image ID. The
+    # image is the first argv element equal to the tag (every profile puts
+    # mounts and flags before it, none of them a bare image name, and the
+    # command after it), as ComposeLaunch and GUILaunch locate it too.
+    # @param argv [Array<String>]  @param tag [String]  @param id [String]
+    # @return [Array<String>] a copy with the image slot replaced
+    # @raise [Shotgun::Error] when the argv does not contain the tag
+    def self.pin_image(argv, tag, id)
+      at = argv.index(tag) or raise Shotgun::Error, "internal: built image #{tag} not in the launch command"
+      argv.dup.tap { |pinned| pinned[at] = id }
     end
 
     # scaffold [--file <path>]: writes Shotgun::Scaffold's starting
