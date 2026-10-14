@@ -2,6 +2,7 @@ require_relative "error"
 require_relative "launch"
 require_relative "slug"
 require "digest"
+require "json"
 require "open3"
 require "tempfile"
 
@@ -24,6 +25,28 @@ class Shotgun::Images
   # approval prompt to the verbatim recipe. A false match only costs a more
   # literal prompt.
   HEREDOC = /<<-?["']?[A-Za-z_][\w.-]*/
+  # What podman's --iidfile holds for a built image.
+  IMAGE_ID = /\Asha256:[0-9a-f]{64}\z/
+
+  # The verification probe's podman run flags: strictly less than any launch
+  # profile gets — no mounts at all (so no host path, protected dir or socket
+  # can be reached), no network, every capability dropped, no privilege gain,
+  # a read-only root, never a pull (the ID is local), removed on exit, and
+  # killed after PROBE_TIMEOUT seconds so a wedged image can't hang the CLI.
+  PROBE_TIMEOUT = 30
+  PROBE_FLAGS = ["--rm", "--pull=never", "--network=none", "--cap-drop=all",
+                 "--security-opt=no-new-privileges", "--read-only",
+                 "--timeout=#{PROBE_TIMEOUT}", "--entrypoint=/bin/sh"].freeze
+  # Four lines out: uid, gid, user name, and whether the entrypoint is an
+  # executable file for that user. Only sh builtins (test, printf) and id.
+  PROBE_SCRIPT = <<~SH.freeze
+    printf '%s\\n' "$(id -u)" "$(id -g)" "$(id -un 2>/dev/null)"
+    if [ -f #{ENTRYPOINT} ] && [ -x #{ENTRYPOINT} ]; then echo executable; else echo missing; fi
+  SH
+
+  # The instructions podman's parser reads heredocs for; elsewhere `<<EOF` is
+  # literal text.
+  HEREDOC_INSTRUCTIONS = %w[RUN COPY ADD].freeze
 
   # Pulls a named image if it isn't present locally. One imperative shell for
   # podman image operations, shared by later sandbox-image-config slices.
@@ -78,19 +101,24 @@ class Shotgun::Images
   # is of exact bytes, and bytes approved are the bytes built, whatever
   # happens to the original afterwards (the next run's recheck re-prompts).
   #
+  # The image is tagged repo_image, but what build returns — and what the
+  # launch should run — is the built image's immutable ID, verified against
+  # the contract (verify) before it is returned: a mutable tag could be moved
+  # between the check and the launch.
+  #
   # @param repo_dir [String]
   # @param rel_path [String] containerfile key as written in .pi-sandbox
   # @param approved [Hash{Symbol => String}] the snapshot the request approved:
   #   :path (as written) and :digest (SHA-256 hex of the approved bytes) — the
   #   Plan's containerfile metadata
-  # @param runner [#call(Array<String>) -> [Integer, String]] shell seam as in
-  #   ensure_pulled; tests inject a fake so no podman ever runs
-  # @return [String] the per-repo tag (repo_image)
+  # @param runner [#call(Array<String>) -> [Integer, String, String]] shell
+  #   seam as in verify; tests inject a fake so no podman ever runs
+  # @return [String] the verified image ID ("sha256:<hex>")
   # @raise [Shotgun::Error] when the path escapes the repo, the file is
   #   missing or unreadable, the bytes changed since approval, it breaks the
   #   contract (the message names the expectation, e.g. "sandbox/Containerfile:
-  #   must run as user 'dev' with uid/gid 65535 (found: USER app)"), or the
-  #   build fails
+  #   must run as user 'dev' with uid/gid 65535 (found: USER app)"), the
+  #   build fails, or the built image breaks the contract (verify)
   def self.build(repo_dir, rel_path, approved:, runner: method(:shell))
     abs = resolve_containerfile(repo_dir, rel_path)
     text = read_containerfile(abs, rel_path)
@@ -107,17 +135,65 @@ class Shotgun::Images
     # failed build, anything raised in between. The original is left as-is;
     # the context stays the repo root.
     file = Tempfile.new("shotgun-containerfile-")
+    # podman writes the built image's ID here (--iidfile): the identity of
+    # exactly what this build produced, read from the build itself rather
+    # than by resolving the mutable tag afterwards, which another build of
+    # the same repo could have moved in between.
+    iid = Tempfile.new("shotgun-iid-")
     begin
       file.write(text)
       file.close
-      status, err = runner.(["podman", "build", "-t", tag, "-f", file.path, repo_dir])
+      iid.close
+      status, err = runner.(["podman", "build", "-t", tag, "-f", file.path, "--iidfile", iid.path, repo_dir])
       raise Shotgun::Error, "failed to build #{rel_path}: #{err.strip}" unless status.zero?
 
-      tag
+      id = File.read(iid.path).strip
+      unless id.match?(IMAGE_ID)
+        raise Shotgun::Error, "failed to build #{rel_path}: podman reported no image ID (got #{id.inspect})"
+      end
+
+      verify(id, path: rel_path, runner: runner)
     ensure
       file.close unless file.closed?
       file.unlink
+      iid.unlink
     end
+  end
+
+  # Verifies the built image itself against the contract — what the text
+  # preflight cannot see: inherited base-image metadata, the uid/gid `dev`
+  # actually got, and whether the entrypoint exists and is executable. Two
+  # steps, both on the immutable image ID, never the mutable tag:
+  #
+  # 1. Metadata (`podman image inspect`): Config.User names dev (or
+  #    65535[:65535]), Config.WorkingDir is /workspace, and Config.Entrypoint
+  #    is exactly [ENTRYPOINT]. Exactly, not just a first element: a shell-form
+  #    ENTRYPOINT becomes ["/bin/sh", "-c", …], which drops the launch
+  #    command, and extra arguments would run before it.
+  # 2. A probe container of that ID (PROBE_FLAGS: no mounts, no network, no
+  #    capabilities, no-new-privileges, read-only root, removed on exit, a
+  #    hard timeout) that overrides the entrypoint with the image's /bin/sh to
+  #    print `id -u`, `id -g`, `id -un` and whether ENTRYPOINT is an
+  #    executable file — as the image's own configured user, the user the
+  #    launch starts as. It runs inside a container, never on the host, with
+  #    strictly less than the real launch gets, so verifying adds no reach.
+  #    The answers come from the image's own sh and id: a correctness check
+  #    against mistakes, not an attestation — an image that lies about itself
+  #    gains nothing, since the launch still applies the same sandbox. An
+  #    image without a working sh/id fails closed.
+  #
+  # @param image_id [String] "sha256:<64 hex>" from the build's iidfile
+  # @param path [String] the containerfile as written, for error messages
+  # @param runner [#call(Array<String>) -> [Integer, String, String]] shell
+  #   seam returning [exit status, stderr, stdout]; tests inject a fake
+  # @return [String] image_id, verified
+  # @raise [Shotgun::Error] naming the unmet expectation, e.g.
+  #   "sandbox/Containerfile: built image's user must have uid/gid 65535
+  #   (found: uid 1000, gid 1000)", or when it could not be checked at all
+  def self.verify(image_id, path:, runner: method(:shell))
+    check_image_config(inspect_config(image_id, path, runner), path)
+    check_probe(probe(image_id, path, runner), path)
+    image_id
   end
 
   # Reads and vets the repo Containerfile without building anything: resolves
@@ -128,7 +204,7 @@ class Shotgun::Images
   # Pure host file access, no podman; the dry run's only containerfile work.
   # A text check, not proof: it sees instructions, not the built image's
   # actual filesystem ids — a `USER dev` whose own adduser line maps dev to a
-  # different uid still passes.
+  # different uid still passes here, and only build's verify catches it.
   #
   # @param repo_dir [String]  @param rel_path [String]
   # @return [Hash{Symbol => String}] {path:, digest:, text:}
@@ -207,8 +283,11 @@ class Shotgun::Images
   # launcher runs — an earlier stage's directive (or a comment mentioning one)
   # proves nothing about the final image. WORKDIR accumulates within a stage
   # (relative entries join the previous workdir), so the check resolves to the
-  # final directory. Text limits it honestly: "USER dev" is matched by
-  # name/number, not by what the adduser line actually assigned.
+  # final directory. Heredoc bodies are content, not instructions, so they
+  # are skipped (a `USER dev` line inside `RUN <<EOF … EOF` proves nothing).
+  # Text limits it honestly: "USER dev" is matched by name/number, not by
+  # what the adduser line actually assigned — build verifies the built image
+  # itself (verify) for that.
   #
   # @param text [String] the Containerfile content
   # @param path [String] the path as written, for error messages
@@ -216,7 +295,7 @@ class Shotgun::Images
   # @raise [Shotgun::Error] naming the broken expectation
   def self.validate_contract(text, path:)
     user = workdir = entrypoint = nil
-    parsed_instructions(text).each do |name, value|
+    parsed_instructions(text, heredocs: true).each do |name, value|
       case name
       when "FROM"
         # a FROM starts a new stage built from its base image: whatever an
@@ -234,19 +313,20 @@ class Shotgun::Images
     {user: user, workdir: workdir, entrypoint: entrypoint}
   end
 
-  # Runs the argv and returns [exit status, stderr]. Raises instead of
-  # inventing a status when podman can't run at all (no podman on PATH), and
-  # when podman was killed by a signal — a signaled run's exit status is nil,
-  # which .to_i would otherwise silently read as success.
+  # Runs the argv and returns [exit status, stderr, stdout] — stdout last, so
+  # callers that only need the status and stderr destructure two. Raises
+  # instead of inventing a status when podman can't run at all (no podman on
+  # PATH), and when podman was killed by a signal — a signaled run's exit
+  # status is nil, which .to_i would otherwise silently read as success.
   #
   # @param argv [Array<String>]
-  # @return [Array(Integer, String)] [exit status, stderr]
+  # @return [Array(Integer, String, String)] [exit status, stderr, stdout]
   # @raise [Shotgun::Error] when the program is missing or was signaled
   def self.shell(argv)
-    _, err, status = Open3.capture3(*argv)
+    out, err, status = Open3.capture3(*argv)
     raise Shotgun::Error, "#{argv.first} was killed by signal #{status.termsig}: #{err.strip}" if status.termsig
 
-    [status.exitstatus, err]
+    [status.exitstatus, err, out]
   rescue Errno::ENOENT => e
     raise Shotgun::Error, "could not run #{argv.first}: #{e.message}"
   end
@@ -300,19 +380,39 @@ class Shotgun::Images
   # instruction may span any number of lines, and one still continuing at
   # end-of-file is still an instruction (podman runs it). The pair form the
   # contract check and the prompt-line form build on.
+  #
+  # With heredocs: true (the contract check) heredoc bodies are skipped: after
+  # a RUN/COPY/ADD — the only instructions podman's parser gives heredocs —
+  # whose logical line opens one or more (`<<EOF`, `<<-EOF`, `<<"EOF"`), the
+  # following raw lines are body content, not instructions, up to each
+  # opener's terminator in turn (`<<-` also allows leading tabs before it).
+  # Without this a body line such as `USER dev` would count as a directive.
+  # An unterminated heredoc swallows the rest of the file, which can only make
+  # the contract check fail (closed), never pass. The prompt-line form keeps
+  # the default: a recipe with a heredoc is shown verbatim anyway.
   # @param text [String]
+  # @param heredocs [Boolean] skip heredoc bodies
   # @return [Array<Array<String>>] [UPCASED instruction, value]
-  def self.parsed_instructions(text)
+  def self.parsed_instructions(text, heredocs: false)
     marker = /#{Regexp.escape(escape_character(text))}[ \t]*\z/
     out = []
     buffer = nil
+    pending = [] # heredoc terminators still to consume, in order: [word, dash]
     flush = lambda do
       name, value = buffer.to_s.strip.split(/\s+/, 2)
-      out << [name.upcase, value.to_s.strip] if name
+      if name
+        out << [name.upcase, value.to_s.strip]
+        pending.concat(heredoc_terminators(value.to_s)) if heredocs && HEREDOC_INSTRUCTIONS.include?(name.upcase)
+      end
       buffer = nil
     end
     text.each_line do |raw|
       line = raw.sub(/\r?\n\z/, "")
+      unless pending.empty?
+        word, dash = pending.first
+        pending.shift if (dash ? line.sub(/\A\t+/, "") : line) == word
+        next
+      end
       next if line.strip.empty? || line.lstrip.start_with?("#")
 
       continuing = line.match?(marker)
@@ -339,6 +439,19 @@ class Shotgun::Images
     "\\"
   end
   private_class_method :escape_character
+
+  # The heredoc terminators a logical instruction line opens, in order: each
+  # unquoted-word `<<WORD`, `<<-WORD`, `<<"WORD"` or `<<'WORD'` (optionally
+  # after an fd number). An opener glued to other text (`"<<EOF"`, `a<<b`)
+  # is not one, as in podman's word-based parser.
+  # @param value [String] the instruction's arguments
+  # @return [Array<Array(String, Boolean)>] [terminator word, dash form?]
+  def self.heredoc_terminators(value)
+    value.scan(/(?:\A|\s)\d*<<(-?)(["']?)([A-Za-z_][\w.-]*)\2(?=\s|\z)/).map do |dash, _quote, word|
+      [word, !dash.empty?]
+    end
+  end
+  private_class_method :heredoc_terminators
 
   # LCS line diff of old against new: walks both in order, emitting common
   # lines as "  " context and flushing each changed run as its "+" lines then
@@ -416,6 +529,83 @@ class Shotgun::Images
     out
   end
   private_class_method :trim_context
+
+  # @return [Hash] the image's Config from `podman image inspect`
+  # @raise [Shotgun::Error] when podman can't inspect it or answers garbage
+  def self.inspect_config(image_id, path, runner)
+    status, err, out = runner.(["podman", "image", "inspect", "--format", "json", image_id])
+    raise Shotgun::Error, "#{path}: could not inspect the built image #{image_id}: #{err.to_s.strip}" unless status.zero?
+
+    config = JSON.parse(out.to_s).first&.fetch("Config", nil)
+    raise JSON::ParserError, "no Config" unless config.is_a?(Hash)
+
+    config
+  rescue JSON::ParserError, NoMethodError, TypeError => e
+    raise Shotgun::Error, "#{path}: could not read the built image's metadata: #{e.message}"
+  end
+  private_class_method :inspect_config
+
+  # @param config [Hash] image Config  @param path [String]
+  # @raise [Shotgun::Error] naming the first unmet metadata expectation
+  def self.check_image_config(config, path)
+    user = config["User"].to_s
+    unless user_matches?(user)
+      raise Shotgun::Error, "#{path}: built image must run as user '#{USER}' with uid/gid #{UID} " \
+                            "(found: #{user.empty? ? "no user (root)" : "user #{user}"})"
+    end
+    workdir = config["WorkingDir"].to_s
+    unless workdir == WORKDIR
+      raise Shotgun::Error, "#{path}: built image must have working directory #{WORKDIR} " \
+                            "(found: #{workdir.empty? ? "none" : workdir})"
+    end
+    entrypoint = config["Entrypoint"]
+    return if entrypoint == [ENTRYPOINT]
+
+    raise Shotgun::Error, "#{path}: built image must have entrypoint [\"#{ENTRYPOINT}\"] in exec form " \
+                          "(found: #{entrypoint.nil? || entrypoint.empty? ? "none" : JSON.generate(entrypoint)})"
+  end
+  private_class_method :check_image_config
+
+  # @return [Array<String>] the probe's four answer lines
+  # @raise [Shotgun::Error] when the probe can't run (fail closed)
+  def self.probe(image_id, path, runner)
+    status, err, out = runner.(["podman", "run", *PROBE_FLAGS, image_id, "-c", PROBE_SCRIPT])
+    lines = out.to_s.lines(chomp: true)
+    return lines if status.zero? && lines.size == 4 && lines[0].match?(/\A\d+\z/) && lines[1].match?(/\A\d+\z/)
+
+    detail = [err, out].map { |s| s.to_s.strip }.reject(&:empty?).join(" / ")
+    detail = "exit #{status}" if detail.empty?
+    raise Shotgun::Error, "#{path}: could not verify the built image's user and entrypoint " \
+                          "(the check runs /bin/sh and id inside the image): #{detail}"
+  end
+  private_class_method :probe
+
+  # @param lines [Array<String>] uid, gid, name, entrypoint state  @param path [String]
+  # @raise [Shotgun::Error] naming the first unmet expectation
+  def self.check_probe(lines, path)
+    uid, gid, name, entry = lines
+    unless uid == UID.to_s && gid == GID.to_s
+      raise Shotgun::Error, "#{path}: built image's user must have uid/gid #{UID} (found: uid #{uid}, gid #{gid})"
+    end
+    unless name == USER
+      raise Shotgun::Error, "#{path}: built image's uid #{UID} must be named '#{USER}' in its user database " \
+                            "(found: #{name.to_s.empty? ? "no entry" : name})"
+    end
+    return if entry == "executable"
+
+    raise Shotgun::Error, "#{path}: built image's entrypoint #{ENTRYPOINT} is missing or not executable " \
+                          "by '#{USER}'"
+  end
+  private_class_method :check_probe
+
+  # Config.User accepts what check_user accepts from a USER line.
+  # @param user [String]
+  # @return [Boolean]
+  def self.user_matches?(user)
+    name, group = user.strip.split(":")
+    [USER, UID.to_s].include?(name) && (group.nil? || group.empty? || [USER, GID.to_s].include?(group))
+  end
+  private_class_method :user_matches?
 
   # Relative WORKDIR entries join the previous one, absolute ones replace it.
   # @param current [String, nil]  @param value [String]

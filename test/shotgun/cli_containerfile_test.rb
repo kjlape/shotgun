@@ -17,9 +17,27 @@ module Shotgun
   # never pulled or re-probed.
   class CliContainerfileTest < Minitest::Test
     FIXTURE = File.expand_path("../fixtures/containerfile-repo", __dir__)
-    SHIM = <<~'SH'
+    # Beyond logging, the shim answers what build's verification asks: the
+    # build writes its --iidfile, `image inspect` reports contract metadata,
+    # and the probe run (the one with --network=none) reports uid/gid
+    # $SHIM_UID (default 65535), user dev and an executable entrypoint.
+    IMAGE_ID = "sha256:#{"0" * 64}"
+    SHIM = <<~SH
       #!/bin/sh
       echo "$*" >> "$PODMAN_LOG"
+      case "$1" in
+        build)
+          while [ $# -gt 0 ]; do
+            if [ "$1" = --iidfile ]; then printf '%s' '#{IMAGE_ID}' > "$2"; fi
+            shift
+          done ;;
+        image)
+          printf '%s' '[{"Config":{"User":"dev","WorkingDir":"/workspace","Entrypoint":["#{Shotgun::Images::ENTRYPOINT}"]}}]' ;;
+        run)
+          case "$*" in
+            *--network=none*) printf '%s\n' "${SHIM_UID:-65535}" "${SHIM_UID:-65535}" dev executable ;;
+          esac ;;
+      esac
       exit 0
     SH
 
@@ -92,7 +110,7 @@ module Shotgun
                     "text" => @recipe}, record[File.realpath(@repo)]["containerfile"])
       assert_equal 1, podman_builds
       assert podman_calls.any? { |argv| argv.start_with?("run ") }, "the launch follows the build"
-      assert_empty podman_calls.grep(/pull/), "a built tag is never pulled"
+      assert_empty podman_calls.grep(/\Apull/), "a built tag is never pulled"
       assert_empty podman_calls.grep(/image exists/), "a built tag is never probed for a pull"
     end
 
@@ -169,6 +187,33 @@ module Shotgun
       assert_equal 2, status.exitstatus
       assert_match(/no terminal/, err)
       assert_equal 0, podman_builds, "no build after changed bytes"
+    end
+
+    # The launch runs the image ID the verification checked, never the
+    # mutable per-repo tag (the dry run, which builds nothing, still names
+    # the tag).
+    def test_launch_runs_the_verified_image_id_not_the_tag
+      approve_in_store(@recipe)
+      _out, err, status = Open3.capture3(real_env, exe, "run", @repo, "--", "echo", "hi")
+      assert_equal 0, status.exitstatus, err
+      runs = podman_calls.grep(/\Arun /)
+      probe, launch = runs.partition { |argv| argv.include?("--network=none") }
+      assert_equal 1, probe.size, podman_calls.inspect
+      assert_equal 1, launch.size, podman_calls.inspect
+      assert_match(/ #{IMAGE_ID} echo hi\z/, launch.first)
+      refute_match(/localhost\/shotgun-.+:repo/, launch.first, "the launch must not run the mutable tag")
+      assert_operator podman_calls.index(probe.first), :<, podman_calls.index(launch.first), "verified before launch"
+    end
+
+    # A recipe that passes the text preflight but builds an image whose user
+    # has the wrong uid is refused after the build, before any launch.
+    def test_a_built_image_breaking_the_contract_never_launches
+      approve_in_store(@recipe)
+      _out, err, status = Open3.capture3(real_env.merge("SHIM_UID" => "1000"), exe, "run", @repo, "--", "echo", "hi")
+      assert_equal 3, status.exitstatus
+      assert_match(%r{^shotgun: sandbox/Containerfile: built image's user must have uid/gid 65535 \(found: uid 1000, gid 1000\)$}, err)
+      assert_equal 1, podman_builds
+      assert_empty podman_calls.grep(/\Arun /).reject { |argv| argv.include?("--network=none") }, "no launch after a failed verification"
     end
 
     private

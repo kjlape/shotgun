@@ -15,9 +15,9 @@ class ProfilesDocTest < Minitest::Test
   end
 
   # The sandbox-image section must name both keys, their mutual exclusion,
-  # and the limits of the text-only contract check — the docs may not imply
-  # a built-image verification the cycle does not do.
-  def test_sandbox_image_section_documents_keys_exclusion_and_text_only_limits
+  # both contract checks and the honest limits of the built-image one — the
+  # docs may not imply more than the probe proves.
+  def test_sandbox_image_section_documents_keys_exclusion_and_contract_checks
     doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
     assert_match(/^## Sandbox image$/, doc)
     assert_match(/exactly one.{0,3} of two keys/, doc)
@@ -25,10 +25,15 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/pulled before launch/, doc)
     assert_match(/exact bytes/, doc)
     assert_match(/no caching\s*policy/, doc)
-    assert_match(/text-only preflight/, doc)
-    assert_match(/does \*\*not\*\* verify/, doc)
-    assert_match(/the\s+uid\/gid `dev` actually maps to/, doc)
-    assert_match(/no post-build image inspection at runtime/, doc)
+    assert_match(/\*\*Text preflight\*\*/, doc)
+    assert_match(/Heredoc bodies/, doc)
+    assert_match(/\*\*Built-image verification\*\*, after every build and before launch/, doc)
+    assert_match(/immutable ID/, doc)
+    assert_match(/no mounts, no network, every\s+capability dropped/, doc)
+    assert_match(/strictly\s+less than any launch profile/, doc)
+    assert_match(/runs that verified image ID, never the tag/, doc)
+    assert_match(/trusts the image's own `sh` and `id`/, doc)
+    assert_match(/only repo-built images are verified/, doc)
     assert_match(/not.*covered.*without any re-prompt|are \*\*not\*\* covered/, doc)
     assert_match(/no image publishing or pushing, no digest pinning/, doc)
   end

@@ -190,21 +190,39 @@ they can change (or be changed) between approvals without any re-prompt.
 Whatever the recipe builds must satisfy what the launcher expects, because
 repo-file ownership and (for compose profiles) nested-container plumbing
 depend on it: the final stage must declare `USER dev` (uid/gid 65535),
-`WORKDIR /workspace`, and `ENTRYPOINT /usr/local/bin/shotgun-entrypoint`.
-Shotgun checks these declared directives in the Containerfile text before
-any prompt or build, and refuses with the broken expectation named.
+`WORKDIR /workspace`, and `ENTRYPOINT ["/usr/local/bin/shotgun-entrypoint"]`.
+Shotgun checks it twice, and refuses with the unmet expectation named:
 
-This is a **text-only preflight, and a weaker guarantee than it may read**:
-it validates the declared final-stage `USER`/`WORKDIR`/`ENTRYPOINT`
-directives and nothing about the built image. It does **not** verify the
-uid/gid `dev` actually maps to (an `adduser` line could map it elsewhere),
-that the entrypoint binary exists, is executable or behaves as expected,
-metadata inherited from the base image, or any other recipe semantics — and
-there is no post-build image inspection at runtime. Strengthening this check
-is tracked in [verify-built-image-contract](../enhancements/verify-built-image-contract.md).
-The approval prompt
-itself (you read the exact instructions before they ever build) is the
-control that keeps this honest.
+1. **Text preflight**, before any prompt or build: the final stage's
+   declared `USER`/`WORKDIR`/`ENTRYPOINT` directives. Heredoc bodies
+   (`RUN <<EOF … EOF`) are content, not directives, so a `USER dev` line
+   inside one does not count. This is early feedback only: text cannot show
+   what the build actually produces.
+2. **Built-image verification**, after every build and before launch, on the
+   image's immutable ID (from the build itself, not the mutable
+   `localhost/shotgun-<repo>:repo` tag). The image's metadata must say user
+   `dev` (or `65535`), working directory `/workspace`, and exactly
+   `["/usr/local/bin/shotgun-entrypoint"]` as entrypoint — exec form, so a
+   shell-form `ENTRYPOINT` that passes the text check is refused here. Then a
+   sealed probe container of that ID — no mounts, no network, every
+   capability dropped, `no-new-privileges`, read-only root, a 30-second
+   limit, removed on exit — runs the image's own `/bin/sh` and `id` to
+   confirm its user really has uid/gid 65535, is named `dev` in the image's
+   user database, and can execute the entrypoint. The probe gets strictly
+   less than any launch profile, so verifying grants nothing. An image with
+   no working `/bin/sh` or `id` cannot be checked and is refused.
+
+The launch then runs that verified image ID, never the tag, so a
+concurrent rebuild of the same repo cannot swap the image in between.
+
+The probe trusts the image's own `sh` and `id` to report on themselves: it
+catches recipe mistakes (an `adduser` that picked another uid, a missing or
+non-executable entrypoint, an inherited user database), not an image built to
+lie — which gains nothing, since the launch applies the same sandbox either
+way. It does not check how the entrypoint behaves, or anything about images
+named with the `image` key (only repo-built images are verified). The
+approval prompt itself (you read the exact instructions before they ever
+build) remains the control on what the recipe does.
 
 `shotgun scaffold [--file <path>]` writes a contract-correct starting
 Containerfile into the repo you are standing in and sets the `containerfile`
