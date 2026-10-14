@@ -22,7 +22,8 @@ module Shotgun
       end
     end
 
-    # Drops leading --yolo flags (approve .pi-sandbox requests without asking).
+    # Drops leading --yolo flags (approve .pi-sandbox requests and profile
+    # changes without asking).
     # Flags go before the repo; everything after it belongs to the command.
     def self.take_yolo(argv)
       yolo = false
@@ -60,10 +61,11 @@ module Shotgun
       launch_plan(plan)
     end
 
-    # Asks the user to approve what .pi-sandbox requests (see Approval.check).
+    # Asks the user to approve what .pi-sandbox requests and a widened
+    # detected profile (see Approval.check).
     # @return [Boolean] false (after saying why) when the launch must not go ahead
     def self.approve(plan, yolo:)
-      Shotgun::Approval.check(plan.request, yolo: yolo)
+      Shotgun::Approval.check(plan.request, change: plan.profile_change, yolo: yolo)
       true
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"

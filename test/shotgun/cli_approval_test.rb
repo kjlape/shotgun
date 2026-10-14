@@ -93,7 +93,82 @@ module Shotgun
       assert_match(/git = true needs the repo profile \(resolved: compose\)/, err)
     end
 
+    def test_widened_detection_asks_before_launch
+      plain = File.join(@tmp, "plain")
+      FileUtils.mkdir_p(plain)
+      store = File.join(@home, ".config", "shotgun", "approvals.json")
+
+      # first launch: recorded silently
+      out, err, status = Open3.capture3(env, exe, plain, "echo", "hi")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/detected profile: repo/, out)
+      assert_equal({"launched_profile" => "repo"}, JSON.parse(File.read(store))[plain])
+
+      # the agent adds a compose file from inside the sandbox
+      File.write(File.join(plain, "compose.yml"), "services: {}\n")
+      [[plain], ["run", plain]].each do |args|
+        out, err, status = Open3.capture3(env, exe, *args)
+        assert_equal 2, status.exitstatus, args.inspect
+        assert_empty out
+        assert_match(/^shotgun: #{Regexp.escape(plain)}: the detected profile widened since the last launch:$/, err)
+        assert_match(/^  profile: repo → compose$/, err)
+        assert_match(/^  detected from: compose\.yml$/, err)
+        assert_match(/^shotgun: not launching: this profile change is not approved and there is no terminal/, err)
+        refute_match(/would run/, err)
+      end
+
+      # --yolo launches without asking and records nothing
+      out, err, status = Open3.capture3(env, exe, "--yolo", plain, "echo", "hi")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/detected profile: compose/, out)
+      assert_equal "repo", JSON.parse(File.read(store))[plain]["launched_profile"]
+
+      # a yes on a terminal records the wider profile; later launches are silent
+      output = pty_run(env, exe, plain, "echo", "hi", answer: "y\n")
+      assert_match(/profile: repo → compose/, output)
+      assert_match(/would run: .* echo hi/, output)
+      assert_equal "compose", JSON.parse(File.read(store))[plain]["launched_profile"]
+      _out, err, status = Open3.capture3(env, exe, plain)
+      assert_equal 0, status.exitstatus, err
+
+      # narrowing back to repo is recorded silently
+      File.delete(File.join(plain, "compose.yml"))
+      _out, err, status = Open3.capture3(env, exe, plain)
+      assert_equal 0, status.exitstatus, err
+      assert_equal "repo", JSON.parse(File.read(store))[plain]["launched_profile"]
+    end
+
+    def test_widened_detection_declined_on_a_terminal_refuses
+      plain = File.join(@tmp, "plain")
+      FileUtils.mkdir_p(plain)
+      Open3.capture3(env, exe, plain)
+      File.write(File.join(plain, "compose.yml"), "services: {}\n")
+      output = pty_run(env, exe, plain, "echo", "hi", answer: "n\n")
+      assert_match(/not launching: profile change not approved/, output)
+      refute_match(/would run/, output)
+    end
+
     private
+
+    # Runs the CLI on a pseudo-terminal (Approval.check asks only on a TTY),
+    # typing answer once the prompt shows.
+    # @return [String] everything the CLI wrote
+    def pty_run(env, *cmd, answer:)
+      require "pty"
+      require "timeout"
+      output = +""
+      PTY.spawn(env, *cmd) do |r, w, pid|
+        Timeout.timeout(20) do
+          output << r.readpartial(4096) until output.include?("[y/N]")
+          w.write(answer)
+          loop { output << r.readpartial(4096) }
+        rescue EOFError, Errno::EIO
+          nil
+        end
+        Process.wait(pid)
+      end
+      output.force_encoding(Encoding::UTF_8)
+    end
 
     def git_init(repo)
       git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]

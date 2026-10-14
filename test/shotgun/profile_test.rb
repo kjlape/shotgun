@@ -13,6 +13,20 @@ module Shotgun
       assert_equal "gui-compose", Profile.detect(facts(compose: true, gui: true))
     end
 
+    def test_wider_is_defined_by_grants
+      {%w[repo compose] => true, %w[repo gui] => true, %w[repo gui-compose] => true,
+       %w[compose gui-compose] => true, %w[gui gui-compose] => true,
+       %w[compose gui] => true, %w[gui compose] => true,
+       %w[compose repo] => false, %w[gui repo] => false, %w[gui-compose compose] => false,
+       %w[gui-compose gui] => false, %w[gui-compose repo] => false, %w[repo repo] => false}.each do |(from, to), wider|
+        assert_equal wider, Profile.wider?(from, to), "#{from} → #{to}"
+      end
+    end
+
+    def test_every_profile_has_grants
+      assert_equal PROFILES, Profile::GRANTS.keys
+    end
+
     def test_all_profiles_in_constant
       assert_equal %w[repo compose gui gui-compose], PROFILES
     end

@@ -333,4 +333,24 @@ class Shotgun::PlanTest < Minitest::Test
   ensure
     old.each { |k, v| ENV[k] = v }
   end
+
+  def test_reports_the_profile_change_since_the_last_launch
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      old_home = ENV["HOME"]
+      ENV["HOME"] = File.join(tmp, "home")
+      repo = File.join(tmp, "repo")
+      FileUtils.mkdir_p([ENV["HOME"], repo])
+      change = Shotgun::Plan.for(repo, []).profile_change
+      assert_equal [nil, "repo"], [change.from, change.to], "an unseen repo"
+      Shotgun::Approval.record_profile(repo, "repo", Shotgun::Approval.store_path)
+      assert_nil Shotgun::Plan.for(repo, []).profile_change
+      FileUtils.touch(File.join(repo, "compose.yml"))
+      change = Shotgun::Plan.for(repo, []).profile_change
+      assert_equal ["repo", "compose", ["compose.yml"]], [change.from, change.to, change.triggers]
+      assert change.wider?
+    ensure
+      ENV["HOME"] = old_home
+    end
+  end
 end

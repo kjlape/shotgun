@@ -27,7 +27,7 @@ GitDir.mount / .guards   worktree common dir; read-only hooks/config
                             sessions; silent when podman can't be asked)
 ```
 
-The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt), prints the summary, and — unless `SHOTGUN_NO_LAUNCH` — pulls a named `image` (`Images.ensure_pulled`) or builds the granted `containerfile` (`Images.build`: it rechecks the approved bytes immediately before podman runs and feeds podman a private 0600 copy of them, so bytes approved are bytes built), writes git mode's session record, and calls `Runner.run(argv)`. A built tag is never pulled; the dry run (`SHOTGUN_NO_LAUNCH=1`) skips the pull/build entirely while keeping the approval check. `shotgun --help`/`-h`/`help` prints the usage line and exits 0; there is no `--plan` flag.
+The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt — for the `.pi-sandbox` request and for a detected profile wider than the one the repo last launched with, `Plan#profile_change`), prints the summary, and — unless `SHOTGUN_NO_LAUNCH` — pulls a named `image` (`Images.ensure_pulled`) or builds the granted `containerfile` (`Images.build`: it rechecks the approved bytes immediately before podman runs and feeds podman a private 0600 copy of them, so bytes approved are bytes built), writes git mode's session record, and calls `Runner.run(argv)`. A built tag is never pulled; the dry run (`SHOTGUN_NO_LAUNCH=1`) skips the pull/build entirely while keeping the approval check. `shotgun --help`/`-h`/`help` prints the usage line and exits 0; there is no `--plan` flag.
 
 ## Delivery (`shotgun deliver`)
 
@@ -64,10 +64,10 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun.rb` | require list | adding a module |
 | `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
-| `lib/shotgun/profile.rb` | `PROFILES`, `RepoFacts`, the facts → profile mapping | adding a profile |
+| `lib/shotgun/profile.rb` | `PROFILES`, `RepoFacts`, the facts → profile mapping, `GRANTS` (what makes a profile change "wider") | adding a profile |
 | `lib/shotgun/override.rb` | `.pi-sandbox` parsing and validation | adding an override key |
 | `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS` | changing anything a mount can reach |
-| `lib/shotgun/approval.rb` | approval requests, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
+| `lib/shotgun/approval.rb` | approval requests, profile changes since the last launch, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
 | `lib/shotgun/harness.rb` | vetted list of host agent config forwarded read-only (with audit notes) | forwarding new agent config |
 | `lib/shotgun/images.rb` | `.pi-sandbox` `image`/`containerfile`: `ensure_pulled` (named image, pulled if missing), `repo_image` (deterministic per-repo tag), `snapshot`/`digest`/`validate_contract` (the text-only image contract), `build` (rechecks approved bytes, builds via a 0600 tempfile copy) | changing image naming, the contract check, or podman build/pull |
 | `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config guards | git-related escapes |

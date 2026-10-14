@@ -31,15 +31,17 @@ class Shotgun::Scan
 
     # only a compose file counts: a lone Dockerfile/Containerfile is usually a
     # deploy artifact (rails new ships one); pin profile = "compose" to opt in
-    has_compose = entries.any? { |e| COMPOSE_FILES.include?(e) }
+    compose_markers = COMPOSE_FILES.select { |f| entries.include?(f) }
 
-    desktop_entry = entries.any? { |e| e.end_with?(".desktop") } ||
-      GUI_DIRS.any? do |d|
+    desktop_entries = entries.select { |e| e.end_with?(".desktop") } +
+      GUI_DIRS.flat_map do |d|
         sub = File.join(dir, d)
-        File.directory?(sub) && Dir.children(sub).any? { |e| e.end_with?(".desktop") }
+        next [] unless File.directory?(sub)
+
+        Dir.children(sub).select { |e| e.end_with?(".desktop") }.sort.map { |e| File.join(d, e) }
       end
 
-    manifest_gui = GUI_MANIFESTS.any? do |m|
+    gui_manifests = GUI_MANIFESTS.select do |m|
       path = File.join(dir, m)
       next false unless File.file?(path)
       next false unless GUI_DEPS.key?(m)
@@ -52,14 +54,16 @@ class Shotgun::Scan
       end
     end
 
-    bundle = BUNDLE_FILES.any? { |f| File.file?(File.join(dir, f)) } || flatpak_manifest?(dir)
+    bundles = BUNDLE_FILES.select { |f| File.file?(File.join(dir, f)) } + flatpak_manifests(dir)
 
-    has_gui = desktop_entry || manifest_gui || bundle
+    gui_markers = desktop_entries.sort + gui_manifests + bundles
 
     Shotgun::RepoFacts.new(
-      has_compose_file: has_compose,
-      has_gui_markers: has_gui,
-      name: File.basename(File.expand_path(dir))
+      has_compose_file: compose_markers.any?,
+      has_gui_markers: gui_markers.any?,
+      name: File.basename(File.expand_path(dir)),
+      compose_markers: compose_markers,
+      gui_markers: gui_markers
     )
   end
 
@@ -77,11 +81,12 @@ class Shotgun::Scan
     []
   end
 
-  def self.flatpak_manifest?(dir)
-    FLATPAK_DIRS.any? do |sub|
-      Dir.glob(File.join(dir, sub, "*.{json,yml,yaml}")).any? do |path|
+  # @return [Array<String>] repo-relative paths of flatpak-builder manifests
+  def self.flatpak_manifests(dir)
+    FLATPAK_DIRS.flat_map do |sub|
+      Dir.glob(File.join(dir, sub, "*.{json,yml,yaml}")).sort.select do |path|
         File.file?(path) && File.size(path) < 1_000_000 && File.foreach(path).first(20).any? { |l| l.match?(FLATPAK_APP_ID) }
-      end
+      end.map { |path| sub == "." ? File.basename(path) : File.join(sub, File.basename(path)) }
     end
   end
 end

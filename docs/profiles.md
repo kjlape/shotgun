@@ -249,3 +249,34 @@ profile under it, shotgun asks again. With no terminal to ask on, it refuses to
 launch. `shotgun --yolo <repo>` (or `shotgun run --yolo <repo>`) approves
 without asking and saves nothing. The approval store is a protected path: no
 whitelist or repo may reach `~/.config/shotgun`.
+
+### Detected profile changes
+
+Detection reads files in the writable `/workspace` too, so the agent can
+widen its next launch without touching `.pi-sandbox`: adding a `compose.yml`
+moves `repo` to `compose` (nested engine, seccomp unconfined), and a GUI
+marker such as a `gtk` dependency in `Cargo.toml` moves it to `gui` (the
+Wayland socket). Shotgun therefore records, in the same
+`~/.config/shotgun/approvals.json`, the profile each repo last launched
+with (a `launched_profile` key in the repo's entry, next to any approval),
+and compares the resolved profile against it on every launch:
+
+- **First launch of a repo:** the profile is recorded without asking.
+- **Same profile:** nothing happens.
+- **Wider profile** (one that gains a grant: the nested engine or the
+  Wayland socket — so `repo` to anything else, `compose` or `gui` to
+  `gui-compose`, and `compose` to `gui` or back, since each has something
+  the other lacks): shotgun shows the change (`profile: repo → compose`)
+  and the repo files that triggered detection (`detected from:
+  compose.yml`), and asks `[y/N]`. A yes records the new profile; anything
+  else refuses to launch (exit 2). With no terminal it refuses; `--yolo`
+  launches without asking and records nothing.
+- **Narrower profile:** recorded without asking.
+
+When `.pi-sandbox` also has a request to approve, a widening change is shown
+inside that one request prompt (`profile since the last launch: repo →
+compose`), not as a second prompt. An already-approved request covers the
+profile it resolves to, because the approval names that profile: launching
+under it records the profile without asking again. An approval entry saved
+before launch profiles were recorded uses its approved profile as the last
+launched one, and the approval itself stays valid.

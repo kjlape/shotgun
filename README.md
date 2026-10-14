@@ -228,6 +228,8 @@ paths = [
 
 **Important:** `.pi-sandbox` lives in the writable `/workspace`, so the agent can edit it. Any request **beyond** the auto-detected default (a pinned profile that differs from detection, or a `~/...` path) needs your **one-time approval** before launch. Shotgun prints the exact request and asks `[y/N]`. A yes is saved in `~/.config/shotgun/approvals.json` (a protected path the sandbox cannot reach).
 
+Detection reads repo files too, so shotgun also remembers the profile each repo last launched with. If the agent adds a `compose.yml` or a GUI dependency and the detected profile **widens** (say `repo → compose`), the next launch shows the change and the file that triggered it, and asks `[y/N]` again. A repo's first launch and a narrowing change are recorded silently; `--yolo` skips the question.
+
 ---
 
 ## Safe Leverage Patterns
