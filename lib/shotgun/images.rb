@@ -204,7 +204,7 @@ class Shotgun::Images
   # Pure host file access, no podman; the dry run's only containerfile work.
   # A text check, not proof: it sees instructions, not the built image's
   # actual filesystem ids — a `USER dev` whose own adduser line maps dev to a
-  # different uid still passes.
+  # different uid still passes here, and only build's verify catches it.
   #
   # @param repo_dir [String]  @param rel_path [String]
   # @return [Hash{Symbol => String}] {path:, digest:, text:}
