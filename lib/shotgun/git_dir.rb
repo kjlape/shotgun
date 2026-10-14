@@ -48,7 +48,7 @@ class Shotgun::GitDir
   # read-only config fixes. Each existing submodule git dir, nested ones
   # included, gets the same hooks/config guards. Missing hooks dirs and config files are created
   # on the host first; podman can't bind a missing source. The binds carry no
-  # SELinux label: the repo's :Z or the common dir's :z already covers them.
+  # SELinux label: the repo's or the common dir's :z already covers them.
   # @param repo_dir [String] absolute repo path, after mount has validated it
   # @return [Array<Array(String, String, String)>] [host, container, options]
   #   binds, parents before children
