@@ -34,12 +34,12 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
         printf '#!/bin/sh\\ntouch #{canary}\\n' > .git/hooks/reference-transaction
         chmod +x .git/hooks/reference-transaction
       SH
-      out, err, status = Open3.capture3({"HOME" => home}, exe, "--yolo", repo, "sh", "-c", script)
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "--yolo", repo, "sh", "-c", script)
       assert_equal 0, status.exitstatus, out + err
       record = JSON.parse(File.read(Dir.glob(File.join(Shotgun::Session.dir(repo, home: home), "*.json")).first))
       branch = "shotgun/#{record["id"]}"
 
-      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 0, status.exitstatus, out + err
       assert_equal <<~OUT, out
         → delivering agent work from 1 completed session:
@@ -55,7 +55,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
                    .reject { |p| File.lstat(p).uid == Process.uid }
       assert_empty foreign, "everything deliver wrote in the host repo belongs to the user"
 
-      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 0, status.exitstatus, err
       assert_equal "nothing to deliver\n", out
     end
@@ -77,7 +77,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       sessions = Shotgun::Session.dir(repo, home: home)
       log = File.join(tmp, "launch.log")
 
-      pid = Process.spawn({"HOME" => home}, exe, "--yolo", repo, "sh", "-c",
+      pid = Process.spawn({"HOME" => home, **podman_engine_env}, exe, "--yolo", repo, "sh", "-c",
                           "git commit -q --allow-empty -m 'agent work' && touch .committed && exec sleep 300",
                           in: File::NULL, out: log, err: log)
       record = nil
@@ -91,7 +91,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
                  out: File::NULL, err: File::NULL)
         end
 
-        out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+        out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
         assert_equal 0, status.exitstatus, out + err
         assert_equal "nothing to deliver\n", out, "a running session is not delivered"
         refute system("git", "-C", repo, "rev-parse", "--verify", "-q", record["branch"], out: File::NULL)
@@ -103,7 +103,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
         stop_session(record["id"])
         Process.wait(pid)
         pid = nil
-        out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+        out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
         assert_equal 0, status.exitstatus, out + err
         assert_match(/#{Regexp.escape(record["branch"])}  1 commit  "agent work"/, out)
       ensure
@@ -133,7 +133,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       records = snapshot(dir)
       host = host_state(repo)
 
-      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 2, status.exitstatus, out + err
       assert_equal "", out
       assert_equal [
@@ -150,7 +150,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       unshare("rm", "-f", File.join(mount(dirty), "unfinished.txt"))
       unshare("sh", "-c", 'printf "git = true\n" > "$1"', "-", File.join(mount(dirty_none), ".pi-sandbox"))
 
-      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 0, status.exitstatus, out + err
       assert_equal "", err
       assert_match(/^    #{Regexp.escape(clean["branch"])}  1 commit  "clean work"$/, out)
@@ -197,7 +197,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       assert_match(/fsmonitor = touch.*worktree = \/tmp/m, bytes[0])
       assert_match(/\[filter "evil"\].*\[include\]/m, bytes[2])
 
-      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 2, status.exitstatus, out + err
       assert_equal "", out
       lines = err.lines(chomp: true)
@@ -213,7 +213,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       unshare("git", "config", "--file", config, "--remove-section", "include")
       unshare("git", "config", "--file", config, "--remove-section", "filter.evil")
 
-      out, err, status = Open3.capture3({"HOME" => home}, exe, "deliver", repo)
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 0, status.exitstatus, out + err
       assert_match(/#{Regexp.escape(hooked["branch"])}  1 commit  "hooked work"/, out)
       assert_match(/#{Regexp.escape(filtered["branch"])}  1 commit  "filtered work"/, out)
@@ -244,7 +244,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
   def launch(repo, home, script)
     dir = Shotgun::Session.dir(repo, home: home)
     before = Shotgun::Session.all(dir).map { |r| r["id"] }
-    out, err, status = Open3.capture3({"HOME" => home}, exe, "--yolo", repo, "sh", "-c", script)
+    out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "--yolo", repo, "sh", "-c", script)
     assert_equal 0, status.exitstatus, out + err
     added = Shotgun::Session.all(dir).reject { |r| before.include?(r["id"]) }
     assert_equal 1, added.size
