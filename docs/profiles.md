@@ -29,6 +29,41 @@ would let only the most recent container in. The tradeoff is that SELinux
 doesn't keep other containers out of the repo; isolation comes from shotgun
 mounting it only into its own sandboxes.
 
+A mount can't pin a path that doesn't exist yet, so shotgun also checks the
+workspace's git metadata **on the host**, by reading files (it never runs
+git on the repo to do it):
+
+- **Before launch**, it refuses a repo whose git dir redirects host git
+  elsewhere: a `commondir` file in a main checkout's `.git` (git never
+  writes one there), or a linked worktree whose `commondir` no longer leads
+  back to the common dir holding its `worktrees/<name>` entry, or whose
+  common dir has a `commondir` of its own. The refusal names the file;
+  read it with `cat` and remove it if you didn't put it there. This applies
+  in git mode too.
+- **After the session**, it compares the workspace with a snapshot taken
+  just before the agent started and warns, listing each path, about any
+  new, changed or removed `.git` directory, `.git` file or `.git` symlink
+  anywhere in the workspace, any new bare repository, any new submodule git
+  dir under `.git/modules/`, a changed config, `commondir` or hook in an
+  existing nested repo, a changed `commondir` redirect, and any directory
+  that became unreadable (so couldn't be checked). Don't run git in or
+  under a listed path until you've read what's there. This covers a nested
+  repo the agent `git init`s in a plausible-looking `vendor/` dir, a `.git`
+  created in a directory that had none, and a submodule planted with a
+  gitlink and `.gitmodules` entry.
+
+Limits: the post-session warning is a warning, not a block, and it only
+runs when shotgun itself sees the session end; if the shotgun process is
+killed (closing its terminal, say), nothing is reported, though a planted
+`commondir` still refuses the next launch. The scan prunes nothing (skipping
+`node_modules/` or `vendor/` would make them hiding places), so it costs one
+directory listing per workspace directory, about a second per 40,000
+directories, before and after each session. It looks for git dirs, not for
+everything git could be tricked by: it doesn't follow symlinks out of the
+workspace, and it doesn't vet the contents of a pre-existing nested repo
+beyond its config, `commondir` and hooks. Git mode needs none of this after
+the session: nothing of the host repo is writable there.
+
 **Guarantee:** the agent cannot write outside the repo (or read `$HOME` beyond
 the vetted list below) and cannot exec against a host container engine.
 

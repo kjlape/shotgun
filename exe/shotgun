@@ -135,7 +135,21 @@ module Shotgun
       if (record = plan.session)
         Shotgun::Session.write(Shotgun::Session.dir(record["repo"]), record)
       end
-      Shotgun::Runner.run(plan.argv)
+      # The repo is writable from the sandbox (outside git mode), and a git
+      # dir planted at a path that didn't exist yet can't be pinned with a
+      # mount, so look on the host instead: snapshot the workspace's git
+      # metadata right before the agent starts, and name whatever is new or
+      # redirected once it has ended. The container runs attached with --rm,
+      # so every session ends here, unless this process itself is killed.
+      before = Shotgun::GitTopology.snapshot(plan.repo_dir) unless plan.session || ENV["SHOTGUN_NO_LAUNCH"]
+      begin
+        Shotgun::Runner.run(plan.argv)
+      ensure
+        if before
+          Shotgun::GitTopology.warning_lines(Shotgun::GitTopology.review(plan.repo_dir, before))
+                              .each { |line| warn line }
+        end
+      end
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"
       3
