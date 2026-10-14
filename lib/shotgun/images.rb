@@ -171,11 +171,13 @@ class Shotgun::Images
   # multiset diff sees a moved line on both sides and reports nothing for it,
   # so a swap riding along with any addition or deletion would show only the
   # harmless line. Here a moved line always shows as removed at its old place
-  # and added at its new one, and the full context (Containerfiles are small,
-  # so no hunk trimming) shows what it now runs before and after. The diff
-  # only has to be honest, never minimal, since the digest, not the diff, is
-  # what gets approved. Texts differing only in line endings diff to nothing
-  # but context, so that case renders both sides whole instead.
+  # and added at its new one, with CONTEXT unchanged lines around each end so
+  # the reviewer sees what it now runs before and after. Longer unchanged
+  # stretches collapse to one ELISION marker, so a one-line edit in a long
+  # recipe isn't buried in the whole file. The diff only has to be honest,
+  # never minimal, since the digest, not the diff, is what gets approved.
+  # Texts differing only in line endings diff to nothing but context, so that
+  # case renders both sides whole instead.
   # @param old_text [String] the approved bytes  @param new_text [String] the current bytes
   # @return [Array<String>] empty only when the texts are equal
   def self.changes(old_text, new_text)
@@ -184,10 +186,19 @@ class Shotgun::Images
     old_lines = old_text.to_s.lines(chomp: true)
     new_lines = new_text.to_s.lines(chomp: true)
     diff = line_diff(old_lines, new_lines)
-    return diff unless diff.all? { |line| line.start_with?("  ") }
+    return trim_context(diff) unless diff.all? { |line| line.start_with?("  ") }
 
     new_lines.map { |line| "+ #{line}" } + old_lines.map { |line| "- #{line}" }
   end
+
+  # Unchanged lines kept on each side of a changed run in the re-approval diff.
+  CONTEXT = 3
+
+  # Stands in for an elided stretch of unchanged lines. Starting with "@@"
+  # keeps it from reading as a recipe line in the prompt: it carries none of
+  # the "+ "/"- "/"  " prefixes, isn't a Containerfile instruction or comment,
+  # and echoes the hunk header reviewers know from unified diff.
+  ELISION = "@@ %d unchanged lines @@"
 
   # Checks the image contract against the Containerfile text. Pure and cheap,
   # so the scaffold (slice 04) can verify its template with the same check.
@@ -374,6 +385,37 @@ class Shotgun::Images
     out
   end
   private_class_method :line_diff
+
+  # Keeps CONTEXT context lines around each changed run of a line_diff result
+  # and replaces each longer unchanged stretch with an ELISION marker, as
+  # unified diff does; windows that overlap or touch merge. A one-line gap is
+  # shown rather than elided, since the marker would save nothing.
+  # @param diff [Array<String>] line_diff output with at least one change
+  # @return [Array<String>]
+  def self.trim_context(diff)
+    keep = Array.new(diff.size, false)
+    diff.each_with_index do |line, index|
+      next if line.start_with?("  ")
+
+      ([index - CONTEXT, 0].max..[index + CONTEXT, diff.size - 1].min).each { |k| keep[k] = true }
+    end
+
+    out = []
+    index = 0
+    while index < diff.size
+      if keep[index]
+        out << diff[index]
+        index += 1
+        next
+      end
+      stop = index
+      stop += 1 while stop < diff.size && !keep[stop]
+      out.concat(stop - index == 1 ? [diff[index]] : [format(ELISION, stop - index)])
+      index = stop
+    end
+    out
+  end
+  private_class_method :trim_context
 
   # Relative WORKDIR entries join the previous one, absolute ones replace it.
   # @param current [String, nil]  @param value [String]
