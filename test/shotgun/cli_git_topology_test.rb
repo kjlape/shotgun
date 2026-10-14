@@ -14,7 +14,7 @@ module Shotgun
       [ "$1" = run ] || exit 0
       for arg; do
         case "$arg" in
-          *:/workspace:Z) repo=${arg%:/workspace:Z} ;;
+          *:/workspace:z) repo=${arg%:/workspace:z} ;;
         esac
       done
       if [ "$PLANT" = 1 ]; then
