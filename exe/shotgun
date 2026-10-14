@@ -14,6 +14,7 @@ module Shotgun
       when "run" then run_cmd(argv, yolo: yolo)
       when "deliver" then deliver(argv)
       when "clean" then clean(argv)
+      when "scaffold" then scaffold(argv)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
         default_launch([command] + argv, yolo: yolo)
@@ -135,6 +136,35 @@ module Shotgun
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"
       3
+    end
+
+    # scaffold [--file <path>]: writes Shotgun::Scaffold's starting
+    # Containerfile into the repo you are standing in (no repo argument: the
+    # scaffold is for where you are) and sets the containerfile key in
+    # .pi-sandbox. Pure file work — no prompt, no approval record, no podman,
+    # no session store; the next `shotgun` launch treats the new file like any
+    # other Containerfile (the slice-03 prompt covers it).
+    # @param argv [Array<String>] at most one flag, --file <path>
+    # @return [Integer] 0, or 2 on a usage error or a scaffold refusal
+    def self.scaffold(argv)
+      rel = nil
+      until argv.empty?
+        arg = argv.shift
+        case arg
+        when "--file" then (rel = argv.shift) || (return usage_error("scaffold: --file needs a path"))
+        when /\A--file=(.+)\z/ then rel = Regexp.last_match(1)
+        else return usage_error("scaffold takes only [--file <path>]")
+        end
+      end
+
+      begin
+        rel = Shotgun::Scaffold.run(File.expand_path("."), rel_path: rel || Shotgun::Scaffold::DEFAULT_REL_PATH)
+      rescue Shotgun::Error => e
+        return usage_error(e.message)
+      end
+      puts "created #{rel}"
+      puts "set containerfile = \"#{rel}\" in #{Shotgun::Override::FILENAME}"
+      0
     end
 
     # deliver [<repo>]: lands every ended, undelivered git-mode session of the
@@ -259,7 +289,7 @@ module Shotgun
 
     def self.usage_error(message)
       warn "shotgun: #{message}"
-      warn "usage: shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo] <repo> [--] [args…] | shotgun deliver [<repo>] | shotgun clean [<repo>] [--all]"
+      warn "usage: shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo] <repo> [--] [args…] | shotgun deliver [<repo>] | shotgun clean [<repo>] [--all] | shotgun scaffold [--file <path>]"
       2
     end
   end
