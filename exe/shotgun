@@ -96,7 +96,13 @@ module Shotgun
     end
 
     def self.plan_for(repo_dir, args)
-      Shotgun::Plan.for(repo_dir, args)
+      # SHOTGUN_NO_LAUNCH stays a side-effect-free dry run: derive the
+      # containerfile image's tag (and check its contract) without building.
+      if ENV["SHOTGUN_NO_LAUNCH"]
+        Shotgun::Plan.for(repo_dir, args, build: Shotgun::Plan::DRY_RUN_BUILD)
+      else
+        Shotgun::Plan.for(repo_dir, args)
+      end
     rescue Shotgun::Error => e
       usage_error(e.message)
       nil

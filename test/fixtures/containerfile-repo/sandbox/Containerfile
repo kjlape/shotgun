@@ -1,0 +1,10 @@
+FROM docker.io/library/alpine:3.24
+
+# the same user the default image provides (Launch::AGENT_UID)
+RUN addgroup -g 65535 dev \
+ && adduser -D -u 65535 -G dev -h /home/dev dev
+
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/shotgun-entrypoint"]
+USER dev
+CMD ["pi"]
