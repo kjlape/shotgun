@@ -15,12 +15,17 @@ Plan = Struct.new(:profile, :argv, :summary, :request, :session, :image, :contai
                   :repo_dir, keyword_init: true)
 
 class Shotgun::Plan
-  # Runs: Scan.repo_facts → Paths.validate_repo → Profile.detect → Override.load → Override.resolve
+  # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
   # → Paths.expand_and_validate → Approval.request → Paths.mounts → GitDir.mount → GitDir.guards → dispatch to Launch.podman_args /
   # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
   # → builds summary lines in pitch order.
   # @param repo_dir [String]  @param args [Array<String>] argv to run inside
   # Plan.for only reports the request; the caller approves it (Approval.check).
+  # Before anything is asked or mounted, GitTopology.verify! refuses a repo
+  # whose git dir redirect (a main checkout's commondir, a linked worktree's
+  # commondir not leading back to its common dir) could send host git to a
+  # git dir an earlier session planted — in git mode too, since GitDir.head
+  # and .identity run host git in the repo.
   # With git = true (repo profile only; Override.resolve refuses the rest) the
   # repo is bound read-only at /host, /workspace is a fresh session volume the
   # agent command first clones /host into, and GitDir.guards is skipped:
@@ -47,7 +52,8 @@ class Shotgun::Plan
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
   # @return [Plan]
-  # @raise [Shotgun::Error] on any validation failure — including a
+  # @raise [Shotgun::Error] on any validation failure — including a git dir
+  #   redirect GitTopology.verify! refuses, or a
   #   Containerfile that escapes the repo, can't be read, or breaks the image
   #   contract
   def self.for(repo_dir, args, running: -> { Shotgun::Session.running_ids })
@@ -58,6 +64,7 @@ class Shotgun::Plan
     profile, raw_paths = Shotgun::Override.resolve(detected, override)
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
     abs = File.expand_path(repo_dir)
+    Shotgun::GitTopology.verify!(abs)
     containerfile = override.containerfile && Shotgun::Images.snapshot(abs, override.containerfile)
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
                                                   hosts: extra_paths, git: override.git,
