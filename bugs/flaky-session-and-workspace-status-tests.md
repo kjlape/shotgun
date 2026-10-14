@@ -22,4 +22,4 @@ On 2026-10-14, on `cycle/sandbox-image-config` (`97527f2`), this gave 3/30 failu
 ## Open Questions
 
 - The session test's failure message wasn't captured: 40 more runs didn't reproduce it. Capture it before fixing.
-- Whether `test_split_index` points to a real racy-git blind spot in `WorkspaceStatus` itself (a dirty file read as clean at delivery time), not just in the fixture.
+- `test_split_index`: confirmed as a real product bug, not a fixture issue. See [copied-index-hides-racy-same-size-edits-from-delivery](copied-index-hides-racy-same-size-edits-from-delivery.md). Fixing that should fix this flake, so don't fix the test by backdating the fixture.
