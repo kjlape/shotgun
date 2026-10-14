@@ -148,10 +148,16 @@ module Shotgun
 
       out, status = pty_run("n\n")
       assert_equal 2, status.exitstatus, out
-      assert_match(/changed since approval:/, out)
-      assert_match(/^\s*- RUN touch \/tmp\/marker$/, out)
-      assert_match(/^\s*\+ RUN touch \/tmp\/marker$/, out)
-      assert_match(/^\s*\+ LABEL extra=added$/, out)
+      prompt = out.gsub("\r", "")[/changed since approval:\n(.*?)\n  profile:/m, 1]
+      assert prompt, out
+      assert_equal ["    FROM docker.io/library/alpine:3.24",
+                    "  - RUN touch /tmp/marker",
+                    "    RUN rm /tmp/marker",
+                    "  + RUN touch /tmp/marker",
+                    "  + LABEL extra=added",
+                    "    USER dev",
+                    "    WORKDIR /workspace",
+                    "    ENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]"], prompt.lines(chomp: true)
       assert_equal 0, podman_builds, "a declined change must not build"
     end
 

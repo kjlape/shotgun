@@ -165,16 +165,17 @@ class Shotgun::Images
 
   # Unified-diff-style change lines between the approved text and the current
   # text, in file order: "+ ..." for lines only in the new text, "- ..." for
-  # lines only in the old one (within each changed run, added lines first).
-  # Order-sensitive (a longest-common-subsequence line diff) because RUN order
-  # is behavior: a multiset diff sees a moved line on both sides and reports
-  # nothing for it, so a swap riding along with any addition or deletion
-  # would show only the harmless line. Here a moved line always shows as
-  # removed at its old place and added at its new one. Unchanged lines are
-  # left out — the diff only has to be honest, never minimal or contextual,
-  # since the digest, not the diff, is what gets approved. Texts differing
-  # only in line endings diff to nothing line-wise, so that case renders both
-  # sides whole rather than an empty report.
+  # lines only in the old one (within each changed run, added lines first),
+  # and "  ..." for every unchanged line as context. Order-sensitive (a
+  # longest-common-subsequence line diff) because RUN order is behavior: a
+  # multiset diff sees a moved line on both sides and reports nothing for it,
+  # so a swap riding along with any addition or deletion would show only the
+  # harmless line. Here a moved line always shows as removed at its old place
+  # and added at its new one, and the full context (Containerfiles are small,
+  # so no hunk trimming) shows what it now runs before and after. The diff
+  # only has to be honest, never minimal, since the digest, not the diff, is
+  # what gets approved. Texts differing only in line endings diff to nothing
+  # but context, so that case renders both sides whole instead.
   # @param old_text [String] the approved bytes  @param new_text [String] the current bytes
   # @return [Array<String>] empty only when the texts are equal
   def self.changes(old_text, new_text)
@@ -183,7 +184,7 @@ class Shotgun::Images
     old_lines = old_text.to_s.lines(chomp: true)
     new_lines = new_text.to_s.lines(chomp: true)
     diff = line_diff(old_lines, new_lines)
-    return diff unless diff.empty?
+    return diff unless diff.all? { |line| line.start_with?("  ") }
 
     new_lines.map { |line| "+ #{line}" } + old_lines.map { |line| "- #{line}" }
   end
@@ -328,11 +329,11 @@ class Shotgun::Images
   end
   private_class_method :escape_character
 
-  # LCS line diff of old against new: walks both in order, keeping common
-  # lines silent and flushing each changed run as its "+" lines then its "-"
-  # lines. Containerfiles are small, so the O(n*m) suffix table is fine.
+  # LCS line diff of old against new: walks both in order, emitting common
+  # lines as "  " context and flushing each changed run as its "+" lines then
+  # its "-" lines. Containerfiles are small, so the O(n*m) suffix table is fine.
   # @param old_lines [Array<String>]  @param new_lines [Array<String>]
-  # @return [Array<String>] "+ "/"- " lines; empty when the arrays are equal
+  # @return [Array<String>] "+ "/"- "/"  " lines; only context when the arrays are equal
   def self.line_diff(old_lines, new_lines)
     # lcs[i][j]: length of the LCS of old_lines[i..] and new_lines[j..]
     lcs = Array.new(old_lines.size + 1) { Array.new(new_lines.size + 1, 0) }
@@ -358,6 +359,7 @@ class Shotgun::Images
     while i < old_lines.size || j < new_lines.size
       if i < old_lines.size && j < new_lines.size && old_lines[i] == new_lines[j]
         flush.call
+        out << "  #{old_lines[i]}"
         i += 1
         j += 1
       elsif j >= new_lines.size || (i < old_lines.size && lcs[i + 1][j] >= lcs[i][j + 1])
