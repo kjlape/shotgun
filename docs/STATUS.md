@@ -16,9 +16,9 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 
 | Pitch | Status | Link |
 |---|---|---|
-| [sandbox launcher](pitches/shotgun-sandbox-launcher.md) | ✅ completed | [slices/shotgun-sandbox-launcher/](slices/shotgun-sandbox-launcher/) |
-| [agent git commits](pitches/agent-git-commits.md) | ✅ completed | [slices/agent-git-commits/](slices/agent-git-commits/) |
-| [deliver uncommitted changes warning](pitches/deliver-uncommitted-changes-warning.md) | ✅ completed | [slices/deliver-uncommitted-changes-warning/](slices/deliver-uncommitted-changes-warning/) |
+| [sandbox launcher](pitches/archive/shotgun-sandbox-launcher.md) | ✅ completed | [slices/archive/shotgun-sandbox-launcher/](slices/archive/shotgun-sandbox-launcher/) |
+| [agent git commits](pitches/archive/agent-git-commits.md) | ✅ completed | [slices/archive/agent-git-commits/](slices/archive/agent-git-commits/) |
+| [deliver uncommitted changes warning](pitches/archive/deliver-uncommitted-changes-warning.md) | ✅ completed | [slices/archive/deliver-uncommitted-changes-warning/](slices/archive/deliver-uncommitted-changes-warning/) |
 
 ### What's shipped from these cycles
 

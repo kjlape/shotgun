@@ -1,5 +1,5 @@
 ---
-status: in_progress
+status: completed
 pitched: 2026-09-26
 started: 2026-09-26
 completed: 2026-09-26

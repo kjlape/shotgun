@@ -1,6 +1,6 @@
 # Shotgun agent image — the sandbox's userland.
 # Storage and nested-engine config live here, not in launcher flags
-# (see slices/shotgun-sandbox-launcher/04-compose-nested-engine.md).
+# (see slices/archive/shotgun-sandbox-launcher/04-compose-nested-engine.md).
 FROM docker.io/library/alpine:3.24
 
 RUN apk add --no-cache \
