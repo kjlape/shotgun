@@ -17,6 +17,54 @@ module Shotgun
         o = Override.load(dir)
         assert_nil o.profile
         assert_empty o.paths
+        assert_nil o.image
+        assert_nil o.containerfile
+      end
+    end
+
+    def test_image_key_parses_and_containerfile_stays_nil
+      in_tmp_repo(image: "quay.io/me/rust-dev:latest") do |dir|
+        o = Override.load(dir)
+        assert_equal "quay.io/me/rust-dev:latest", o.image
+        assert_nil o.containerfile
+      end
+    end
+
+    def test_containerfile_key_parses_and_image_stays_nil
+      in_tmp_repo(containerfile: "sandbox/Containerfile") do |dir|
+        o = Override.load(dir)
+        assert_nil o.image
+        assert_equal "sandbox/Containerfile", o.containerfile
+      end
+    end
+
+    def test_image_and_containerfile_are_mutually_exclusive
+      in_tmp_repo do |dir|
+        File.write File.join(dir, ".pi-sandbox"),
+          "image = \"quay.io/me/rust-dev:latest\"\ncontainerfile = \"sandbox/Containerfile\"\n"
+        error = assert_raises(Error) { Override.load(dir) }
+        assert_match(/image and containerfile are mutually exclusive/, error.message)
+        assert_match(/image/, error.message)
+        assert_match(/containerfile/, error.message)
+      end
+    end
+
+    def test_empty_string_image_and_containerfile_are_treated_as_absent
+      in_tmp_repo do |dir|
+        File.write File.join(dir, ".pi-sandbox"), "image = \"\"\ncontainerfile = \"\"\n"
+        o = Override.load(dir)
+        assert_nil o.image
+        assert_nil o.containerfile
+      end
+    end
+
+    def test_non_string_image_and_containerfile_raise
+      in_tmp_repo do |dir|
+        ["image = 1", "image = true", 'containerfile = 1'].each do |bad|
+          File.write File.join(dir, ".pi-sandbox"), bad
+          error = assert_raises(Error, bad) { Override.load(dir) }
+          assert_match(/must be a string/, error.message)
+        end
       end
     end
 
@@ -96,12 +144,14 @@ module Shotgun
 
     private
 
-    def in_tmp_repo(profile: nil, paths: nil)
+    def in_tmp_repo(profile: nil, paths: nil, image: nil, containerfile: nil)
       Dir.mktmpdir do |dir|
-        if profile || paths
+        if profile || paths || image || containerfile
           lines = []
           lines << "profile = #{profile.inspect}" if profile
           lines << "paths = #{paths.inspect}" if paths
+          lines << "image = #{image.inspect}" if image
+          lines << "containerfile = #{containerfile.inspect}" if containerfile
           File.write File.join(dir, ".pi-sandbox"), lines.join("\n")
         end
         yield dir

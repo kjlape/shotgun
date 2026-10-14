@@ -36,7 +36,24 @@ module Shotgun
       end
     end
 
+    # SHOTGUN_NO_LAUNCH keeps the CLI a no-podman-side-effect dry run: the
+    # summary must show the named image, the would-run argv must end with it,
+    # and the (locally nonexistent) image must never be pulled — a pull here
+    # would fail and exit 3 before the launch.
+    def test_named_image_prints_summary_and_argv_without_pulling
+      fixture = File.expand_path("../fixtures/image-repo", __dir__)
+      out, err, status = Open3.capture3(no_launch_env, exe, "run", fixture)
+      assert_equal 0, status.exitstatus, err
+      assert_match(/detected profile: repo\nimage: localhost\/foo:1/, out)
+      refute_match(/podman pull/, err)
+      assert_match(/would run: .* localhost\/foo:1$/, err)
+    end
+
     private
+
+    def no_launch_env
+      {"SHOTGUN_NO_LAUNCH" => "1"}
+    end
 
     def exe
       File.expand_path("../../exe/shotgun", __dir__)

@@ -88,6 +88,50 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  def test_named_image_flows_to_argv_summary_and_plan
+    Dir.mktmpdir do |tmp|
+      repo = File.join(tmp, "repo")
+      Dir.mkdir(repo)
+      FileUtils.touch File.join(repo, "Gemfile")
+      File.write File.join(repo, ".pi-sandbox"), "image = \"quay.io/me/rust-dev:latest\"\n"
+      plan = Shotgun::Plan.for(repo, ["echo", "hi"], running: -> { [] })
+      assert_equal "quay.io/me/rust-dev:latest", plan.image
+      assert_includes plan.argv, "quay.io/me/rust-dev:latest"
+      assert_equal ["echo", "hi"], plan.argv.last(2)
+      assert_equal "detected profile: repo", plan.summary.first
+      assert_equal "image: quay.io/me/rust-dev:latest", plan.summary[1]
+      # no command args: the named image is the argv tail
+      bare = Shotgun::Plan.for(repo, [], running: -> { [] })
+      assert_equal "quay.io/me/rust-dev:latest", bare.argv.last
+    end
+  end
+
+  def test_named_image_reaches_compose_argv
+    Dir.mktmpdir do |tmp|
+      repo = File.join(tmp, "repo")
+      Dir.mkdir(repo)
+      FileUtils.touch File.join(repo, "Gemfile")
+      File.write File.join(repo, ".pi-sandbox"), "profile = \"compose\"\nimage = \"localhost/foo:1\"\n"
+      plan = Shotgun::Plan.for(repo, [], running: -> { [] })
+      assert_includes plan.argv, "localhost/foo:1"
+      assert_includes plan.summary, "image: localhost/foo:1"
+    end
+  end
+
+  def test_no_image_keys_leave_argv_and_summary_unchanged
+    Dir.mktmpdir do |tmp|
+      repo = File.join(tmp, "repo")
+      Dir.mkdir(repo)
+      FileUtils.touch File.join(repo, "Gemfile")
+      before = Shotgun::Plan.for(repo, ["echo", "hi"], running: -> { [] })
+      File.write File.join(repo, ".pi-sandbox"), "image = \"\"\ncontainerfile = \"\"\n"
+      after = Shotgun::Plan.for(repo, ["echo", "hi"], running: -> { [] })
+      assert_equal before.argv, after.argv
+      assert_equal before.summary, after.summary
+      assert_nil after.image
+    end
+  end
+
   def test_refuses_home_as_repo
     error = assert_raises(Shotgun::Error) { Shotgun::Plan.for(ENV["HOME"], []) }
     assert_match(/home directory/, error.message)

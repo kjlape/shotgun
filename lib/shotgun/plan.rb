@@ -2,7 +2,9 @@ require_relative "error"
 
 # request: the Approval::Request to approve before launch, nil when there is none
 # session: git mode's Session.new_record, written by the CLI before launch; nil without git
-Plan = Struct.new(:profile, :argv, :summary, :request, :session, keyword_init: true)
+# image: the .pi-sandbox image key (a named image to run instead of the default);
+#   nil without one. Explicit metadata so the CLI pulls it without reverse-parsing argv.
+Plan = Struct.new(:profile, :argv, :summary, :request, :session, :image, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → Profile.detect → Override.load → Override.resolve
@@ -16,6 +18,12 @@ class Shotgun::Plan
   # agent command first clones /host into, and GitDir.guards is skipped:
   # nothing it pins is writable. The session record is returned, not written,
   # so nothing lands on disk before approval.
+  # A .pi-sandbox `image` key names the image every profile argv runs instead
+  # of the default (Launch/ComposeLaunch/GUILaunch slot launch.image in); it is
+  # shown as an `image: <name>` summary line right after the profile line and
+  # returned on the Plan for the CLI's pre-launch pull (Images.ensure_pulled).
+  # It is not approval-gated. The `containerfile` key is parsed here; slice 02
+  # acts on it (build from a repo Containerfile, approval-gated).
   # Ended, undelivered session records add a notice right after the profile
   # line, whether or not git = true is still set: records from earlier git
   # sessions still hold work.
@@ -54,7 +62,7 @@ class Shotgun::Plan
     launch = RepoLaunch.new(
       repo_dir: abs,
       state_volume: Shotgun::Slug.state_volume(abs),
-      image: nil,
+      image: override.image,
       command: command,
       extra_mounts: [*mounts, *([git_mount] if git_mount), *git_guards, *forward.mounts],
       workspace_volume: session&.fetch("volume"),
@@ -79,6 +87,7 @@ class Shotgun::Plan
     pending = Shotgun::Session.pending_count(Shotgun::Session.dir(abs), running: running)
     summary = [
       "detected profile: #{profile}",
+      *(["image: #{override.image}"] if override.image),
       *([pending_notice(pending)] if pending > 0),
       *extra_summary,
       *(if session
@@ -97,7 +106,8 @@ class Shotgun::Plan
       "launching agent…"
     ]
 
-    Plan.new(profile: profile, argv: argv, summary: summary, request: request, session: session)
+    Plan.new(profile: profile, argv: argv, summary: summary, request: request, session: session,
+             image: override.image)
   end
 
   # A hint only: launch never delivers or prompts because of it.
