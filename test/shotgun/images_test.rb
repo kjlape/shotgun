@@ -370,6 +370,47 @@ class Shotgun::ImagesTest < Minitest::Test
                           /no WORKDIR instruction/)
   end
 
+  # A heredoc body is content, not instructions: a `USER dev` (or WORKDIR,
+  # ENTRYPOINT) line inside one must not satisfy the contract.
+  def test_contract_ignores_directives_inside_a_heredoc_body
+    ep = "ENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]"
+    assert_contract_error("FROM a\nRUN <<EOF\nUSER dev\nEOF\nWORKDIR /workspace\n#{ep}\n", /no USER instruction/)
+    assert_contract_error("FROM a\nUSER dev\nCOPY <<'END' /etc/motd\nWORKDIR /workspace\n#{ep}\nEND\n",
+                          /no WORKDIR instruction/)
+    # <<- lets the terminator be tab-indented; the quoted form names the same word
+    assert_contract_error("FROM a\nUSER dev\nWORKDIR /workspace\nRUN <<-\"EOF\"\n\t#{ep}\n\tEOF\n",
+                          /must declare ENTRYPOINT/)
+    # a body line that only looks like a later terminator does not end it early
+    assert_contract_error("FROM a\nRUN <<EOF\n  EOF\nUSER dev\nEOF\nWORKDIR /workspace\n#{ep}\n", /no USER instruction/)
+  end
+
+  # Directives after the terminator count again, comments in a body are
+  # content, and several heredocs on one instruction are consumed in order.
+  def test_contract_resumes_after_each_heredoc_terminator
+    ep = "ENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]"
+    assert validates("FROM a\nRUN <<EOF\n# not a comment \\\nUSER root\nEOF\nUSER dev\nWORKDIR /workspace\n#{ep}\n")
+    assert validates("FROM a\nRUN <<ONE bash && <<TWO sh\nUSER root\nONE\nWORKDIR /srv\nTWO\n" \
+                     "USER dev\nWORKDIR /workspace\n#{ep}\n")
+    assert_contract_error("FROM a\nUSER dev\nWORKDIR /workspace\n#{ep}\nRUN <<ONE cat && <<TWO cat\nx\nONE\n" \
+                          "y\nTWO\nUSER root\n", /found: USER root/)
+  end
+
+  # Only RUN/COPY/ADD take heredocs, and an opener glued to other text is not
+  # one: the lines after it are real instructions.
+  def test_contract_treats_non_heredoc_double_angles_as_text
+    ep = "ENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]"
+    assert_contract_error("FROM a\nUSER dev\nRUN echo \"<<EOF\"\nUSER root\nWORKDIR /workspace\n#{ep}\n",
+                          /found: USER root/)
+    assert_contract_error("FROM a\nUSER dev\nLABEL note=<<EOF\nUSER root\nWORKDIR /workspace\n#{ep}\n",
+                          /found: USER root/)
+  end
+
+  # An unterminated heredoc hides everything after it, which fails closed.
+  def test_contract_fails_closed_on_an_unterminated_heredoc
+    assert_contract_error("FROM a\nRUN <<EOF\nUSER dev\nWORKDIR /workspace\nENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]\n",
+                          /no USER instruction/)
+  end
+
   # --- shell hardening ------------------------------------------------------
 
   def test_shell_raises_when_the_program_is_missing

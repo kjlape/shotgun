@@ -24,6 +24,9 @@ class Shotgun::Images
   # approval prompt to the verbatim recipe. A false match only costs a more
   # literal prompt.
   HEREDOC = /<<-?["']?[A-Za-z_][\w.-]*/
+  # The instructions podman's parser reads heredocs for; elsewhere `<<EOF` is
+  # literal text.
+  HEREDOC_INSTRUCTIONS = %w[RUN COPY ADD].freeze
 
   # Pulls a named image if it isn't present locally. One imperative shell for
   # podman image operations, shared by later sandbox-image-config slices.
@@ -196,8 +199,11 @@ class Shotgun::Images
   # launcher runs — an earlier stage's directive (or a comment mentioning one)
   # proves nothing about the final image. WORKDIR accumulates within a stage
   # (relative entries join the previous workdir), so the check resolves to the
-  # final directory. Text limits it honestly: "USER dev" is matched by
-  # name/number, not by what the adduser line actually assigned.
+  # final directory. Heredoc bodies are content, not instructions, so they
+  # are skipped (a `USER dev` line inside `RUN <<EOF … EOF` proves nothing).
+  # Text limits it honestly: "USER dev" is matched by name/number, not by
+  # what the adduser line actually assigned — build verifies the built image
+  # itself (verify) for that.
   #
   # @param text [String] the Containerfile content
   # @param path [String] the path as written, for error messages
@@ -205,7 +211,7 @@ class Shotgun::Images
   # @raise [Shotgun::Error] naming the broken expectation
   def self.validate_contract(text, path:)
     user = workdir = entrypoint = nil
-    parsed_instructions(text).each do |name, value|
+    parsed_instructions(text, heredocs: true).each do |name, value|
       case name
       when "FROM"
         # a FROM starts a new stage built from its base image: whatever an
@@ -289,19 +295,39 @@ class Shotgun::Images
   # instruction may span any number of lines, and one still continuing at
   # end-of-file is still an instruction (podman runs it). The pair form the
   # contract check and the prompt-line form build on.
+  #
+  # With heredocs: true (the contract check) heredoc bodies are skipped: after
+  # a RUN/COPY/ADD — the only instructions podman's parser gives heredocs —
+  # whose logical line opens one or more (`<<EOF`, `<<-EOF`, `<<"EOF"`), the
+  # following raw lines are body content, not instructions, up to each
+  # opener's terminator in turn (`<<-` also allows leading tabs before it).
+  # Without this a body line such as `USER dev` would count as a directive.
+  # An unterminated heredoc swallows the rest of the file, which can only make
+  # the contract check fail (closed), never pass. The prompt-line form keeps
+  # the default: a recipe with a heredoc is shown verbatim anyway.
   # @param text [String]
+  # @param heredocs [Boolean] skip heredoc bodies
   # @return [Array<Array<String>>] [UPCASED instruction, value]
-  def self.parsed_instructions(text)
+  def self.parsed_instructions(text, heredocs: false)
     marker = /#{Regexp.escape(escape_character(text))}[ \t]*\z/
     out = []
     buffer = nil
+    pending = [] # heredoc terminators still to consume, in order: [word, dash]
     flush = lambda do
       name, value = buffer.to_s.strip.split(/\s+/, 2)
-      out << [name.upcase, value.to_s.strip] if name
+      if name
+        out << [name.upcase, value.to_s.strip]
+        pending.concat(heredoc_terminators(value.to_s)) if heredocs && HEREDOC_INSTRUCTIONS.include?(name.upcase)
+      end
       buffer = nil
     end
     text.each_line do |raw|
       line = raw.sub(/\r?\n\z/, "")
+      unless pending.empty?
+        word, dash = pending.first
+        pending.shift if (dash ? line.sub(/\A\t+/, "") : line) == word
+        next
+      end
       next if line.strip.empty? || line.lstrip.start_with?("#")
 
       continuing = line.match?(marker)
@@ -328,6 +354,19 @@ class Shotgun::Images
     "\\"
   end
   private_class_method :escape_character
+
+  # The heredoc terminators a logical instruction line opens, in order: each
+  # unquoted-word `<<WORD`, `<<-WORD`, `<<"WORD"` or `<<'WORD'` (optionally
+  # after an fd number). An opener glued to other text (`"<<EOF"`, `a<<b`)
+  # is not one, as in podman's word-based parser.
+  # @param value [String] the instruction's arguments
+  # @return [Array<Array(String, Boolean)>] [terminator word, dash form?]
+  def self.heredoc_terminators(value)
+    value.scan(/(?:\A|\s)\d*<<(-?)(["']?)([A-Za-z_][\w.-]*)\2(?=\s|\z)/).map do |dash, _quote, word|
+      [word, !dash.empty?]
+    end
+  end
+  private_class_method :heredoc_terminators
 
   # LCS line diff of old against new: walks both in order, emitting common
   # lines as "  " context and flushing each changed run as its "+" lines then
