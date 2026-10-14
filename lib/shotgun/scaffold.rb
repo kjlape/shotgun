@@ -179,6 +179,7 @@ CONF
   # @return [String] the rel_path as written into the config
   # @raise [Shotgun::Error] when the repo directory is missing, the target
   #   path escapes the repo (including through a symlinked parent), the target
+  #   is the .pi-sandbox config itself (any spelling, or a symlink to it), the target
   #   already exists (never overwritten — a dangling symlink counts),
   #   .pi-sandbox is malformed, a symlink out of the repo, a directory, or
   #   already sets image or containerfile (mutual exclusion), or the edit
@@ -190,6 +191,15 @@ CONF
     inside = ->(p) { p.start_with?(root + File::SEPARATOR) }
     if abs == root || !inside.(abs)
       raise Shotgun::Error, "#{rel}: scaffold target must live inside the repo"
+    end
+    # the config write would clobber a recipe written to the config's own path;
+    # `abs` is lexically normalized, so ./.pi-sandbox and x/../.pi-sandbox land
+    # here too. An in-repo symlink to the config is the same file by inode.
+    config_abs = File.join(root, Shotgun::Override::FILENAME)
+    if abs == config_abs || same_file?(abs, config_abs)
+      raise Shotgun::Error,
+            "#{rel}: scaffold target is the sandbox config (#{Shotgun::Override::FILENAME}) — " \
+            "pick a different Containerfile path"
     end
     # refuse before resolving anything: an existing target (a dangling
     # symlink included) is never overwritten and never realpath'ed
@@ -233,6 +243,13 @@ CONF
     write_all(root, target, rel, config_path, new_config)
     rel
   end
+
+  # @param a [String]  @param b [String]
+  # @return [Boolean] whether both paths exist and are the same file (inode)
+  def self.same_file?(a, b)
+    File.exist?(a) && File.exist?(b) && File.identical?(a, b)
+  end
+  private_class_method :same_file?
 
   # @param repo_dir [String]
   # @return [String] the repo's realpath

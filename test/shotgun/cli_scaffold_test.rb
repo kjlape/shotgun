@@ -100,6 +100,16 @@ module Shotgun
       refute File.exist?(File.join(@repo, "sandbox"))
     end
 
+    def test_file_flag_naming_the_config_is_refused_and_creates_nothing
+      out, err, status = Open3.capture3(cli_env, exe, "scaffold", "--file", ".pi-sandbox", chdir: @repo)
+
+      refute_equal 0, status.exitstatus
+      assert_empty out
+      assert_match(/\.pi-sandbox.*config/, err)
+      assert_empty Dir.children(@repo), "nothing is created"
+      assert_empty podman_calls
+    end
+
     private
 
     def cli_env
