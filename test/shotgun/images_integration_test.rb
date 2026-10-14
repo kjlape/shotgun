@@ -19,9 +19,14 @@ class Shotgun::ImagesIntegrationTest < Minitest::Test
       end
 
       recipe = File.read(File.join(repo, "Containerfile"))
-      image = Shotgun::Images.build(repo, "Containerfile",
-                                    approved: {path: "Containerfile", digest: Shotgun::Images.digest(recipe)})
-      assert_equal Shotgun::Images.repo_image(repo), image
+      begin
+        image = Shotgun::Images.build(repo, "Containerfile",
+                                      approved: {path: "Containerfile", digest: Shotgun::Images.digest(recipe)})
+        assert_equal Shotgun::Images.repo_image(repo), image
+      ensure
+        # The tag hashes a fresh tmpdir path, so each run would leave a new one.
+        system("podman", "rmi", "-f", Shotgun::Images.repo_image(repo), out: File::NULL, err: File::NULL)
+      end
     end
   end
 
