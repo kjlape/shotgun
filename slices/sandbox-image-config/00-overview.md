@@ -1,7 +1,7 @@
 ---
-status: planned
+status: in_progress
 pitch: pitches/sandbox-image-config.md
-cycle_started: ~
+cycle_started: 2026-10-13
 cycle_completed: ~
 audited: 2026-09-28
 ---
@@ -40,3 +40,12 @@ audited: 2026-09-28
 ## Architecture Conventions
 
 Functional core / imperative shell as in the existing code: pure decision functions live in `lib/shotgun/*.rb` classes with shell-out side effects (podman pull/build) kept behind small, injectable seams the way `Plan.for` injects `running:` and `Approval.check` injects `store:`/`input:`/`output:`. `Override` stays a dumb data struct extended with `image`/`containerfile` fields; every new config key is validated at load time in `Override.load` with a `Shotgun::Error` naming the key. New podman interactions live in one new file, `lib/shotgun/images.rb`; approval bookkeeping extends `Shotgun::Approval` (its store records gain a `containerfile` entry only when a Containerfile is granted, exactly like the `git` key, so old approvals keep comparing equal). The Containerfile contract constants (uid/gid 65535, user dev, workdir /workspace) live in `Shotgun::Images` and are referenced by the scaffold, never duplicated.
+
+## Build reconciliation (2026-10-13)
+
+- Build order is 01 → 02 → 03 → 04 → 05. Wave 3 is serialized because both slices own `exe/shotgun`; file ownership takes precedence over the proposed parallelism.
+- The existing CLI has no `--plan` command. Use its `SHOTGUN_NO_LAUNCH=1` planning path for CLI assertions; this must not pull or build images. Slice 05 adds the requested help output.
+- `Plan` currently returns argv, not a launch object. Image/build metadata is an additive Plan contract; the CLI must not recover it by parsing argv.
+- The default recipe uses three companion files (`storage.conf`, `containers.conf`, `entrypoint.sh`). Slice 04's single-file scaffold must embed these contents in the template rather than copy nonexistent repo files. Preserve the default recipe's behavior without editing `container/`.
+- Unit verification uses a clean Ruby environment to avoid mise shims and unrelated native-extension warnings: `env PATH=/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin GEM_HOME=/home/linuxbrew/.linuxbrew/lib/ruby/gems/4.0.0 GEM_PATH=/home/linuxbrew/.linuxbrew/lib/ruby/gems/4.0.0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 bundle exec rake`. Baseline: 246 runs, 1380 assertions, zero failures/errors, 14 integration skips. Rootless Podman and the default image are available.
+- Existing open bugs are outside this cycle; no fixes or closures are implied.
