@@ -96,6 +96,19 @@ module Shotgun
       assert_empty podman_calls.grep(/image exists/), "a built tag is never probed for a pull"
     end
 
+    # REVIEW.md finding 1: a comment ending in a backslash must not hide the
+    # RUN podman executes after it from the first-approval prompt.
+    def test_first_approval_prompt_lists_a_run_hidden_behind_a_continued_comment
+      File.write(File.join(@repo, "sandbox", "Containerfile"),
+                 @recipe.sub("USER dev\n", "# merely a comment \\\nRUN echo REVIEW_HIDDEN_INSTRUCTION\nUSER dev\n"))
+
+      out, status = pty_run("n\n")
+      assert_equal 2, status.exitstatus, out
+      assert_match(/build sandbox image from: sandbox\/Containerfile \(5 instructions\)/, out)
+      assert_match(/^\s*RUN echo REVIEW_HIDDEN_INSTRUCTION$/, out)
+      assert_equal 0, podman_builds, "a declined grant must not build"
+    end
+
     def test_second_unchanged_run_is_silent_and_still_builds
       pty_run("y\n")
       builds_before = podman_builds
