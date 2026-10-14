@@ -117,7 +117,7 @@ class Shotgun::RunIntegrationTest < Minitest::Test
         git commit -q --allow-empty -m agent || exit 13
         git rev-parse --abbrev-ref HEAD
       SH
-      out, err, status = Open3.capture3({"HOME" => home}, exe, "--yolo", repo, "sh", "-c", script)
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "--yolo", repo, "sh", "-c", script)
       assert_equal 0, status.exitstatus, out + err
 
       record = JSON.parse(File.read(Dir.glob(File.join(Shotgun::Session.dir(repo, home: home), "*.json")).first))
