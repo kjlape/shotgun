@@ -236,15 +236,46 @@ class Shotgun::ImagesTest < Minitest::Test
   end
 
   # A pure reorder — same lines, different order — is a behavior change (RUN
-  # order matters), so it must never read as no change: when the multiset
-  # diff comes back empty and the texts still differ, the report renders both
-  # sides whole instead of nothing.
+  # order matters), so it must never read as no change: the moved line shows
+  # as removed from its old place and added at its new one.
   def test_changes_reports_a_reorder_instead_of_nothing
     old = "RUN echo one\nRUN echo two\nUSER dev\n"
     swapped = "RUN echo two\nRUN echo one\nUSER dev\n"
-    assert_equal ["+ RUN echo two", "+ RUN echo one", "+ USER dev",
-                  "- RUN echo one", "- RUN echo two", "- USER dev"],
-                 Shotgun::Images.changes(old, swapped)
+    assert_equal ["- RUN echo one", "+ RUN echo one"], Shotgun::Images.changes(old, swapped)
+  end
+
+  # Bytes that differ only in line endings still change the digest, so the
+  # report is never empty: with no line-level difference it shows both sides.
+  def test_changes_never_reports_nothing_for_differing_bytes
+    assert_equal ["+ USER dev", "- USER dev"], Shotgun::Images.changes("USER dev\n", "USER dev\r\n")
+  end
+
+  # REVIEW.md finding 2: a move hidden among an addition must still show. A
+  # multiset diff sees the two RUN lines on both sides and reports only the
+  # LABEL, though the swap changes what the build does.
+  def test_changes_shows_a_move_alongside_an_addition
+    old = "RUN touch /tmp/marker\nRUN rm /tmp/marker\n"
+    new = "RUN rm /tmp/marker\nRUN touch /tmp/marker\nLABEL extra=added\n"
+    assert_equal ["- RUN touch /tmp/marker", "+ RUN touch /tmp/marker", "+ LABEL extra=added"],
+                 Shotgun::Images.changes(old, new)
+  end
+
+  def test_changes_shows_a_move_alongside_a_deletion
+    old = "RUN echo one\nRUN echo two\nRUN echo three\n"
+    new = "RUN echo two\nRUN echo one\n"
+    assert_equal ["- RUN echo one", "+ RUN echo one", "- RUN echo three"],
+                 Shotgun::Images.changes(old, new)
+  end
+
+  # Unchanged contract directives around the move are context, not change:
+  # they stay out of the report, and the moved RUN still shows on both sides.
+  def test_changes_shows_a_move_between_unchanged_contract_directives
+    head = "FROM alpine\nUSER dev\nWORKDIR /workspace\n"
+    tail = "ENTRYPOINT [\"e\"]\n"
+    old = "#{head}RUN touch /tmp/marker\nRUN rm /tmp/marker\n#{tail}"
+    new = "#{head}RUN rm /tmp/marker\nRUN touch /tmp/marker\nLABEL extra=added\n#{tail}"
+    assert_equal ["- RUN touch /tmp/marker", "+ RUN touch /tmp/marker", "+ LABEL extra=added"],
+                 Shotgun::Images.changes(old, new)
   end
 
   # --- build rechecks the approved bytes immediately before podman ----------

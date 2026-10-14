@@ -164,25 +164,28 @@ class Shotgun::Images
   end
 
   # Unified-diff-style change lines between the approved text and the current
-  # text: "+ ..." for lines only in the new text, "- ..." for lines only in
-  # the old one (added lines first — a multiset line diff, not an LCS: it only
-  # has to be honest, never minimal, since the digest, not the diff, is what
-  # gets approved). A pure reorder — same lines, different order — would read
-  # as no change under that diff, and RUN order is behavior, so when the
-  # multiset diff comes back empty while the texts still differ the report is
-  # conservative instead: every new line as "+", every old line as "-", so a
-  # swap of instructions can never present as an unchanged file.
+  # text, in file order: "+ ..." for lines only in the new text, "- ..." for
+  # lines only in the old one (within each changed run, added lines first).
+  # Order-sensitive (a longest-common-subsequence line diff) because RUN order
+  # is behavior: a multiset diff sees a moved line on both sides and reports
+  # nothing for it, so a swap riding along with any addition or deletion
+  # would show only the harmless line. Here a moved line always shows as
+  # removed at its old place and added at its new one. Unchanged lines are
+  # left out — the diff only has to be honest, never minimal or contextual,
+  # since the digest, not the diff, is what gets approved. Texts differing
+  # only in line endings diff to nothing line-wise, so that case renders both
+  # sides whole rather than an empty report.
   # @param old_text [String] the approved bytes  @param new_text [String] the current bytes
   # @return [Array<String>] empty only when the texts are equal
   def self.changes(old_text, new_text)
-    added = line_delta(new_text, old_text).map { |line| "+ #{line}" }
-    removed = line_delta(old_text, new_text).map { |line| "- #{line}" }
-    return added + removed unless added.empty? && removed.empty?
     return [] if old_text == new_text
 
-    # a reorder the multiset diff cannot see: render both sides whole
-    new_text.to_s.lines(chomp: true).map { |line| "+ #{line}" } +
-      old_text.to_s.lines(chomp: true).map { |line| "- #{line}" }
+    old_lines = old_text.to_s.lines(chomp: true)
+    new_lines = new_text.to_s.lines(chomp: true)
+    diff = line_diff(old_lines, new_lines)
+    return diff unless diff.empty?
+
+    new_lines.map { |line| "+ #{line}" } + old_lines.map { |line| "- #{line}" }
   end
 
   # Checks the image contract against the Containerfile text. Pure and cheap,
@@ -325,17 +328,50 @@ class Shotgun::Images
   end
   private_class_method :escape_character
 
-  # Lines of text absent from other, duplicates counted: the raw material of
-  # the +/- change report.
-  # @param text [String]  @param other [String]
-  # @return [Array<String>]
-  def self.line_delta(text, other)
-    counts = other.to_s.lines(chomp: true).tally
-    text.to_s.lines(chomp: true).reject do |line|
-      (counts[line] || 0).positive? && (counts[line] -= 1)
+  # LCS line diff of old against new: walks both in order, keeping common
+  # lines silent and flushing each changed run as its "+" lines then its "-"
+  # lines. Containerfiles are small, so the O(n*m) suffix table is fine.
+  # @param old_lines [Array<String>]  @param new_lines [Array<String>]
+  # @return [Array<String>] "+ "/"- " lines; empty when the arrays are equal
+  def self.line_diff(old_lines, new_lines)
+    # lcs[i][j]: length of the LCS of old_lines[i..] and new_lines[j..]
+    lcs = Array.new(old_lines.size + 1) { Array.new(new_lines.size + 1, 0) }
+    (old_lines.size - 1).downto(0) do |i|
+      (new_lines.size - 1).downto(0) do |j|
+        lcs[i][j] = if old_lines[i] == new_lines[j]
+                      lcs[i + 1][j + 1] + 1
+                    else
+                      [lcs[i + 1][j], lcs[i][j + 1]].max
+                    end
+      end
     end
+
+    out = []
+    added = []
+    removed = []
+    flush = lambda do
+      out.concat(added.map { |line| "+ #{line}" }, removed.map { |line| "- #{line}" })
+      added.clear
+      removed.clear
+    end
+    i = j = 0
+    while i < old_lines.size || j < new_lines.size
+      if i < old_lines.size && j < new_lines.size && old_lines[i] == new_lines[j]
+        flush.call
+        i += 1
+        j += 1
+      elsif j >= new_lines.size || (i < old_lines.size && lcs[i + 1][j] >= lcs[i][j + 1])
+        removed << old_lines[i]
+        i += 1
+      else
+        added << new_lines[j]
+        j += 1
+      end
+    end
+    flush.call
+    out
   end
-  private_class_method :line_delta
+  private_class_method :line_diff
 
   # Relative WORKDIR entries join the previous one, absolute ones replace it.
   # @param current [String, nil]  @param value [String]
