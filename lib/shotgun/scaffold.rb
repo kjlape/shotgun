@@ -1,6 +1,7 @@
 require_relative "error"
 require_relative "images"
 require_relative "override"
+require_relative "paths"
 require "fileutils"
 require "securerandom"
 require "toml-rb"
@@ -196,11 +197,10 @@ CONF
   #   edit scaffold would make doesn't read back as a valid, conflict-free
   #   config, or a write fails (the repo is then left as it was)
   def self.run(repo_dir, rel_path: DEFAULT_REL_PATH, hook: nil)
-    root = repo_root(repo_dir)
+    root = Shotgun::Paths.repo_root(repo_dir)
     rel = check_rel(rel_path)
     abs = File.expand_path(rel, root)
-    inside = ->(p) { p.start_with?(root + File::SEPARATOR) }
-    if abs == root || !inside.(abs)
+    unless Shotgun::Paths.inside?(abs, root)
       raise Shotgun::Error, "#{rel}: scaffold target must live inside the repo"
     end
     # the config write would clobber a recipe written to the config's own path;
@@ -228,7 +228,7 @@ CONF
         raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: dangling symlink"
       end
       raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: must live inside the repo" unless
-        real.start_with?(root + File::SEPARATOR)
+        Shotgun::Paths.inside?(real, root)
       # even an in-repo link is refused: the config is replaced by rename,
       # which would swap the link for a plain file rather than edit its target
       raise Shotgun::Error,
@@ -289,16 +289,6 @@ CONF
   end
   private_class_method :read_config
 
-  # @param repo_dir [String]
-  # @return [String] the repo's realpath
-  # @raise [Shotgun::Error] when the repo directory doesn't exist
-  def self.repo_root(repo_dir)
-    File.realpath(File.expand_path(repo_dir))
-  rescue Errno::ENOENT, Errno::EACCES, Errno::ENOTDIR
-    raise Shotgun::Error, "#{repo_dir}: repo directory not found"
-  end
-  private_class_method :repo_root
-
   # @param rel_path [String]
   # @return [String] the trimmed repo-relative path
   # @raise [Shotgun::Error] when empty or absolute
@@ -324,7 +314,7 @@ CONF
     dir = abs
     dir = File.dirname(dir) while !File.exist?(dir) && dir != root
     real = File.realpath(dir)
-    unless real == root || real.start_with?(root + File::SEPARATOR)
+    unless real == root || Shotgun::Paths.inside?(real, root)
       raise Shotgun::Error, "#{rel}: scaffold target must live inside the repo"
     end
 

@@ -18,6 +18,24 @@ class Shotgun::PathsTest < Minitest::Test
     FileUtils.rm_rf(@tmp)
   end
 
+  def test_inside_is_strictly_under_root
+    assert Shotgun::Paths.inside?("/a/b/c", "/a/b")
+    refute Shotgun::Paths.inside?("/a/b", "/a/b")
+    refute Shotgun::Paths.inside?("/a/bc", "/a/b")
+    refute Shotgun::Paths.inside?("/x", "/a/b")
+  end
+
+  def test_repo_root_resolves_symlinks
+    link = File.join(@tmp, "link")
+    File.symlink(@repo, link)
+    assert_equal @repo, Shotgun::Paths.repo_root(link)
+  end
+
+  def test_repo_root_refuses_a_missing_directory
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.repo_root("/nonexistent/x") }
+    assert_equal "/nonexistent/x: repo directory not found", error.message
+  end
+
   def validate(*entries)
     Shotgun::Paths.expand_and_validate(@repo, entries)
   end
