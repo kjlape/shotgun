@@ -76,7 +76,7 @@ class Shotgun::ImagesContainerfileTest < Minitest::Test
   end
 
   def test_contract_names_the_broken_expectation
-    # wrong user, the slice's canonical message shape
+    # wrong user, the canonical message shape
     assert_contract_error("FROM x\nUSER app\nWORKDIR /workspace\nENTRYPOINT [\"e\"]\n",
                           /sandbox\/Containerfile: must run as user 'dev' with uid\/gid 65535 \(found: USER app\)/)
     # wrong uid, same expectation named
