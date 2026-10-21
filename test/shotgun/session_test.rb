@@ -99,7 +99,9 @@ class Shotgun::SessionTest < Minitest::Test
       system("git", "clone", "-q", @repo, clone, exception: true)
       commits.times { system(*git, "-C", clone, "commit", "-q", "--allow-empty", "-m", "w", exception: true) }
       File.write(File.join(clone, "wip.txt"), "x") if dirty
-      rec = Shotgun::Session.new_record(@repo, id: id, base: base).merge("delivered" => delivered)
+      # started comes from the id's time of day so the order doesn't depend on the clock
+      started = Time.new(2026, 9, 27, *id.split("-")[1].scan(/../).map(&:to_i))
+      rec = Shotgun::Session.new_record(@repo, id: id, base: base, started: started).merge("delivered" => delivered)
       volumes[rec["volume"]] = clone
       Shotgun::Session.write(dir, rec)
       rec
