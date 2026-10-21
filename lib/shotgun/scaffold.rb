@@ -199,6 +199,29 @@ CONF
   def self.run(repo_dir, rel_path: DEFAULT_REL_PATH, hook: nil)
     root = Shotgun::Paths.repo_root(repo_dir)
     rel = check_rel(rel_path)
+    target = check_target(root, rel)
+    check_config_file(root)
+
+    existing, config_mode = read_config(root)
+    new_config =
+      if existing
+        upsert_config_line(existing, rel)
+      else
+        "#{toml_key("containerfile", rel)}\n"
+      end
+    # before the Containerfile lands, so a config scaffold can't edit safely
+    # costs the repo nothing at all
+    verify_config(existing, new_config, rel)
+
+    write_all(root, target, rel, new_config, config_mode || 0o644, hook)
+    rel
+  end
+
+  # @param root [String] repo realpath  @param rel [String]
+  # @return [String] the absolute path to write
+  # @raise [Shotgun::Error] when the target is outside the repo, is the config
+  #   itself, or already exists
+  def self.check_target(root, rel)
     abs = File.expand_path(rel, root)
     unless Shotgun::Paths.inside?(abs, root)
       raise Shotgun::Error, "#{rel}: scaffold target must live inside the repo"
@@ -216,49 +239,24 @@ CONF
     # symlink included) is never overwritten and never realpath'ed
     raise Shotgun::Error, "#{rel}: already exists — scaffold never overwrites an existing file" if
       File.symlink?(abs) || File.exist?(abs)
-    target = resolve_target(root, rel, abs)
 
-    config_path = File.join(root, Shotgun::Override::FILENAME)
-    if File.symlink?(config_path)
-      # a .pi-sandbox symlink is never edited; one that dangles or points out
-      # gets the more specific refusal, since it would have been an outside write
-      real = begin
-        File.realpath(config_path)
-      rescue Errno::ENOENT
-        raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: dangling symlink"
-      end
-      raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: must live inside the repo" unless
-        Shotgun::Paths.inside?(real, root)
-      # even an in-repo link is refused: the config is replaced by rename,
-      # which would swap the link for a plain file rather than edit its target
-      raise Shotgun::Error,
-            "#{Shotgun::Override::FILENAME}: is a symlink — scaffold only edits a regular file; " \
-            "set containerfile by hand"
-    end
-    raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: not a file" if File.exist?(config_path) && !File.file?(config_path)
+    resolve_target(root, rel, abs)
+  end
+  private_class_method :check_target
 
+  # @param root [String] repo realpath
+  # @return [void]
+  # @raise [Shotgun::Error] when .pi-sandbox already sets image or containerfile
+  def self.check_config_file(root)
     override = Shotgun::Override.load(root)
     if override.image
       raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: image is already set — image and containerfile are mutually exclusive"
     end
-    if override.containerfile
-      raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: containerfile is already set (#{override.containerfile}) — remove it first"
-    end
+    return unless override.containerfile
 
-    existing, config_mode = read_config(config_path)
-    new_config =
-      if existing
-        upsert_config_line(existing, rel)
-      else
-        "#{toml_key("containerfile", rel)}\n"
-      end
-    # before the Containerfile lands, so a config scaffold can't edit safely
-    # costs the repo nothing at all
-    verify_config(existing, new_config, rel)
-
-    write_all(root, target, rel, new_config, config_mode || 0o644, hook)
-    rel
+    raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: containerfile is already set (#{override.containerfile}) — remove it first"
   end
+  private_class_method :check_config_file
 
   # @param a [String]  @param b [String]
   # @return [Boolean] whether both paths exist and are the same file (inode)
@@ -267,14 +265,16 @@ CONF
   end
   private_class_method :same_file?
 
-  # Reads the config the edit is based on without following a symlink that
-  # appeared since the checks above, and judges it by the opened file itself
-  # (fstat), not by a second lookup of the path.
-  # @param config_path [String]
+  # Reads the config the edit is based on without following a symlink, and
+  # judges it by the opened file itself (fstat), not by a second lookup of the
+  # path. This is the only symlink authority: the lookup below runs only after
+  # the open has already refused, to pick the most specific message.
+  # @param root [String] repo realpath
   # @return [Array(String, Integer), Array(nil, nil)] its bytes and permission
   #   bits, or nils when there is no config
-  # @raise [Shotgun::Error] when .pi-sandbox is now a symlink or not a file
-  def self.read_config(config_path)
+  # @raise [Shotgun::Error] when .pi-sandbox is a symlink or not a file
+  def self.read_config(root)
+    config_path = File.join(root, Shotgun::Override::FILENAME)
     # NONBLOCK: a FIFO swapped in would otherwise hang the open
     File.open(config_path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
       stat = f.stat
@@ -285,9 +285,22 @@ CONF
   rescue Errno::ENOENT
     [nil, nil]
   rescue Errno::ELOOP
-    raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: is a symlink — scaffold only edits a regular file"
+    raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: #{symlink_problem(root, config_path)}"
   end
   private_class_method :read_config
+
+  # @return [String] why a symlinked config is refused: one that dangles or
+  #   points out of the repo would have been an outside write
+  def self.symlink_problem(root, config_path)
+    return "must live inside the repo" unless Shotgun::Paths.inside?(File.realpath(config_path), root)
+
+    # even an in-repo link is refused: the config is replaced by rename, which
+    # would swap the link for a plain file rather than edit its target
+    "is a symlink — scaffold only edits a regular file; set containerfile by hand"
+  rescue Errno::ENOENT
+    "dangling symlink"
+  end
+  private_class_method :symlink_problem
 
   # @param rel_path [String]
   # @return [String] the trimmed repo-relative path
