@@ -154,12 +154,6 @@ CONF
   CONT
   .freeze
 
-  # The Containerfile text `run` writes: the frozen template above.
-  # @return [String] a recipe that passes Images.validate_contract
-  def self.containerfile_text
-    TEMPLATE
-  end
-
   # Scaffolds one repo: writes the starting Containerfile (creating its parent
   # directories) and sets `containerfile = "<rel_path>"` in .pi-sandbox. Pure
   # convenience — no prompt, no approval, no build, no session records; the
@@ -514,7 +508,7 @@ CONF
         File.open(at(dirs.last, base), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o644) do |f|
           wrote_target = true
           f.chmod(0o644) # past the umask: the file is dev-writable
-          f.write(containerfile_text)
+          f.write(TEMPLATE)
         end
       rescue Errno::EEXIST, Errno::ELOOP
         raise Shotgun::Error, "#{rel}: already exists — scaffold never overwrites an existing file"
