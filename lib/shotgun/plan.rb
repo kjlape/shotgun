@@ -144,7 +144,7 @@ class Shotgun::Plan
         end),
       *mounts.map { |host, target| "mounting: #{host} → #{target}" },
       *(["#{session ? "read-only" : "mounting"}: #{git_mount[0]} → #{git_mount[1]} (git worktree)"] if git_mount),
-      *(["read-only: git hooks and config"] if git_guards.any?),
+      *(["read-only: git hooks, config and core.hooksPath dir"] if git_guards.any?),
       *skipped.map { |entry| "skipping #{entry}: does not exist on the host" },
       *forward.summary_lines,
       "agent state: #{launch.state_volume}",

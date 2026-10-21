@@ -46,7 +46,9 @@ class Shotgun::GitDir
   # renamed or replaced, so the agent can't swap in a git dir of its own.
   # config.worktree counts only under extensions.worktreeConfig, which the
   # read-only config fixes. Each existing submodule git dir, nested ones
-  # included, gets the same hooks/config guards. Missing hooks dirs and config files are created
+  # included, gets the same hooks/config guards. A core.hooksPath inside the
+  # repo (the common .githooks/) is bound read-only too, so the agent can't
+  # edit the hooks it names. Missing hooks dirs and config files are created
   # on the host first; podman can't bind a missing source. The binds carry no
   # SELinux label: the repo's or the common dir's :z already covers them.
   # @param repo_dir [String] absolute repo path, after mount has validated it
@@ -73,30 +75,83 @@ class Shotgun::GitDir
       end
     end
 
-    guards.concat(guard_git_dir(host, container))
+    guards.concat(guard_git_dir(host, container, repo_dir, repo_dir))
     submodule_dirs(host).each do |dir|
-      guards.concat(guard_git_dir(dir, File.join(container, Shotgun::Paths.relative_to(dir, host))))
+      guards.concat(guard_git_dir(dir, File.join(container, Shotgun::Paths.relative_to(dir, host)), repo_dir,
+                                  submodule_work_tree(dir)))
     end
-    guards
+    guards.uniq
   end
 
   # The read-only hooks, config and (under extensions.worktreeConfig)
-  # config.worktree binds for one git dir, creating any that are missing.
-  def self.guard_git_dir(host, container)
+  # config.worktree binds for one git dir, creating any that are missing,
+  # then the core.hooksPath directory when that sits inside the repo.
+  def self.guard_git_dir(host, container, repo_dir, work_tree)
     FileUtils.mkdir_p(File.join(host, "hooks"))
     FileUtils.touch(File.join(host, "config"))
     guards = [
       [File.join(host, "hooks"), File.join(container, "hooks"), "ro"],
       [File.join(host, "config"), File.join(container, "config"), "ro"]
     ]
-    return guards unless worktree_config?(File.join(host, "config"))
-
-    [host, *worktree_dirs(host)].each do |dir|
-      target = File.join(container, Shotgun::Paths.relative_to(dir, host), "config.worktree")
-      FileUtils.touch(File.join(dir, "config.worktree"))
-      guards << [File.join(dir, "config.worktree"), target, "ro"]
+    if worktree_config?(File.join(host, "config"))
+      [host, *worktree_dirs(host)].each do |dir|
+        target = File.join(container, Shotgun::Paths.relative_to(dir, host), "config.worktree")
+        FileUtils.touch(File.join(dir, "config.worktree"))
+        guards << [File.join(dir, "config.worktree"), target, "ro"]
+      end
     end
+    guard = hooks_path_guard(host, repo_dir, work_tree)
+    guards << guard if guard
     guards
+  end
+
+  # Host git runs hooks from core.hooksPath, which the read-only config pins
+  # but whose files it doesn't: a .githooks/ in the work tree is as writable
+  # as the rest of /workspace. Resolved the way git does (~/ against $HOME, a
+  # relative value against the work tree hooks run in) with symlinks followed,
+  # so a link can't dodge the bind. Outside the repo there is nothing to
+  # guard, and the hooks/ bind already covers a path under it. A directory
+  # that is, or contains, the repo root or this git dir can't be bound
+  # read-only without breaking the checkout, and one reaching $HOME or a
+  # protected path must not be mounted: both are refused. A missing directory
+  # is created, since podman can't bind a missing source and the agent could
+  # otherwise create it. Config is read with `git config --file`, which runs
+  # nothing from the repo.
+  # @param work_tree [String, nil] where hooks run; nil when there is none
+  # @return [Array(String, String, String), nil] a [host, container, "ro"] bind
+  # @raise [Shotgun::Error] when the hooks path can't be bound safely
+  def self.hooks_path_guard(host, repo_dir, work_tree)
+    config = File.join(host, "config")
+    value = config_value(config, "core.hooksPath")
+    return nil if value.nil? || value.empty?
+
+    home = Shotgun::Paths.home
+    path = value.start_with?("~/") ? File.join(home, value[2..]) : value
+    unless path.start_with?("/")
+      return nil unless work_tree
+
+      path = File.expand_path(path, work_tree)
+    end
+    path = Shotgun::Paths.resolve(path)
+    repo = Shotgun::Paths.resolve(repo_dir)
+    rel = Shotgun::Paths.relative_to(path, repo) or return nil
+    return nil if Shotgun::Paths.relative_to(path, File.join(File.realpath(host), "hooks"))
+
+    reason = Shotgun::Paths.home_exposure(path, home)
+    hit = Shotgun::Paths.protected_hit(path, home)
+    reason ||= "the repo root or its git dir" if rel.empty? || Shotgun::Paths.relative_to(File.realpath(host), path)
+    reason ||= "~/#{hit}" if hit
+    raise Shotgun::Error, "#{config}: core.hooksPath #{value} resolves to #{path}, which is #{reason}: refusing to mount it" if reason
+
+    FileUtils.mkdir_p(path)
+    [path, File.join(WORKSPACE, rel), "ro"]
+  end
+
+  # A submodule's work tree, from the core.worktree its git dir records
+  # (relative to that git dir); nil when it has none.
+  def self.submodule_work_tree(gitdir)
+    value = config_value(File.join(gitdir, "config"), "core.worktree")
+    value && !value.empty? ? File.expand_path(value, gitdir) : nil
   end
 
   def self.worktree_dirs(gitdir)
@@ -191,6 +246,15 @@ class Shotgun::GitDir
     false
   end
 
-  private_class_method :common_dir, :worktree_config?, :guard_git_dir, :worktree_dirs,
+  # One value from a config file, includes followed; nil when unset.
+  def self.config_value(config, key)
+    out = IO.popen(["git", "config", "--file", config, "--includes", "--get", key], err: File::NULL, &:read)
+    $?.success? ? out.chomp : nil
+  rescue Errno::ENOENT # no git on the host: nothing there to run the config
+    nil
+  end
+
+  private_class_method :common_dir, :worktree_config?, :guard_git_dir, :hooks_path_guard,
+                       :submodule_work_tree, :config_value, :worktree_dirs,
                        :submodule_dirs, :git_dirs_under
 end

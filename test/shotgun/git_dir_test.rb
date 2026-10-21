@@ -177,7 +177,7 @@ class Shotgun::GitDirTest < Minitest::Test
     assert_includes plan.argv, "#{dotgit}:/workspace/.git:rw"
     assert_includes plan.argv, "#{dotgit}/hooks:/workspace/.git/hooks:ro"
     assert_includes plan.argv, "#{dotgit}/config:/workspace/.git/config:ro"
-    assert_includes plan.summary, "read-only: git hooks and config"
+    assert_includes plan.summary, "read-only: git hooks, config and core.hooksPath dir"
   end
 
   def test_plan_binds_common_hooks_and_config_read_only_in_a_worktree
@@ -244,6 +244,100 @@ class Shotgun::GitDirTest < Minitest::Test
     FileUtils.mkdir_p(repo)
     File.write(File.join(repo, ".git"), "gitdir: #{@tmp}\n")
     assert_raises(Shotgun::Error) { Shotgun::GitDir.mount(repo, root: "/host") }
+  end
+
+  # core.hooksPath names a directory host git runs hooks from; in the repo
+  # it is as writable as /workspace unless it is bound read-only too
+  def test_relative_hooks_path_in_the_repo_is_bound_read_only
+    git("-C", @main, "config", "core.hooksPath", ".githooks")
+    guards = Shotgun::GitDir.guards(@main)
+    assert_includes guards, [File.join(@main, ".githooks"), "/workspace/.githooks", "ro"]
+    assert File.directory?(File.join(@main, ".githooks")), "missing hooks dir is created so it can be bound"
+    assert_operator guards.index { |g| g[1] == "/workspace/.githooks" }, :>, guards.index { |g| g[1] == "/workspace/.git" }
+  end
+
+  def test_hooks_path_outside_the_repo_needs_no_guard
+    outside = File.join(@tmp, "elsewhere")
+    FileUtils.mkdir_p(outside)
+    git("-C", @main, "config", "core.hooksPath", outside)
+    assert_equal 3, Shotgun::GitDir.guards(@main).size
+  end
+
+  def test_symlinked_hooks_path_is_bound_at_its_real_location
+    FileUtils.mkdir_p(File.join(@main, "real-hooks"))
+    File.symlink("real-hooks", File.join(@main, "link-hooks"))
+    git("-C", @main, "config", "core.hooksPath", "link-hooks")
+    assert_includes Shotgun::GitDir.guards(@main), [File.join(@main, "real-hooks"), "/workspace/real-hooks", "ro"]
+    outside = File.join(@tmp, "elsewhere")
+    FileUtils.mkdir_p(outside)
+    File.symlink(outside, File.join(@main, "out-hooks"))
+    git("-C", @main, "config", "core.hooksPath", "out-hooks")
+    assert_equal 3, Shotgun::GitDir.guards(@main).size, "a link out of the repo resolves outside it"
+  end
+
+  def test_hooks_path_set_through_an_include_is_found
+    File.write(File.join(@tmp, "extra.cfg"), "[core]\n\thooksPath = .githooks\n")
+    git("-C", @main, "config", "include.path", File.join(@tmp, "extra.cfg"))
+    assert_includes Shotgun::GitDir.guards(@main).map { |g| g[1] }, "/workspace/.githooks"
+  end
+
+  def test_hooks_path_under_home_resolves_against_home
+    home = File.join(@tmp, "home")
+    FileUtils.mkdir_p(File.join(home, "hooks"))
+    git("-C", @main, "config", "core.hooksPath", "~/hooks")
+    with_env("HOME" => home) { assert_equal 3, Shotgun::GitDir.guards(@main).size }
+  end
+
+  def test_hooks_path_inside_the_git_hooks_dir_is_already_covered
+    git("-C", @main, "config", "core.hooksPath", ".git/hooks/custom")
+    assert_equal 3, Shotgun::GitDir.guards(@main).size
+  end
+
+  def test_hooks_path_at_the_repo_root_or_the_git_dir_is_refused
+    [".", @main, ".git"].each do |value|
+      git("-C", @main, "config", "core.hooksPath", value)
+      error = assert_raises(Shotgun::Error, value) { Shotgun::GitDir.guards(@main) }
+      assert_match(/core\.hooksPath/, error.message)
+    end
+  end
+
+  # the parent holds the repo, not its hooks: nothing in the writable tree runs
+  def test_hooks_path_at_a_parent_of_the_repo_needs_no_guard
+    git("-C", @main, "config", "core.hooksPath", "..")
+    assert_equal 3, Shotgun::GitDir.guards(@main).size
+  end
+
+  def test_hooks_path_reaching_a_protected_dir_is_refused
+    home = File.join(@tmp, "home")
+    repo = File.join(home, ".ssh", "repo")
+    FileUtils.mkdir_p(repo)
+    git("init", "-q", "-b", "main", repo)
+    git("-C", repo, "config", "core.hooksPath", ".githooks")
+    with_env("HOME" => home) do
+      error = assert_raises(Shotgun::Error) { Shotgun::GitDir.guards(repo) }
+      assert_match(/~\/\.ssh/, error.message)
+    end
+  end
+
+  def test_worktree_hooks_path_resolves_against_the_worktree
+    wt = File.join(@tmp, "client-feature")
+    git("-C", @main, "worktree", "add", "-q", wt)
+    git("-C", @main, "config", "core.hooksPath", ".githooks")
+    assert_includes Shotgun::GitDir.guards(wt), [File.join(wt, ".githooks"), "/workspace/.githooks", "ro"]
+  end
+
+  def test_submodule_with_its_own_hooks_path_gets_its_work_tree_bound
+    git("init", "-q", "-b", "main", File.join(@tmp, "sub"))
+    git("-C", File.join(@tmp, "sub"), "commit", "-q", "--allow-empty", "-m", "s")
+    git("-C", @main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", File.join(@tmp, "sub"), "libs/sub")
+    git("-C", File.join(@main, ".git", "modules", "libs", "sub"), "config", "core.hooksPath", ".githooks")
+    assert_includes Shotgun::GitDir.guards(@main),
+                    [File.join(@main, "libs", "sub", ".githooks"), "/workspace/libs/sub/.githooks", "ro"]
+  end
+
+  def test_plan_binds_the_hooks_path_read_only
+    git("-C", @main, "config", "core.hooksPath", ".githooks")
+    assert_includes Shotgun::Plan.for(@main, []).argv, "#{@main}/.githooks:/workspace/.githooks:ro"
   end
 
   private

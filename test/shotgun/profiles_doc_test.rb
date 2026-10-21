@@ -7,6 +7,12 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/hole \(input,\s*clipboard, surfaces\)/m, doc)
   end
 
+  def test_repo_section_documents_the_hooks_path_mount_and_its_tradeoff
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    assert_match(/`core\.hooksPath` that resolves/, doc)
+    assert_match(/agent can't edit\s+in-repo hooks/, doc)
+  end
+
   def test_each_profile_documented
     doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
     %w[repo compose gui gui-compose].each do |p|

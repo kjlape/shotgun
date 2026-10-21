@@ -213,7 +213,7 @@ class Shotgun::PlanTest < Minitest::Test
         assert_includes plan.summary, "read-only: #{repo} → /host"
         assert_includes plan.summary, "private clone: session #{id} → /workspace (branch shotgun/#{id})"
         refute(plan.summary.any? { |l| l.start_with?("mounting: #{repo}") })
-        refute_includes plan.summary, "read-only: git hooks and config"
+        refute_includes plan.summary, "read-only: git hooks, config and core.hooksPath dir"
         refute File.exist?(Shotgun::Session.dir(repo)), "the record is written by the CLI, after approval"
 
         # without git the plan is today's
@@ -222,7 +222,7 @@ class Shotgun::PlanTest < Minitest::Test
         assert_nil plain.session
         assert_includes plain.argv, "#{repo}:/workspace:z"
         assert_includes plain.summary, "mounting: #{repo} → /workspace"
-        assert_includes plain.summary, "read-only: git hooks and config"
+        assert_includes plain.summary, "read-only: git hooks, config and core.hooksPath dir"
         assert_equal ["echo", "hi"], plain.argv.last(2)
       end
     end

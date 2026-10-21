@@ -21,7 +21,7 @@ Approval.request         what .pi-sandbox asks for beyond detection (or nil);
                          snapshot (Images.snapshot)
 Paths.mounts             ~/… entries → bind mounts under /home/dev
 Harness.forwarding       vetted agent config → read-only mounts
-GitDir.mount / .guards   worktree common dir; read-only hooks/config
+GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
   (git = true: GitDir.mount under /host, read-only; no guards;
    Session id/record, GitDir.head/identity, Session.setup_command)
 → Launch / ComposeLaunch / GUILaunch  build argv for the profile
@@ -72,7 +72,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/approval.rb` | approval requests, profile changes since the last launch, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
 | `lib/shotgun/harness.rb` | vetted list of host agent config forwarded read-only (with audit notes) | forwarding new agent config |
 | `lib/shotgun/images.rb` | `.pi-sandbox` `image`/`containerfile`: `ensure_pulled` (named image, pulled if missing), `repo_image` (deterministic per-repo tag), `snapshot`/`digest`/`validate_contract` (the text preflight of the image contract, heredoc bodies skipped), `build` (rechecks approved bytes, builds via a 0600 tempfile copy, returns the built image ID from `--iidfile`), `verify` (the built image's metadata plus a sealed probe container: no mounts, no network, no capabilities) | changing image naming, the contract check, or podman build/pull |
-| `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config guards | git-related escapes |
+| `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config/hooksPath guards | git-related escapes |
 | `lib/shotgun/git_topology.rb` | host-side git checks by file reads: `verify!` refuses commondir redirects before launch; `snapshot`/`review`/`warning_lines` name `.git` entries, bare repos, submodule git dirs and redirects a session created | git escapes a mount can't pin (paths that don't exist yet) |
 | `lib/shotgun/scaffold.rb` | `shotgun scaffold`: the contract-correct starting Containerfile (companion files embedded base64 in one template) and the line-preserving `.pi-sandbox` edit | changing the scaffolded recipe or its config edit |
 | `lib/shotgun/launch.rb` | base `repo` argv: keep-id userns, `/workspace`, state volume, `-i`/`-t` | changing base mounts or flags |
