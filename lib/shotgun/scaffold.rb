@@ -12,6 +12,21 @@ class Shotgun::Scaffold
   # top-level tooling that scans for Containerfiles.
   DEFAULT_REL_PATH = "sandbox/Containerfile"
 
+  # Every one-line spelling of an empty image/containerfile value that TOML
+  # allows: the key may be bare, double-quoted or single-quoted (TOML's three
+  # key forms), the value an empty basic (`""`), literal (`''`) or single-line
+  # multi-line (`""""""`, `''''''`) string, with any spacing around `=` and an
+  # optional trailing comment. Every one of these loads as *unset*
+  # (Override.string_key) yet still owns the key name, so appending a second
+  # one would be a TOML duplicate key.
+  EMPTY_KEY_LINE = /\A
+                   (?<indent>[ \t]*)
+                   (?<key>"image"|"containerfile"|'image'|'containerfile'|image|containerfile)
+                   (?<eq>[ \t]*=[ \t]*)
+                   (?<empty>"{6}|'{6}|"{2}|'{2})
+                   (?<tail>[ \t]*(?:\#[^\n]*)?)
+                   \z/x
+
   # The default image's companion files, transcribed verbatim from container/
   # (the launcher's nested-engine storage and network config, and the
   # entrypoint compose mode starts the nested engine through). A scaffold must
@@ -155,26 +170,19 @@ CONF
   .freeze
 
   # Scaffolds one repo: writes the starting Containerfile (creating its parent
-  # directories) and sets `containerfile = "<rel_path>"` in .pi-sandbox. Pure
-  # convenience — no prompt, no approval, no build, no session records; the
-  # next `shotgun` launch treats the new file like any other Containerfile.
-  # Every check (target absence, containment, config parse and conflicts)
-  # runs before anything is written, so an invalid or conflicting config
-  # leaves the repo untouched; if a write fails partway, the created file and
-  # directories are removed again — a scaffold is all-or-nothing.
-  # The config edit is line-preserving: existing profile/paths/git lines and
-  # comments stay put, and only an empty-string `image`/`containerfile` line
-  # (which Override.load reads as unset, but a TOML duplicate key would be) is
-  # replaced or dropped — in every one-line spelling of that key (see
-  # EMPTY_KEY_LINE). A config whose empty value the line editor can't match is
-  # refused outright by verify_config, which parses the generated text before
-  # the first write, so a scaffold either edits the config correctly or not at
-  # all.
-  # The checks alone can't be trusted at write time: an agent in an
-  # already-running sandbox can rewrite the repo between them and the writes
-  # (swap .pi-sandbox or a parent directory for a symlink out of the repo,
-  # plant a file at the target). So the write phase (write_all) never follows
-  # a path it checked earlier — see there.
+  # directories) and sets `containerfile = "<rel_path>"` in .pi-sandbox. No
+  # prompt, approval or build; the next `shotgun` launch treats the file like
+  # any other Containerfile.
+  #
+  # Fail closed, all-or-nothing: every check, and a re-parse of the generated
+  # config (verify_config), runs before anything is written, so a conflicting
+  # or unrecognizable config leaves the repo untouched; a write that fails
+  # partway removes what this call created.
+  #
+  # The checks can't be trusted at write time: an agent in a running sandbox
+  # can swap .pi-sandbox or a parent directory for a symlink, or plant a file
+  # at the target, between check and write. write_all therefore never follows
+  # a path it checked earlier.
   # @param repo_dir [String] the repo to scaffold in
   # @param rel_path [String] target Containerfile path, repo-relative
   # @param hook [#call, nil] test seam, never set by the CLI: called with
@@ -329,23 +337,6 @@ CONF
   end
   private_class_method :resolve_target
 
-  # Every one-line spelling of an empty image/containerfile value that TOML
-  # allows: the key may be bare, double-quoted or single-quoted (TOML's three
-  # key forms), the value an empty basic (`""`), literal (`''`) or single-line
-  # multi-line (`""""""`, `''''''`) string, with any spacing around `=` and an
-  # optional trailing comment. Every one of these loads as *unset*
-  # (Override.string_key) yet still owns the key name, so appending a second
-  # one is a TOML duplicate key — the escape this fixes: a scanner that only
-  # recognized the bare `""` spelling corrupted .pi-sandbox *after* it had
-  # already written the Containerfile.
-  EMPTY_KEY_LINE = /\A
-                   (?<indent>[ \t]*)
-                   (?<key>"image"|"containerfile"|'image'|'containerfile'|image|containerfile)
-                   (?<eq>[ \t]*=[ \t]*)
-                   (?<empty>"{6}|'{6}|"{2}|'{2})
-                   (?<tail>[ \t]*(?:\#[^\n]*)?)
-                   \z/x
-
   # Rewrites only the empty-string image/containerfile lines of an existing
   # config (Override.load reads those as unset, but leaving them in place
   # would make the appended key a TOML duplicate) and appends the containerfile
@@ -386,7 +377,7 @@ CONF
   # repo, key for key, before either lands on disk. TOML forbids duplicate keys
   # and the line scanner only knows the spellings in EMPTY_KEY_LINE, so an
   # empty containerfile value it can't match (a multi-line string, say) would
-  # otherwise become exactly the duplicate key that used to corrupt the config
+  # otherwise become a duplicate key that corrupts the config
   # mid-scaffold. Re-parsing catches that by semantics rather than text:
   # containerfile must read back as the path scaffold set, image must not be
   # set, and every other key must hold the value it had before — which also
