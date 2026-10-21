@@ -22,6 +22,21 @@ class Shotgun::Paths
     raise Shotgun::Error, "refusing to mount #{repo_dir.inspect} as the repo: no such directory"
   end
 
+  # @param path [String] absolute  @param root [String] absolute
+  # @return [Boolean] whether path is strictly under root (root itself is not)
+  def self.inside?(path, root)
+    path.start_with?(root + File::SEPARATOR)
+  end
+
+  # @param dir [String] a directory, possibly relative or symlinked
+  # @return [String] its absolute path with symlinks resolved
+  # @raise [Shotgun::Error] when the directory doesn't exist or can't be read
+  def self.repo_root(dir)
+    File.realpath(File.expand_path(dir))
+  rescue Errno::ENOENT, Errno::EACCES, Errno::ENOTDIR
+    raise Shotgun::Error, "#{dir}: repo directory not found"
+  end
+
   # @return [String, nil] why mounting abs would expose $HOME, or nil if it wouldn't
   def self.home_exposure(abs, home)
     if abs == home

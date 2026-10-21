@@ -1,6 +1,7 @@
 require_relative "error"
 require_relative "images"
 require_relative "override"
+require_relative "paths"
 require "fileutils"
 require "securerandom"
 require "toml-rb"
@@ -10,6 +11,21 @@ class Shotgun::Scaffold
   # otherwise. Inside the repo (it is the build grant), out of the way of
   # top-level tooling that scans for Containerfiles.
   DEFAULT_REL_PATH = "sandbox/Containerfile"
+
+  # Every one-line spelling of an empty image/containerfile value that TOML
+  # allows: the key may be bare, double-quoted or single-quoted (TOML's three
+  # key forms), the value an empty basic (`""`), literal (`''`) or single-line
+  # multi-line (`""""""`, `''''''`) string, with any spacing around `=` and an
+  # optional trailing comment. Every one of these loads as *unset*
+  # (Override.string_key) yet still owns the key name, so appending a second
+  # one would be a TOML duplicate key.
+  EMPTY_KEY_LINE = /\A
+                   (?<indent>[ \t]*)
+                   (?<key>"image"|"containerfile"|'image'|'containerfile'|image|containerfile)
+                   (?<eq>[ \t]*=[ \t]*)
+                   (?<empty>"{6}|'{6}|"{2}|'{2})
+                   (?<tail>[ \t]*(?:\#[^\n]*)?)
+                   \z/x
 
   # The default image's companion files, transcribed verbatim from container/
   # (the launcher's nested-engine storage and network config, and the
@@ -153,33 +169,20 @@ CONF
   CONT
   .freeze
 
-  # The Containerfile text `run` writes: the frozen template above.
-  # @return [String] a recipe that passes Images.validate_contract
-  def self.containerfile_text
-    TEMPLATE
-  end
-
   # Scaffolds one repo: writes the starting Containerfile (creating its parent
-  # directories) and sets `containerfile = "<rel_path>"` in .pi-sandbox. Pure
-  # convenience — no prompt, no approval, no build, no session records; the
-  # next `shotgun` launch treats the new file like any other Containerfile.
-  # Every check (target absence, containment, config parse and conflicts)
-  # runs before anything is written, so an invalid or conflicting config
-  # leaves the repo untouched; if a write fails partway, the created file and
-  # directories are removed again — a scaffold is all-or-nothing.
-  # The config edit is line-preserving: existing profile/paths/git lines and
-  # comments stay put, and only an empty-string `image`/`containerfile` line
-  # (which Override.load reads as unset, but a TOML duplicate key would be) is
-  # replaced or dropped — in every one-line spelling of that key (see
-  # EMPTY_KEY_LINE). A config whose empty value the line editor can't match is
-  # refused outright by verify_config, which parses the generated text before
-  # the first write, so a scaffold either edits the config correctly or not at
-  # all.
-  # The checks alone can't be trusted at write time: an agent in an
-  # already-running sandbox can rewrite the repo between them and the writes
-  # (swap .pi-sandbox or a parent directory for a symlink out of the repo,
-  # plant a file at the target). So the write phase (write_all) never follows
-  # a path it checked earlier — see there.
+  # directories) and sets `containerfile = "<rel_path>"` in .pi-sandbox. No
+  # prompt, approval or build; the next `shotgun` launch treats the file like
+  # any other Containerfile.
+  #
+  # Fail closed, all-or-nothing: every check, and a re-parse of the generated
+  # config (verify_config), runs before anything is written, so a conflicting
+  # or unrecognizable config leaves the repo untouched; a write that fails
+  # partway removes what this call created.
+  #
+  # The checks can't be trusted at write time: an agent in a running sandbox
+  # can swap .pi-sandbox or a parent directory for a symlink, or plant a file
+  # at the target, between check and write. write_all therefore never follows
+  # a path it checked earlier.
   # @param repo_dir [String] the repo to scaffold in
   # @param rel_path [String] target Containerfile path, repo-relative
   # @param hook [#call, nil] test seam, never set by the CLI: called with
@@ -196,11 +199,33 @@ CONF
   #   edit scaffold would make doesn't read back as a valid, conflict-free
   #   config, or a write fails (the repo is then left as it was)
   def self.run(repo_dir, rel_path: DEFAULT_REL_PATH, hook: nil)
-    root = repo_root(repo_dir)
+    root = Shotgun::Paths.repo_root(repo_dir)
     rel = check_rel(rel_path)
+    target = check_target(root, rel)
+    check_config_file(root)
+
+    existing, config_mode = read_config(root)
+    new_config =
+      if existing
+        upsert_config_line(existing, rel)
+      else
+        "#{toml_key("containerfile", rel)}\n"
+      end
+    # before the Containerfile lands, so a config scaffold can't edit safely
+    # costs the repo nothing at all
+    verify_config(existing, new_config, rel)
+
+    write_all(root, target, rel, new_config, config_mode || 0o644, hook: hook)
+    rel
+  end
+
+  # @param root [String] repo realpath  @param rel [String]
+  # @return [String] the absolute path to write
+  # @raise [Shotgun::Error] when the target is outside the repo, is the config
+  #   itself, or already exists
+  def self.check_target(root, rel)
     abs = File.expand_path(rel, root)
-    inside = ->(p) { p.start_with?(root + File::SEPARATOR) }
-    if abs == root || !inside.(abs)
+    unless Shotgun::Paths.inside?(abs, root)
       raise Shotgun::Error, "#{rel}: scaffold target must live inside the repo"
     end
     # the config write would clobber a recipe written to the config's own path;
@@ -216,49 +241,24 @@ CONF
     # symlink included) is never overwritten and never realpath'ed
     raise Shotgun::Error, "#{rel}: already exists — scaffold never overwrites an existing file" if
       File.symlink?(abs) || File.exist?(abs)
-    target = resolve_target(root, rel, abs)
 
-    config_path = File.join(root, Shotgun::Override::FILENAME)
-    if File.symlink?(config_path)
-      # a .pi-sandbox symlink is never edited; one that dangles or points out
-      # gets the more specific refusal, since it would have been an outside write
-      real = begin
-        File.realpath(config_path)
-      rescue Errno::ENOENT
-        raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: dangling symlink"
-      end
-      raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: must live inside the repo" unless
-        real.start_with?(root + File::SEPARATOR)
-      # even an in-repo link is refused: the config is replaced by rename,
-      # which would swap the link for a plain file rather than edit its target
-      raise Shotgun::Error,
-            "#{Shotgun::Override::FILENAME}: is a symlink — scaffold only edits a regular file; " \
-            "set containerfile by hand"
-    end
-    raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: not a file" if File.exist?(config_path) && !File.file?(config_path)
+    resolve_target(root, rel, abs)
+  end
+  private_class_method :check_target
 
+  # @param root [String] repo realpath
+  # @return [void]
+  # @raise [Shotgun::Error] when .pi-sandbox already sets image or containerfile
+  def self.check_config_file(root)
     override = Shotgun::Override.load(root)
     if override.image
       raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: image is already set — image and containerfile are mutually exclusive"
     end
-    if override.containerfile
-      raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: containerfile is already set (#{override.containerfile}) — remove it first"
-    end
+    return unless override.containerfile
 
-    existing, config_mode = read_config(config_path)
-    new_config =
-      if existing
-        upsert_config_line(existing, rel)
-      else
-        "#{toml_key("containerfile", rel)}\n"
-      end
-    # before the Containerfile lands, so a config scaffold can't edit safely
-    # costs the repo nothing at all
-    verify_config(existing, new_config, rel)
-
-    write_all(root, target, rel, new_config, config_mode || 0o644, hook)
-    rel
+    raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: containerfile is already set (#{override.containerfile}) — remove it first"
   end
+  private_class_method :check_config_file
 
   # @param a [String]  @param b [String]
   # @return [Boolean] whether both paths exist and are the same file (inode)
@@ -267,14 +267,16 @@ CONF
   end
   private_class_method :same_file?
 
-  # Reads the config the edit is based on without following a symlink that
-  # appeared since the checks above, and judges it by the opened file itself
-  # (fstat), not by a second lookup of the path.
-  # @param config_path [String]
+  # Reads the config the edit is based on without following a symlink, and
+  # judges it by the opened file itself (fstat), not by a second lookup of the
+  # path. This is the only symlink authority: the lookup below runs only after
+  # the open has already refused, to pick the most specific message.
+  # @param root [String] repo realpath
   # @return [Array(String, Integer), Array(nil, nil)] its bytes and permission
   #   bits, or nils when there is no config
-  # @raise [Shotgun::Error] when .pi-sandbox is now a symlink or not a file
-  def self.read_config(config_path)
+  # @raise [Shotgun::Error] when .pi-sandbox is a symlink or not a file
+  def self.read_config(root)
+    config_path = File.join(root, Shotgun::Override::FILENAME)
     # NONBLOCK: a FIFO swapped in would otherwise hang the open
     File.open(config_path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
       stat = f.stat
@@ -285,19 +287,22 @@ CONF
   rescue Errno::ENOENT
     [nil, nil]
   rescue Errno::ELOOP
-    raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: is a symlink — scaffold only edits a regular file"
+    raise Shotgun::Error, "#{Shotgun::Override::FILENAME}: #{symlink_problem(root, config_path)}"
   end
   private_class_method :read_config
 
-  # @param repo_dir [String]
-  # @return [String] the repo's realpath
-  # @raise [Shotgun::Error] when the repo directory doesn't exist
-  def self.repo_root(repo_dir)
-    File.realpath(File.expand_path(repo_dir))
-  rescue Errno::ENOENT, Errno::EACCES, Errno::ENOTDIR
-    raise Shotgun::Error, "#{repo_dir}: repo directory not found"
+  # @return [String] why a symlinked config is refused: one that dangles or
+  #   points out of the repo would have been an outside write
+  def self.symlink_problem(root, config_path)
+    return "must live inside the repo" unless Shotgun::Paths.inside?(File.realpath(config_path), root)
+
+    # even an in-repo link is refused: the config is replaced by rename, which
+    # would swap the link for a plain file rather than edit its target
+    "is a symlink — scaffold only edits a regular file; set containerfile by hand"
+  rescue Errno::ENOENT
+    "dangling symlink"
   end
-  private_class_method :repo_root
+  private_class_method :symlink_problem
 
   # @param rel_path [String]
   # @return [String] the trimmed repo-relative path
@@ -324,30 +329,13 @@ CONF
     dir = abs
     dir = File.dirname(dir) while !File.exist?(dir) && dir != root
     real = File.realpath(dir)
-    unless real == root || real.start_with?(root + File::SEPARATOR)
+    unless real == root || Shotgun::Paths.inside?(real, root)
       raise Shotgun::Error, "#{rel}: scaffold target must live inside the repo"
     end
 
     real + abs[dir.length..]
   end
   private_class_method :resolve_target
-
-  # Every one-line spelling of an empty image/containerfile value that TOML
-  # allows: the key may be bare, double-quoted or single-quoted (TOML's three
-  # key forms), the value an empty basic (`""`), literal (`''`) or single-line
-  # multi-line (`""""""`, `''''''`) string, with any spacing around `=` and an
-  # optional trailing comment. Every one of these loads as *unset*
-  # (Override.string_key) yet still owns the key name, so appending a second
-  # one is a TOML duplicate key — the escape this fixes: a scanner that only
-  # recognized the bare `""` spelling corrupted .pi-sandbox *after* it had
-  # already written the Containerfile.
-  EMPTY_KEY_LINE = /\A
-                   (?<indent>[ \t]*)
-                   (?<key>"image"|"containerfile"|'image'|'containerfile'|image|containerfile)
-                   (?<eq>[ \t]*=[ \t]*)
-                   (?<empty>"{6}|'{6}|"{2}|'{2})
-                   (?<tail>[ \t]*(?:\#[^\n]*)?)
-                   \z/x
 
   # Rewrites only the empty-string image/containerfile lines of an existing
   # config (Override.load reads those as unset, but leaving them in place
@@ -389,7 +377,7 @@ CONF
   # repo, key for key, before either lands on disk. TOML forbids duplicate keys
   # and the line scanner only knows the spellings in EMPTY_KEY_LINE, so an
   # empty containerfile value it can't match (a multi-line string, say) would
-  # otherwise become exactly the duplicate key that used to corrupt the config
+  # otherwise become a duplicate key that corrupts the config
   # mid-scaffold. Re-parsing catches that by semantics rather than text:
   # containerfile must read back as the path scaffold set, image must not be
   # set, and every other key must hold the value it had before — which also
@@ -490,45 +478,18 @@ CONF
   # @param hook [#call, nil] see run
   # @return [void]
   # @raise [Shotgun::Error] naming the failure when a write fails
-  def self.write_all(root, target, rel, new_config, mode, hook)
+  def self.write_all(root, target, rel, new_config, mode, hook: nil)
     *parents, base = target.delete_prefix(root + File::SEPARATOR).split(File::SEPARATOR)
     dirs = [open_dir(root, rel)]
-    created = [] # [parent dir, name] of each directory this call made
-    wrote_target = false
-    temp = nil
+    undo = [] # lambdas that reverse each step done so far
     begin
-      parents.each do |name|
-        begin
-          Dir.mkdir(at(dirs.last, name), 0o755)
-          created << [dirs.last, name]
-        rescue Errno::EEXIST
-          nil # an existing parent is fine; open_dir below vets what it is
-        end
-        dirs << open_dir(at(dirs.last, name), rel)
-      end
+      make_parents(dirs, parents, undo, rel)
       hook&.call(:create_target)
-      begin
-        File.open(at(dirs.last, base), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o644) do |f|
-          wrote_target = true
-          f.chmod(0o644) # past the umask: the file is dev-writable
-          f.write(containerfile_text)
-        end
-      rescue Errno::EEXIST, Errno::ELOOP
-        raise Shotgun::Error, "#{rel}: already exists — scaffold never overwrites an existing file"
-      end
-
-      temp = ".#{Shotgun::Override::FILENAME}.scaffold-#{SecureRandom.hex(8)}"
-      File.open(at(dirs.first, temp), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |f|
-        f.chmod(mode)
-        f.write(new_config)
-      end
-      hook&.call(:replace_config)
-      File.rename(at(dirs.first, temp), at(dirs.first, Shotgun::Override::FILENAME))
-      temp = nil
+      create_containerfile(dirs.last, base, undo, rel)
+      replace_config(dirs.first, new_config, mode, undo, hook)
     rescue StandardError => e
-      File.unlink(at(dirs.first, temp)) rescue nil if temp
-      File.unlink(at(dirs.last, base)) rescue nil if wrote_target
-      created.reverse_each { |dir, name| Dir.rmdir(at(dir, name)) rescue nil }
+      # best effort: the original failure is what gets reported
+      undo.reverse_each { |step| step.call rescue nil }
       raise if e.is_a?(Shotgun::Error)
 
       raise Shotgun::Error, "#{rel}: scaffold failed: #{e.message}"
@@ -537,6 +498,49 @@ CONF
     end
   end
   private_class_method :write_all
+
+  # Creates (or enters) each parent directory, appending every open directory
+  # to `dirs` and a removal of each one it created to `undo`.
+  def self.make_parents(dirs, parents, undo, rel)
+    parents.each do |name|
+      parent = dirs.last
+      begin
+        Dir.mkdir(at(parent, name), 0o755)
+        undo << -> { Dir.rmdir(at(parent, name)) }
+      rescue Errno::EEXIST
+        nil # an existing parent is fine; open_dir below vets what it is
+      end
+      dirs << open_dir(at(parent, name), rel)
+    end
+  end
+  private_class_method :make_parents
+
+  # Exclusive create of the Containerfile in its open parent directory.
+  def self.create_containerfile(dir, base, undo, rel)
+    File.open(at(dir, base), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o644) do |f|
+      undo << -> { File.unlink(at(dir, base)) }
+      f.chmod(0o644) # past the umask: the file is dev-writable
+      f.write(TEMPLATE)
+    end
+  rescue Errno::EEXIST, Errno::ELOOP
+    raise Shotgun::Error, "#{rel}: already exists — scaffold never overwrites an existing file"
+  end
+  private_class_method :create_containerfile
+
+  # Writes the new config to an exclusive temp file in the repo root and
+  # renames it over .pi-sandbox.
+  def self.replace_config(root_dir, new_config, mode, undo, hook)
+    temp = ".#{Shotgun::Override::FILENAME}.scaffold-#{SecureRandom.hex(8)}"
+    undo << -> { File.unlink(at(root_dir, temp)) }
+    File.open(at(root_dir, temp), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |f|
+      f.chmod(mode)
+      f.write(new_config)
+    end
+    hook&.call(:replace_config)
+    File.rename(at(root_dir, temp), at(root_dir, Shotgun::Override::FILENAME))
+    undo.pop # the temp name is gone; nothing left to remove
+  end
+  private_class_method :replace_config
 
   # Opens a directory without following a symlink at its last component, and
   # checks the opened file itself is a directory.

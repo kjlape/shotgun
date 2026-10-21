@@ -2,8 +2,7 @@ require_relative "../integration_helper"
 require "fileutils"
 require "tmpdir"
 
-# Full slice integration is deferred to 05; here the marked test proves the
-# contract check does not reject the real default recipe: a copy of
+# The contract check must not reject the real default recipe: a copy of
 # container/Containerfile (with its three companion files — the recipe only
 # builds with them) builds under the per-repo tag.
 class Shotgun::ImagesIntegrationTest < Minitest::Test

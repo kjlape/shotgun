@@ -9,7 +9,7 @@ class Shotgun::ScaffoldTest < Minitest::Test
   # --- the template ----------------------------------------------------------
 
   def test_template_passes_the_image_contract
-    report = Shotgun::Images.validate_contract(Shotgun::Scaffold.containerfile_text, path: REL)
+    report = Shotgun::Images.validate_contract(Shotgun::Scaffold::TEMPLATE, path: REL)
     assert_equal Shotgun::Images::USER, report[:user]
     assert_equal Shotgun::Images::WORKDIR, report[:workdir]
     # the check accepts shell or JSON ENTRYPOINT form; the template uses JSON
@@ -19,11 +19,11 @@ class Shotgun::ScaffoldTest < Minitest::Test
 
   def test_template_is_frozen_and_reproducible
     assert_predicate Shotgun::Scaffold::TEMPLATE, :frozen?
-    assert_equal Shotgun::Scaffold.containerfile_text, Shotgun::Scaffold.containerfile_text
+    assert_equal Shotgun::Scaffold::TEMPLATE, Shotgun::Scaffold::TEMPLATE.dup
   end
 
   def test_template_marks_the_customization_sections
-    text = Shotgun::Scaffold.containerfile_text
+    text = Shotgun::Scaffold::TEMPLATE
     assert_match(/customize: apk packages/, text)
     assert_match(/customize: npm packages/, text)
     # contract values come from Images' constants — the single source — never
@@ -39,7 +39,7 @@ class Shotgun::ScaffoldTest < Minitest::Test
   # for byte: the scaffold preserves the default recipe's behavior without the
   # repo needing (or the template referencing) a container/ directory.
   def test_embedded_blobs_are_the_default_image_s_companion_files
-    written = embedded_files(Shotgun::Scaffold.containerfile_text)
+    written = embedded_files(Shotgun::Scaffold::TEMPLATE)
     # compared as bytes (the blobs decode as ASCII-8BIT; the files are UTF-8)
     assert_equal File.read(File.join(CONTAINER, "storage.conf")).b,
                  written.fetch("/home/dev/.config/containers/storage.conf").b
@@ -59,7 +59,7 @@ class Shotgun::ScaffoldTest < Minitest::Test
 
       assert_equal REL, Shotgun::Scaffold.run(repo)
 
-      assert_equal Shotgun::Scaffold.containerfile_text, File.read(File.join(repo, REL))
+      assert_equal Shotgun::Scaffold::TEMPLATE, File.read(File.join(repo, REL))
       assert_equal 0o644, File.stat(File.join(repo, REL)).mode & 0o777, "the file is dev-writable"
       config = File.read(File.join(repo, ".pi-sandbox"))
       assert_includes config, "containerfile = \"#{REL}\""
