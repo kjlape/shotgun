@@ -7,6 +7,8 @@ require "fileutils"
 require "json"
 
 class Shotgun::Approval
+  GIT_LINE = "git: host repo read-only at /host, agent commits in a private clone at /workspace"
+
   # What a repo's .pi-sandbox asks for beyond the auto-detected default.
   # .pi-sandbox sits in the writable /workspace, so the agent can edit it;
   # the user approves each exact request once, and the approval lives in the
@@ -57,10 +59,9 @@ class Shotgun::Approval
 
     private
 
-    # The build grant's prompt lines, first so the strongest grant leads: on a
-    # first approval the header plus every instruction line (exactly what the
-    # build would run); once the approved bytes differ, the +/- diff against
-    # the persisted text instead — a stale approval never silently builds
+    # The build grant's prompt lines, first so the strongest grant leads. Once
+    # the approved bytes differ, the +/- diff against the persisted text
+    # replaces the instruction list, so a stale approval never silently builds
     # instructions the user never saw.
     # @return [Array<String>]
     def containerfile_lines
@@ -68,15 +69,13 @@ class Shotgun::Approval
 
       if approved_containerfile
         ["build sandbox image from: #{containerfile[:path]} changed since approval:",
-         *Shotgun::Images.changes(approved_containerfile[:text], containerfile[:text])]
+         *Shotgun::Images::Diff.changes(approved_containerfile[:text], containerfile[:text])]
       else
-        ["build sandbox image from: #{containerfile[:path]} (#{Shotgun::Images.instructions(containerfile[:text]).size} instructions)",
-         *Shotgun::Images.instructions(containerfile[:text])]
+        instructions = Shotgun::Images::Containerfile.instructions(containerfile[:text])
+        ["build sandbox image from: #{containerfile[:path]} (#{instructions.size} instructions)", *instructions]
       end
     end
   end
-
-  GIT_LINE = "git: host repo read-only at /host, agent commits in a private clone at /workspace"
 
   # Detection reads files in the writable /workspace, so the agent can widen
   # the next launch by adding one (a compose.yml, a gtk dependency). The store
