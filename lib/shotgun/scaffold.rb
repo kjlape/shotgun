@@ -207,7 +207,7 @@ CONF
     # costs the repo nothing at all
     verify_config(existing, new_config, rel)
 
-    write_all(root, target, rel, new_config, config_mode || 0o644, hook)
+    write_all(root, target, rel, new_config, config_mode || 0o644, hook: hook)
     rel
   end
 
@@ -487,45 +487,18 @@ CONF
   # @param hook [#call, nil] see run
   # @return [void]
   # @raise [Shotgun::Error] naming the failure when a write fails
-  def self.write_all(root, target, rel, new_config, mode, hook)
+  def self.write_all(root, target, rel, new_config, mode, hook: nil)
     *parents, base = target.delete_prefix(root + File::SEPARATOR).split(File::SEPARATOR)
     dirs = [open_dir(root, rel)]
-    created = [] # [parent dir, name] of each directory this call made
-    wrote_target = false
-    temp = nil
+    undo = [] # lambdas that reverse each step done so far
     begin
-      parents.each do |name|
-        begin
-          Dir.mkdir(at(dirs.last, name), 0o755)
-          created << [dirs.last, name]
-        rescue Errno::EEXIST
-          nil # an existing parent is fine; open_dir below vets what it is
-        end
-        dirs << open_dir(at(dirs.last, name), rel)
-      end
+      make_parents(dirs, parents, undo, rel)
       hook&.call(:create_target)
-      begin
-        File.open(at(dirs.last, base), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o644) do |f|
-          wrote_target = true
-          f.chmod(0o644) # past the umask: the file is dev-writable
-          f.write(TEMPLATE)
-        end
-      rescue Errno::EEXIST, Errno::ELOOP
-        raise Shotgun::Error, "#{rel}: already exists — scaffold never overwrites an existing file"
-      end
-
-      temp = ".#{Shotgun::Override::FILENAME}.scaffold-#{SecureRandom.hex(8)}"
-      File.open(at(dirs.first, temp), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |f|
-        f.chmod(mode)
-        f.write(new_config)
-      end
-      hook&.call(:replace_config)
-      File.rename(at(dirs.first, temp), at(dirs.first, Shotgun::Override::FILENAME))
-      temp = nil
+      create_containerfile(dirs.last, base, undo, rel)
+      replace_config(dirs.first, new_config, mode, undo, hook)
     rescue StandardError => e
-      File.unlink(at(dirs.first, temp)) rescue nil if temp
-      File.unlink(at(dirs.last, base)) rescue nil if wrote_target
-      created.reverse_each { |dir, name| Dir.rmdir(at(dir, name)) rescue nil }
+      # best effort: the original failure is what gets reported
+      undo.reverse_each { |step| step.call rescue nil }
       raise if e.is_a?(Shotgun::Error)
 
       raise Shotgun::Error, "#{rel}: scaffold failed: #{e.message}"
@@ -534,6 +507,49 @@ CONF
     end
   end
   private_class_method :write_all
+
+  # Creates (or enters) each parent directory, appending every open directory
+  # to `dirs` and a removal of each one it created to `undo`.
+  def self.make_parents(dirs, parents, undo, rel)
+    parents.each do |name|
+      parent = dirs.last
+      begin
+        Dir.mkdir(at(parent, name), 0o755)
+        undo << -> { Dir.rmdir(at(parent, name)) }
+      rescue Errno::EEXIST
+        nil # an existing parent is fine; open_dir below vets what it is
+      end
+      dirs << open_dir(at(parent, name), rel)
+    end
+  end
+  private_class_method :make_parents
+
+  # Exclusive create of the Containerfile in its open parent directory.
+  def self.create_containerfile(dir, base, undo, rel)
+    File.open(at(dir, base), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o644) do |f|
+      undo << -> { File.unlink(at(dir, base)) }
+      f.chmod(0o644) # past the umask: the file is dev-writable
+      f.write(TEMPLATE)
+    end
+  rescue Errno::EEXIST, Errno::ELOOP
+    raise Shotgun::Error, "#{rel}: already exists — scaffold never overwrites an existing file"
+  end
+  private_class_method :create_containerfile
+
+  # Writes the new config to an exclusive temp file in the repo root and
+  # renames it over .pi-sandbox.
+  def self.replace_config(root_dir, new_config, mode, undo, hook)
+    temp = ".#{Shotgun::Override::FILENAME}.scaffold-#{SecureRandom.hex(8)}"
+    undo << -> { File.unlink(at(root_dir, temp)) }
+    File.open(at(root_dir, temp), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |f|
+      f.chmod(mode)
+      f.write(new_config)
+    end
+    hook&.call(:replace_config)
+    File.rename(at(root_dir, temp), at(root_dir, Shotgun::Override::FILENAME))
+    undo.pop # the temp name is gone; nothing left to remove
+  end
+  private_class_method :replace_config
 
   # Opens a directory without following a symlink at its last component, and
   # checks the opened file itself is a directory.
