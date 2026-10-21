@@ -33,6 +33,12 @@ class Shotgun::GitTopology
   # to the repo (absolute outside it); unreadable: dirs the walk couldn't list
   Snapshot = Struct.new(:entries, :unreadable)
 
+  # The repo's own `.git`, looked at once. kind: :dir, :file, :symlink, or nil
+  # when absent. gitdir/common: for a .git file, the absolute git dir it names
+  # and the physical common dir that git dir's commondir leads to (each nil
+  # when missing or unreadable).
+  DotGit = Struct.new(:path, :kind, :gitdir, :common)
+
   # Refuses to launch on a git dir redirect host git would follow to a git dir
   # the agent could have planted: a `commondir` in a main checkout's .git
   # (git never writes one there), or a linked worktree whose `commondir`
@@ -45,7 +51,7 @@ class Shotgun::GitTopology
   # @return [nil]
   # @raise [Shotgun::Error] naming the file and how to inspect it
   def self.verify!(repo_dir)
-    file, problem = redirect_problem(repo_dir)
+    file, problem = redirect_problem(dot_git(repo_dir))
     return nil unless file
 
     raise Shotgun::Error, "refusing to launch: #{problem}. Inspect it by reading files, e.g. " \
@@ -59,13 +65,13 @@ class Shotgun::GitTopology
   def self.snapshot(repo_dir)
     entries = {}
     unreadable = []
-    dotgit = File.join(repo_dir, ".git")
-    if (st = lstat(dotgit))
-      entries[".git"] = st.directory? ? "dir" : fingerprint(dotgit, st)
+    dotgit = dot_git(repo_dir)
+    if (st = lstat(dotgit.path))
+      entries[".git"] = st.directory? ? "dir" : fingerprint(dotgit.path, st)
     end
     walk(repo_dir, entries, unreadable)
-    redirects(repo_dir).each { |label, fp| entries[label] = fp unless fp == "-" || fp.empty? }
-    module_dirs(repo_dir).each { |path| entries[label(path, repo_dir)] = "dir #{gitdir_digest(path)}" }
+    redirects(dotgit, repo_dir).each { |label, fp| entries[label] = fp unless fp == "-" || fp.empty? }
+    module_dirs(dotgit).each { |path| entries[label(path, repo_dir)] = "dir #{gitdir_digest(path)}" }
     Snapshot.new(entries, unreadable)
   end
 
@@ -92,7 +98,7 @@ class Shotgun::GitTopology
   # @return [Array<String>] empty when nothing changed
   def self.review(repo_dir, before)
     lines = changes(before, snapshot(repo_dir))
-    _file, problem = redirect_problem(repo_dir)
+    _file, problem = redirect_problem(dot_git(repo_dir))
     problem ? lines << "redirect: #{problem}" : lines
   end
 
@@ -111,15 +117,25 @@ class Shotgun::GitTopology
      "every git command in the repo."]
   end
 
+  # @return [DotGit] the repo's .git classified once, for every check below
+  def self.dot_git(repo_dir)
+    path = File.join(repo_dir, ".git")
+    st = lstat(path)
+    kind = st && (st.symlink? ? :symlink : st.directory? ? :dir : :file)
+    gitdir = gitdir_line(path) if kind == :file
+    DotGit.new(path, kind, gitdir, gitdir && common_dir(gitdir))
+  end
+
+  # @param dotgit [DotGit]
   # @return [Array(String, String), nil] [file, "<file> <what's wrong>"],
   #   nil when nothing is
-  def self.redirect_problem(repo_dir)
-    dotgit = File.join(repo_dir, ".git")
-    st = lstat(dotgit) or return nil
-    return nil if st.symlink? # GitDir.guards refuses it; git mode leaves the repo read-only
-    return stray_commondir(dotgit, "a main checkout's git dir") if st.directory?
+  def self.redirect_problem(dotgit)
+    case dotgit.kind
+    when nil, :symlink then return nil # symlink: GitDir.guards refuses it; git mode leaves the repo read-only
+    when :dir then return stray_commondir(dotgit.path, "a main checkout's git dir")
+    end
 
-    gitdir = gitdir_line(dotgit) or return nil # malformed: GitDir.mount refuses it
+    gitdir = dotgit.gitdir or return nil # malformed: GitDir.mount refuses it
     commondir = File.join(gitdir, "commondir")
     return nil unless lstat(commondir) # a standalone git dir (--separate-git-dir, a submodule)
 
@@ -166,14 +182,14 @@ class Shotgun::GitTopology
   # commondir file(s), and for a linked worktree where its git dir and
   # common dir physically are.
   # @return [Hash{String=>String}]
-  def self.redirects(repo_dir)
-    dotgit = File.join(repo_dir, ".git")
-    st = lstat(dotgit)
-    return {} if st.nil? || st.symlink?
-    return {".git/commondir" => entry_fingerprint(File.join(dotgit, "commondir"))} if st.directory?
+  def self.redirects(dotgit, repo_dir)
+    case dotgit.kind
+    when nil, :symlink then return {}
+    when :dir then return {".git/commondir" => entry_fingerprint(File.join(dotgit.path, "commondir"))}
+    end
 
-    gitdir = gitdir_line(dotgit) or return {}
-    common = common_dir(gitdir)
+    gitdir = dotgit.gitdir or return {}
+    common = dotgit.common
     found = {
       "#{label(gitdir, repo_dir)} (git dir location)" => physical(gitdir, "/").to_s,
       "#{label(gitdir, repo_dir)}/commondir" => entry_fingerprint(File.join(gitdir, "commondir")),
@@ -194,16 +210,11 @@ class Shotgun::GitTopology
   # for a linked worktree, its common dir. `git submodule update` reuses one
   # it finds, hooks and all, for a gitlink the agent could add.
   # @return [Array<String>] absolute paths
-  def self.module_dirs(repo_dir)
-    dotgit = File.join(repo_dir, ".git")
-    st = lstat(dotgit)
-    return [] if st.nil? || st.symlink?
-
-    roots = if st.directory?
-              [dotgit]
-            else
-              gitdir = gitdir_line(dotgit)
-              [gitdir, gitdir && common_dir(gitdir)].compact
+  def self.module_dirs(dotgit)
+    roots = case dotgit.kind
+            when :dir then [dotgit.path]
+            when :file then [dotgit.gitdir, dotgit.common].compact
+            else return []
             end
     stack = roots.uniq.map { |root| File.join(root, "modules") }
     found = []
@@ -327,6 +338,6 @@ class Shotgun::GitTopology
   end
 
   private_class_method :redirect_problem, :stray_commondir, :physical, :gitdir_line, :redirects,
-                       :common_dir, :module_dirs, :walk, :git_dir?, :fingerprint, :gitdir_digest,
+                       :common_dir, :dot_git, :module_dirs, :walk, :git_dir?, :fingerprint, :gitdir_digest,
                        :entry_fingerprint, :read_regular, :lstat, :label
 end
