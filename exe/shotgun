@@ -110,6 +110,24 @@ module Shotgun
       nil
     end
 
+    # Launches the planned sandbox: resolves the image, writes git mode's
+    # session record, then runs the agent under a git-topology review.
+    # SHOTGUN_NO_LAUNCH stays a no-podman dry run: no pull, no build, no
+    # launch. The session record is written after the build (and under
+    # SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must know about
+    # every session volume a launch could have put commits in.
+    # @return [Integer] the agent's exit status, 3 on a Shotgun::Error
+    def self.launch_plan(plan)
+      argv = resolve_image(plan)
+      if (record = plan.session)
+        Shotgun::Session.write(Shotgun::Session.dir(record["repo"]), record)
+      end
+      run_with_topology_review(plan, argv)
+    rescue Shotgun::Error => e
+      warn "shotgun: #{e.message}"
+      3
+    end
+
     # Builds the plan's per-repo image from the approved Containerfile snapshot
     # — a named image is pulled instead, and a built tag is never pulled (the
     # build just made it; ensure_pulled on it could only fail). Runs after
@@ -118,36 +136,35 @@ module Shotgun
     # behind; Images.build rechecks the exact approved bytes immediately
     # before podman runs and feeds podman a private copy of them, so bytes
     # approved are bytes built.
-    # SHOTGUN_NO_LAUNCH stays a no-podman dry run: no pull, no build, no
-    # launch. Writes git mode's session record after the build (and under
-    # SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must know about
-    # every session volume a launch could have put commits in.
     # A built image is verified against the contract inside Images.build, and
     # the launch runs the verified image ID in the tag's argv slot — not the
     # mutable per-repo tag, which another build of the same repo could move
     # between the verification and podman run. The tag still names the image
     # in the summary (and in the dry run, which builds nothing).
-    def self.launch_plan(plan)
+    # @return [Array<String>] the launch argv (the plan's, with the image ID
+    #   pinned after a build)
+    def self.resolve_image(plan)
       argv = plan.argv
-      unless ENV["SHOTGUN_NO_LAUNCH"]
-        if plan.containerfile
-          id = Shotgun::Images.build(plan.repo_dir, plan.containerfile[:path],
-                                     approved: {path: plan.containerfile[:path],
-                                                digest: plan.containerfile[:digest]})
-          argv = pin_image(argv, plan.image, id)
-        else
-          Shotgun::Images.ensure_pulled(plan.image)
-        end
+      return argv if ENV["SHOTGUN_NO_LAUNCH"]
+
+      if plan.containerfile
+        id = Shotgun::Images.build(plan.repo_dir, plan.containerfile[:path],
+                                   approved: {path: plan.containerfile[:path],
+                                              digest: plan.containerfile[:digest]})
+        pin_image(argv, plan.image, id)
+      else
+        Shotgun::Images.ensure_pulled(plan.image)
+        argv
       end
-      if (record = plan.session)
-        Shotgun::Session.write(Shotgun::Session.dir(record["repo"]), record)
-      end
-      # The repo is writable from the sandbox (outside git mode), and a git
-      # dir planted at a path that didn't exist yet can't be pinned with a
-      # mount, so look on the host instead: snapshot the workspace's git
-      # metadata right before the agent starts, and name whatever is new or
-      # redirected once it has ended. The container runs attached with --rm,
-      # so every session ends here, unless this process itself is killed.
+    end
+
+    # The repo is writable from the sandbox (outside git mode), and a git
+    # dir planted at a path that didn't exist yet can't be pinned with a
+    # mount, so look on the host instead: snapshot the workspace's git
+    # metadata right before the agent starts, and name whatever is new or
+    # redirected once it has ended. The container runs attached with --rm,
+    # so every session ends here, unless this process itself is killed.
+    def self.run_with_topology_review(plan, argv)
       before = Shotgun::GitTopology.snapshot(plan.repo_dir) unless plan.session || ENV["SHOTGUN_NO_LAUNCH"]
       begin
         Shotgun::Runner.run(argv)
@@ -157,9 +174,6 @@ module Shotgun
                               .each { |line| warn line }
         end
       end
-    rescue Shotgun::Error => e
-      warn "shotgun: #{e.message}"
-      3
     end
 
     # Swaps the image slot of a profile argv for the verified image ID. The
