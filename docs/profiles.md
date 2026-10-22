@@ -21,7 +21,7 @@ included), since host `git status` recurses into submodules. A submodule the
 agent adds during the session gets no such mount.
 A `core.hooksPath` that resolves (`~/`, relative to the work tree, symlinks
 followed) to a directory inside the repo, such as `.githooks/`, is mounted
-read-only too, for the main git dir and each submodule's; shotgun creates it
+read-only too, for the main git dir, each linked worktree and each submodule (a `config.worktree` value counts too); shotgun creates it
 on the host if it is missing. The tradeoff is that the agent can't edit
 in-repo hooks; change them on the host. A hooks path outside the repo needs
 no mount, and one that is the repo root or its git dir is refused.

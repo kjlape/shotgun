@@ -326,6 +326,20 @@ class Shotgun::GitDirTest < Minitest::Test
     assert_includes Shotgun::GitDir.guards(wt), [File.join(wt, ".githooks"), "/workspace/.githooks", "ro"]
   end
 
+  def test_hooks_path_in_config_worktree_is_bound_read_only
+    git("-C", @main, "config", "extensions.worktreeConfig", "true")
+    git("-C", @main, "config", "--worktree", "core.hooksPath", ".githooks")
+    assert_includes Shotgun::GitDir.guards(@main), [File.join(@main, ".githooks"), "/workspace/.githooks", "ro"]
+  end
+
+  def test_hooks_path_in_a_linked_worktrees_config_worktree_resolves_against_it
+    wt = File.join(@tmp, "client-feature")
+    git("-C", @main, "worktree", "add", "-q", wt)
+    git("-C", @main, "config", "extensions.worktreeConfig", "true")
+    git("-C", wt, "config", "--worktree", "core.hooksPath", ".githooks")
+    assert_includes Shotgun::GitDir.guards(wt), [File.join(wt, ".githooks"), "/workspace/.githooks", "ro"]
+  end
+
   def test_submodule_with_its_own_hooks_path_gets_its_work_tree_bound
     git("init", "-q", "-b", "main", File.join(@tmp, "sub"))
     git("-C", File.join(@tmp, "sub"), "commit", "-q", "--allow-empty", "-m", "s")
