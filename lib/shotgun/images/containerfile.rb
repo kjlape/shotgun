@@ -168,22 +168,23 @@ class Shotgun::Images
 
     # The entrypoint is launcher plumbing, not a customization point: compose
     # mode needs the default script to start the nested engine, so the
-    # effective entrypoint has to be exactly the contract's, in shell or JSON
-    # form.
+    # effective entrypoint has to be exactly the contract's, in exec (JSON)
+    # form with no extra arguments. Shell form would build as
+    # ["/bin/sh", "-c", ...] and drop the launch command; Verify refuses that
+    # after the build, so the text check refuses it before.
     def check_entrypoint(entrypoint, path)
-      return if first_entrypoint_arg(entrypoint) == ENTRYPOINT
+      return if exec_form_entrypoint?(entrypoint)
 
       found = entrypoint && !entrypoint.empty? ? "ENTRYPOINT #{entrypoint}" : "no ENTRYPOINT instruction"
-      raise Shotgun::Error, "#{path}: must declare ENTRYPOINT #{ENTRYPOINT} (found: #{found})"
+      raise Shotgun::Error, "#{path}: must declare ENTRYPOINT [\"#{ENTRYPOINT}\"] in exec form (found: #{found})"
     end
 
-    # @param value [String, nil] shell or JSON-array ENTRYPOINT form
-    # @return [String] its first argument, or "" when absent/empty
-    def first_entrypoint_arg(value)
-      v = value.to_s.strip
-      return v.delete_prefix('"').delete_suffix('"') unless v.start_with?("[") && v.end_with?("]")
-
-      v[1..-2].split(",", 2).first.to_s.strip.delete_prefix('"').delete_suffix('"')
+    # @param value [String, nil] the ENTRYPOINT value as written
+    # @return [Boolean] true only for the JSON array [ENTRYPOINT], no arguments
+    def exec_form_entrypoint?(value)
+      JSON.parse(value.to_s.strip) == [ENTRYPOINT]
+    rescue JSON::ParserError
+      false
     end
   end
 end

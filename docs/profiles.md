@@ -200,7 +200,9 @@ depend on it: the final stage must declare `USER dev` (uid/gid 65535),
 Shotgun checks it twice, and refuses with the unmet expectation named:
 
 1. **Text preflight**, before any prompt or build: the final stage's
-   declared `USER`/`WORKDIR`/`ENTRYPOINT` directives. Heredoc bodies
+   declared `USER`/`WORKDIR`/`ENTRYPOINT` directives (`ENTRYPOINT` must be
+   exactly `["/usr/local/bin/shotgun-entrypoint"]` in exec form; shell form
+   or extra arguments are refused here, before any build). Heredoc bodies
    (`RUN <<EOF … EOF`) are content, not directives, so a `USER dev` line
    inside one does not count. This is early feedback only: text cannot show
    what the build actually produces.
@@ -209,7 +211,7 @@ Shotgun checks it twice, and refuses with the unmet expectation named:
    `localhost/shotgun-<repo>:repo` tag). The image's metadata must say user
    `dev` (or `65535`), working directory `/workspace`, and exactly
    `["/usr/local/bin/shotgun-entrypoint"]` as entrypoint — exec form, so a
-   shell-form `ENTRYPOINT` that passes the text check is refused here. Then a
+   shell-form `ENTRYPOINT` is refused here too, should it get past the text check. Then a
    sealed probe container of that ID — no mounts, no network, every
    capability dropped, `no-new-privileges`, read-only root, a 30-second
    limit, removed on exit — runs the image's own `/bin/sh` and `id` to
