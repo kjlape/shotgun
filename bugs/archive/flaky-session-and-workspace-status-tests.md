@@ -23,3 +23,7 @@ On 2026-10-14, on `cycle/sandbox-image-config` (`97527f2`), this gave 3/30 failu
 
 - The session test's failure message wasn't captured: 40 more runs didn't reproduce it. Capture it before fixing.
 - `test_split_index`: confirmed as a real product bug, not a fixture issue. See [copied-index-hides-racy-same-size-edits-from-delivery](copied-index-hides-racy-same-size-edits-from-delivery.md). Fixing that should fix this flake, so don't fix the test by backdating the fixture.
+
+## Decision
+
+Two causes. `WorkspaceStatusTest#test_split_index` was the racy-index bug (see `copied-index-hides-racy-same-size-edits-from-delivery`), fixed in `473def6`: 1/150 failures before, 0/600 after. `SessionTest#test_pending_after_a_refused_delivery` was a test-ordering problem: `Session.all` sorts by `started` at one-second resolution, so records created in the same second tied. The test now passes explicit `started` values derived from each id; product code is unchanged because ties are inherent. 11/150 failures before, 0/400 after.

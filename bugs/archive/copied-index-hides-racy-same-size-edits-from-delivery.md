@@ -20,3 +20,7 @@ This is the cause of the `test_split_index` flake in [flaky-session-and-workspac
 
 - Whether restoring the mtime fully covers the split-index case, where racy detection also involves the shared index file's timestamp. Needs a test with `--split-index`.
 - Whether filesystems with coarser timestamps (1 s on some, or overlay inside a podman volume) widen the window in real sessions. Only tmpfs was measured.
+
+## Decision
+
+Fixed in `473def6`: the `copy` helper in `WorkspaceStatus::SCRIPT` now runs `touch -r` so every copied git file keeps its original mtime, and fails the script if the touch fails. `test_split_index` went from 1/150 failures to 0/600. No deterministic regression test exists: the race needs a rewrite in the same kernel tick as the index write, which a test can't force, so `test_split_index` only catches a regression by chance. Behaviour on 1-second-timestamp filesystems is unmeasured; the mtime copy is exact there too.
