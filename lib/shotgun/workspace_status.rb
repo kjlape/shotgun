@@ -88,12 +88,16 @@ class Shotgun::WorkspaceStatus
     }
 
     # copies regular-file data only: a FIFO or device could stall or redirect
-    # the reader, and Deliver.check_clone already refused symlinks
+    # the reader, and Deliver.check_clone already refused symlinks. The copy
+    # keeps the original's mtime: git trusts an entry's stat data only when it
+    # is older than the index file, so a fresh mtime would hide a same-size
+    # edit made in the tick the clone's index was written.
     copy() {
       if [ -L "$1" ]; then fail "${1#"$g"/} is a symlink"; fi
       [ -e "$1" ] || return 0
       [ -f "$1" ] || fail "${1#"$g"/} is not a regular file"
       cat <"$1" >"$2" || fail "cannot read ${1#"$g"/}"
+      touch -r "$1" "$2" || fail "cannot copy the timestamp of ${1#"$g"/}"
     }
 
     [ -d "$g" ] && [ ! -L "$g" ] || fail ".git is not a directory"
