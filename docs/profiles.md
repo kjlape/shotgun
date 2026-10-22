@@ -25,6 +25,11 @@ read-only too, for the main git dir and each submodule's; shotgun creates it
 on the host if it is missing. The tradeoff is that the agent can't edit
 in-repo hooks; change them on the host. A hooks path outside the repo needs
 no mount, and one that is the repo root or its git dir is refused.
+Files the config pulls in through `include.path` or `includeIf.*.path`
+(nested ones too; conditions are not evaluated) are mounted read-only the same
+way when they sit in the repo or the git dir, and created empty if missing,
+since host git would run what keys like `core.fsmonitor` in them name. One
+that is the repo root or its git dir, or reaches `$HOME`, is refused.
 Git inside the sandbox can still commit, but commands that write config
 (`git remote add`, `git push -u`) fail there; run them on the host.
 

@@ -281,6 +281,45 @@ class Shotgun::GitDirTest < Minitest::Test
     assert_includes Shotgun::GitDir.guards(@main).map { |g| g[1] }, "/workspace/.githooks"
   end
 
+  # git follows include.path, so the file it names is config the agent must
+  # not be able to edit when it sits in the repo or the writable .git
+  def test_include_path_target_in_the_git_dir_is_bound_read_only
+    git("-C", @main, "config", "include.path", "extra.cfg")
+    guards = Shotgun::GitDir.guards(@main)
+    assert_includes guards, [File.join(@main, ".git", "extra.cfg"), "/workspace/.git/extra.cfg", "ro"]
+    assert File.file?(File.join(@main, ".git", "extra.cfg")), "missing include target is created so it can be bound"
+  end
+
+  def test_include_path_targets_in_the_work_tree_are_bound_including_nested_and_conditional
+    File.write(File.join(@main, ".gitconfig-local"), "[include]\n\tpath = nested.cfg\n")
+    git("-C", @main, "config", "include.path", "../.gitconfig-local")
+    git("-C", @main, "config", "includeIf.gitdir:/nowhere/.path", "../other.cfg")
+    guards = Shotgun::GitDir.guards(@main)
+    assert_includes guards, [File.join(@main, ".gitconfig-local"), "/workspace/.gitconfig-local", "ro"]
+    assert_includes guards, [File.join(@main, "other.cfg"), "/workspace/other.cfg", "ro"]
+    assert_includes guards, [File.join(@main, "nested.cfg"), "/workspace/nested.cfg", "ro"]
+  end
+
+  def test_include_path_target_outside_the_repo_needs_no_guard
+    File.write(File.join(@tmp, "outside.cfg"), "")
+    git("-C", @main, "config", "include.path", File.join(@tmp, "outside.cfg"))
+    assert_equal 3, Shotgun::GitDir.guards(@main).size
+  end
+
+  def test_include_path_target_that_reaches_the_repo_root_is_refused
+    git("-C", @main, "config", "include.path", @main)
+    error = assert_raises(Shotgun::Error) { Shotgun::GitDir.guards(@main) }
+    assert_match(/include path/, error.message)
+  end
+
+  def test_include_path_target_in_a_common_dir_is_bound_at_its_container_path
+    wt = File.join(@tmp, "wt-inc")
+    git("-C", @main, "worktree", "add", "-q", wt, "-b", "inc")
+    common = File.join(File.realpath(@main), ".git")
+    git("-C", @main, "config", "include.path", File.join(common, "extra.cfg"))
+    assert_includes Shotgun::GitDir.guards(wt), [File.join(common, "extra.cfg"), File.join(common, "extra.cfg"), "ro"]
+  end
+
   def test_hooks_path_under_home_resolves_against_home
     home = File.join(@tmp, "home")
     FileUtils.mkdir_p(File.join(home, "hooks"))
