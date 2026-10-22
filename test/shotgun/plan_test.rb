@@ -18,8 +18,12 @@ class Shotgun::PlanTest < Minitest::Test
       "dockerfile-repo" => "repo",
       "dockerfile-compose-repo" => "compose"
     }.each do |fixture, expected|
-      plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [])
-      assert_equal expected, plan.profile, fixture
+      # the gui profiles need a Wayland socket name; a fake one keeps this
+      # passing in a headless shell
+      with_env("WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+        plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [])
+        assert_equal expected, plan.profile, fixture
+      end
     end
   end
 
