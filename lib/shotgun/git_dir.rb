@@ -100,9 +100,11 @@ class Shotgun::GitDir
         guards << [File.join(dir, "config.worktree"), target, "ro"]
       end
     end
-    guard = hooks_path_guard(host, repo_dir, work_tree)
-    guards << guard if guard
-    guards
+    hooks_path_sources(host, work_tree).each do |config, tree|
+      guard = hooks_path_guard(host, repo_dir, tree, config: config)
+      guards << guard if guard
+    end
+    guards.uniq
   end
 
   # Host git runs hooks from core.hooksPath, which the read-only config pins
@@ -120,8 +122,7 @@ class Shotgun::GitDir
   # @param work_tree [String, nil] where hooks run; nil when there is none
   # @return [Array(String, String, String), nil] a [host, container, "ro"] bind
   # @raise [Shotgun::Error] when the hooks path can't be bound safely
-  def self.hooks_path_guard(host, repo_dir, work_tree)
-    config = File.join(host, "config")
+  def self.hooks_path_guard(host, repo_dir, work_tree, config: File.join(host, "config"))
     value = config_value(config, "core.hooksPath")
     return nil if value.nil? || value.empty?
 
@@ -145,6 +146,23 @@ class Shotgun::GitDir
 
     FileUtils.mkdir_p(path)
     [path, File.join(WORKSPACE, rel), "ro"]
+  end
+
+  # Every config file that may set core.hooksPath for a git dir, with the work
+  # tree its relative value resolves against: the config, and under
+  # extensions.worktreeConfig each config.worktree (git lets it override the
+  # config). A linked worktree's own work tree is where its gitdir file points.
+  def self.hooks_path_sources(host, work_tree)
+    sources = [[File.join(host, "config"), work_tree]]
+    return sources unless worktree_config?(File.join(host, "config"))
+
+    sources << [File.join(host, "config.worktree"), work_tree]
+    worktree_dirs(host).each do |dir|
+      pointer = File.join(dir, "gitdir")
+      tree = File.file?(pointer) ? File.dirname(File.read(pointer).strip) : nil
+      sources << [File.join(dir, "config.worktree"), tree]
+    end
+    sources
   end
 
   # A submodule's work tree, from the core.worktree its git dir records
@@ -255,6 +273,6 @@ class Shotgun::GitDir
   end
 
   private_class_method :common_dir, :worktree_config?, :guard_git_dir, :hooks_path_guard,
-                       :submodule_work_tree, :config_value, :worktree_dirs,
+                       :submodule_work_tree, :hooks_path_sources, :config_value, :worktree_dirs,
                        :submodule_dirs, :git_dirs_under
 end
