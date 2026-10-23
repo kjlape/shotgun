@@ -106,6 +106,10 @@ During that failed attempt the 1 s samples of `agent get` read `idle working idl
 - **claude:** installs and starts; the first run shows the theme picker, and Enter leads to `Select login method:` (`1. Claude account with subscription`, `2. Anthropic Console account`, `3. 3rd-party platform`). Not signed in for the same reason; the OAuth login needs the user's browser. Not attempted.
 - Consequence: **only pi was driven with real model calls.** codex and claude were observed at their unauthenticated start screens only. Detection of their working/blocked states is unverified; a human could log in once inside a session (state is thrown away on exit, so it would need redoing each launch) if slice 02 wants it.
 
+## Side observation: closing a pane leaves the container running
+
+`H pane close <pane>` on a pane running `shotgun` did not stop the sandbox: afterwards `podman ps` still listed the containers of two closed panes (one pi, one claude; created 09:16 and 09:21) with the pane gone from `H workspace list`. They were stopped by hand with `podman stop`. Relevant to Q4 (session life); not explored further here.
+
 ## Session left over for slice 02
 
 - herdr named session `shotgun-spike`, headless server running.
