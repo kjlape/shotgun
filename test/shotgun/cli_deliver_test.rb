@@ -299,6 +299,34 @@ module Shotgun
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
     end
 
+    # A branch planted as the first one lands (a racing deliver, say) fails the
+    # second session only; the two behind it must still land.
+    def test_one_failed_branch_does_not_block_the_other_sessions
+      ids = %w[20260927-084219-aaaa 20260927-084218-bbbb 20260927-084217-cccc 20260927-084216-dddd]
+      ids.each { |id| session(id, subjects: ["work #{id}"]) }
+      hook = File.join(@repo, ".git", "hooks", "reference-transaction")
+      File.write(hook, <<~SH)
+        #!/bin/sh
+        [ "$1" = committed ] || exit 0
+        grep -q ' refs/heads/shotgun/#{ids[0]}$' || exit 0
+        git update-ref refs/heads/shotgun/#{ids[1]} #{@base}
+      SH
+      File.chmod(0o755, hook)
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/\Ashotgun: shotgun\/#{ids[1]} already exists/, err)
+      assert_equal [ids[0], ids[2], ids[3]].map { |id| "shotgun/#{id}" }, out.scan(%r{^    (shotgun/\S+)}).flatten
+      assert_match(/delivered 3 branches to #{Regexp.escape(@repo)}$/, out)
+      [ids[0], ids[2], ids[3]].each do |id|
+        assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}")
+        assert_equal true, record(id)["delivered"]
+      end
+      assert_equal @base, rev(@repo, "shotgun/#{ids[1]}"), "a planted branch is never moved"
+      assert_equal false, record(ids[1])["delivered"]
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+    end
+
     def test_deliver_ignores_yolo_and_rejects_extra_args
       out, err, status = Open3.capture3(env, exe, "--yolo", "deliver", "--yolo", @repo)
       assert_equal 0, status.exitstatus, err

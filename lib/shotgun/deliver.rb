@@ -212,27 +212,34 @@ class Shotgun::Deliver
   # where the empty old value means the ref must not exist, so creation is
   # atomic and never fast-forwards. A branch that already points at <sha> (a
   # concurrent deliver won) counts as delivered. Then the temp ref goes.
+  # Items are independent: one that can't land (a branch planted or moved
+  # since prepare, a ref write error) is skipped, its temp ref removed, and
+  # the rest still land, so one bad session never strands the others. All
+  # failures are reported together once every item has been tried.
   # @param repo_dir [String]  @param items [Array<Item>] from prepare
   # @yield [Item] after each branch is created, so the caller can mark and print it
   # @return [void]
-  # @raise [Shotgun::Error] on the first failure, after removing remaining temp refs
+  # @raise [Shotgun::Error] after the loop, one line per item that failed
   def self.create_branches(repo_dir, items)
-    remaining = items.dup
-    until remaining.empty?
-      item = remaining.first
+    failures = []
+    pending = items.dup
+    items.each do |item|
+      pending.shift
       ref = "refs/heads/#{item.branch}"
       _out, err, status = Open3.capture3("git", "-C", repo_dir, "update-ref", ref, item.sha, "")
       unless status.success? || ref_sha(repo_dir, ref) == item.sha
         current = ref_sha(repo_dir, ref)
-        raise Shotgun::Error,
-              current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{err.strip}"
+        failures << (current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{err.strip}")
+        delete_ref(repo_dir, item.tmp_ref)
+        next
       end
       delete_ref(repo_dir, item.tmp_ref)
-      remaining.shift
       yield item if block_given?
     end
+    raise Shotgun::Error, failures.join("\nshotgun: ") unless failures.empty?
   rescue Shotgun::Error
-    remaining.each { |i| delete_ref(repo_dir, i.tmp_ref) }
+    # a raising caller block (record write) aborts the rest; leave no temp refs
+    pending.each { |i| delete_ref(repo_dir, i.tmp_ref) }
     raise
   end
 

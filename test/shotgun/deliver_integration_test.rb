@@ -223,6 +223,60 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
     end
   end
 
+  # Four real sessions launched at the same moment against one repo (one agent
+  # exits non-zero after committing): each gets its own record, volume and
+  # branch. Delivery then has a branch planted under one session mid-batch; it
+  # alone fails, the other three land, and it stays pending.
+  def test_concurrent_sessions_are_independent_and_one_failed_delivery_blocks_no_one
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home, repo = git_repo(tmp)
+      dir = Shotgun::Session.dir(repo, home: home)
+      env = {"HOME" => home, **podman_engine_env}
+      results = (1..4).map do |n|
+        Thread.new do
+          script = "git commit -q --allow-empty -m 'work #{n}'#{" && exit 3" if n == 4}"
+          Open3.capture3(env, exe, "--yolo", repo, "sh", "-c", script)
+        end
+      end.map(&:value)
+      results.each_with_index do |(out, err, status), i|
+        assert_equal(i == 3 ? 3 : 0, status.exitstatus, out + err)
+      end
+
+      records = Shotgun::Session.all(dir)
+      assert_equal 4, records.size, "every launch wrote its own record"
+      %w[id volume branch].each { |k| assert_equal 4, records.map { |r| r[k] }.uniq.size, "#{k} collided" }
+      records.each { |r| assert volume?(r), "#{r["id"]} has its own volume" }
+      assert_equal 1, records.map { |r| r["base"] }.uniq.size
+
+      ordered = records.map { |r| r["id"] } # delivery order: newest first
+      victim = records.find { |r| r["id"] == ordered[1] }
+      hook = File.join(repo, ".git", "hooks", "reference-transaction")
+      File.write(hook, <<~SH)
+        #!/bin/sh
+        [ "$1" = committed ] || exit 0
+        grep -q ' refs/heads/shotgun/#{ordered[0]}$' || exit 0
+        git update-ref refs/heads/shotgun/#{ordered[1]} #{victim["base"]}
+      SH
+      File.chmod(0o755, hook)
+
+      out, err, status = Open3.capture3(env, exe, "deliver", repo)
+      assert_equal 2, status.exitstatus, out + err
+      assert_match(/\Ashotgun: shotgun\/#{ordered[1]} already exists/, err)
+      landed = records.reject { |r| r["id"] == ordered[1] }
+      landed.each do |r|
+        subject, = Open3.capture2("git", "-C", repo, "log", "-1", "--format=%s", r["branch"])
+        assert_match(/\Awork \d\n\z/, subject, "#{r["branch"]} holds the session's commit")
+      end
+      assert_equal victim["base"], IO.popen(["git", "-C", repo, "rev-parse", victim["branch"]], &:read).strip
+      assert_equal 3, Shotgun::Session.all(dir).count { |r| r["delivered"] }
+      assert_equal false, Shotgun::Session.all(dir).find { |r| r["id"] == ordered[1] }["delivered"]
+      assert_empty IO.popen(["git", "-C", repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      assert_owned(repo)
+      records.each { |r| assert volume?(r), "#{r["id"]}'s volume is kept" }
+    end
+  end
+
   private
 
   # @return [Array(String, String)] [home, repo]: a git-mode repo, registered

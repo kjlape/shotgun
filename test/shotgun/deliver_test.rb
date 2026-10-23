@@ -219,17 +219,60 @@ class Shotgun::DeliverTest < Minitest::Test
     system("git", "-C", @host, "update-ref", "refs/heads/shotgun/20260927-110000-aaaa", ancestor, exception: true)
     yielded = []
     err = assert_raises(Shotgun::Error) { Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i } }
-    assert_match(/already exists/, err.message)
-    assert_empty yielded
-    assert_equal ancestor, rev(@host, "shotgun/20260927-110000-aaaa")
-    assert_nil ref(@host, "refs/heads/shotgun/20260927-100000-bbbb")
+    assert_match(/shotgun\/20260927-110000-aaaa already exists/, err.message)
+    assert_equal ancestor, rev(@host, "shotgun/20260927-110000-aaaa"), "a planted branch is never moved"
+    # one session's failure doesn't stop the others from landing
+    assert_equal ["shotgun/20260927-100000-bbbb"], yielded.map(&:branch)
+    assert_equal items[1].sha, ref(@host, "refs/heads/shotgun/20260927-100000-bbbb")
     assert_empty tmp_refs
 
     # a branch already at <sha> (a concurrent deliver won) counts as delivered
+    yielded.clear
+    system("git", "-C", @host, "update-ref", "-d", "refs/heads/shotgun/20260927-100000-bbbb", exception: true)
     items, = prepare([b[:record]])
     system("git", "-C", @host, "update-ref", "refs/heads/shotgun/20260927-100000-bbbb", items.first.sha, exception: true)
     Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
     assert_equal items, yielded
+    assert_empty tmp_refs
+  end
+
+  # N sessions of one repo, launched at once: ids, branches and volumes never
+  # collide, and records written from many threads all survive.
+  def test_concurrent_sessions_get_distinct_names_and_records
+    time = Time.now
+    # the suffix is 16 random bits, so a same-second collision is possible
+    # (about 1e-4 for four launches); injected suffixes keep this deterministic
+    ids = %w[aaaa bbbb cccc dddd].map { |suffix| Thread.new { Shotgun::Session.id(time, suffix) } }.map(&:value)
+    assert_equal ids.size, ids.uniq.size, "same-second ids differ by their suffix"
+    records = ids.map { |id| Shotgun::Session.new_record(@host, id: id, base: @base) }
+    assert_equal 4, records.map { |r| r["branch"] }.uniq.size
+    assert_equal 4, records.map { |r| r["volume"] }.uniq.size
+    dir = File.join(@tmp, "sessions")
+    records.map { |r| Thread.new { Shotgun::Session.write(dir, r) } }.each(&:join)
+    assert_equal records.map { |r| r["id"] }.sort, Shotgun::Session.all(dir).map { |r| r["id"] }.sort
+    assert_empty Dir.glob(File.join(dir, "*.tmp"))
+  end
+
+  # Four sessions delivered in one batch, and the same batch delivered again by
+  # a racing second deliver: every branch lands exactly once, no temp refs
+  # survive, and the loser of each race counts the branch as delivered.
+  def test_concurrent_delivers_of_the_same_batch_converge
+    sessions = %w[20260927-110000-aaaa 20260927-110000-bbbb 20260927-110000-cccc 20260927-110000-dddd].map do |id|
+      session(id, commits: 2)
+    end
+    records = sessions.map { |s| s[:record] }
+    results = Array.new(2) do
+      Thread.new do
+        items, = prepare(records)
+        landed = []
+        Shotgun::Deliver.create_branches(@host, items) { |i| landed << i.branch }
+        landed
+      end
+    end.map(&:value)
+    assert_equal records.map { |r| r["branch"] }.sort, results.first.sort
+    assert_equal records.map { |r| r["branch"] }.sort, results.last.sort
+    assert_equal records.map { |r| "refs/heads/#{r["branch"]}" }.sort, shotgun_branches.sort
+    sessions.each { |s| assert_equal rev(s[:clone], "HEAD"), rev(@host, s[:record]["branch"]) }
     assert_empty tmp_refs
   end
 
