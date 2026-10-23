@@ -42,7 +42,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 
 ## In-progress cycle
 
-None.
+- `cycle/concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): Builder branch `cycle/concurrent-sessions-verify-and-fix` is built and verified, awaiting merge into the cycle branch and human review. It makes `deliver` land each session independently, so one conflicting branch no longer blocks the rest, and adds N=4 concurrency tests. Dirty-session batch blocking is unchanged (deliberate).
 
 ---
 
@@ -52,11 +52,16 @@ None open. Fixed bugs are in `bugs/archive/`.
 
 ---
 
+## Pitched (`pitches/`, awaiting stress test and betting)
+
+- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): recover a session's work when delivery goes wrong (pitched 2026-10-23)
+
+---
+
 ## Draft pitches (`pitches/`)
 
 - [byo-cli-coding-agent](pitches/byo-cli-coding-agent.md): bring your own CLI coding agent (stub)
 - [extra-socket-mount](pitches/extra-socket-mount.md): single sanctioned extra socket (stub, deferred until the fleetd P1 items work)
-- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): recover a session's work when delivery goes wrong
 - [recover-other-session-branches](pitches/recover-other-session-branches.md): recover work left on other session branches (builds on the previous pitch)
 
 ---
@@ -64,7 +69,8 @@ None open. Fixed bugs are in `bugs/archive/`.
 ## Open enhancements (tracked in `enhancements/`)
 
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
-- [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md): P1, verify and fix several sessions on one repo
+- [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md): P1, verify and fix several sessions on one repo (built on `cycle/concurrent-sessions`, awaiting merge)
+- [session-id-collision-resistance](enhancements/session-id-collision-resistance.md): P1, same-second launches can collide on session id (about 1 in 10,000 for four)
 - [headless-launch-mode](enhancements/headless-launch-mode.md): P1, abort with a distinct exit code instead of prompting
 - [machine-readable-session-lifecycle](enhancements/machine-readable-session-lifecycle.md): P1, JSON launch output, session list/stop, stable exit codes
 - [session-volume-cleanup](enhancements/session-volume-cleanup.md): P2, prune ended sessions' volumes
