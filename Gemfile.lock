@@ -30,5 +30,8 @@ CHECKSUMS
   shotgun (0.1.0)
   toml-rb (2.2.0) sha256=a1e2c54ac3cc9d49861004f75f0648b3622ac03a76abe105358c31553227d9a6
 
+RUBY VERSION
+  ruby 4.0.6
+
 BUNDLED WITH
   4.0.20
