@@ -11,3 +11,7 @@ The text preflight accepts `ENTRYPOINT /usr/local/bin/shotgun-entrypoint` (shell
 **Impact:** slow feedback. The user waits for a build to learn something the text check could have told them.
 
 **Fix direction:** have `validate_contract` require exec form (`["/usr/local/bin/shotgun-entrypoint"]`) with no extra arguments, and update the test that accepts shell form.
+
+## Decision
+
+Fixed on `cycle/git-escape-hardening` (5c1641d). The text preflight now accepts only the exact exec-form `["/usr/local/bin/shotgun-entrypoint"]` and refuses shell form or extra arguments before any build; the built-image check stays as a backstop and the integration test skips the preflight to exercise it. Unit suite green; the `SHOTGUN_INTEGRATION=1` image test was not run.

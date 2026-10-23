@@ -9,3 +9,7 @@
 **Impact:** code runs on the host during normal git use, in repos that set the hooks path per worktree. This is the same escape as `hooks-path-inside-repo-is-writable`, through a config file that fix did not read. Found while reviewing that fix on 2026-10-22. Not fixed.
 
 **Fix direction:** in `guard_git_dir`, where `worktree_config?` is already true, also read `core.hooksPath` from each `config.worktree` (the main git dir's and every `worktree_dirs` entry's) with the same `config_value` call, and run the result through the existing resolution and refusal rules. A linked worktree's value resolves against that worktree's own work tree. Add tests for the main dir and for a linked worktree.
+
+## Decision
+
+Fixed on `cycle/git-escape-hardening` (985b4db). `guard_git_dir` now also reads `core.hooksPath` from the main git dir's `config.worktree` and each linked worktree's, under `extensions.worktreeConfig`, using the existing resolution and refusal rules. Tests cover the main dir and a linked worktree; `docs/profiles.md` notes it. Verified with the full unit suite (0 failures).

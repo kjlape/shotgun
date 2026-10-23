@@ -100,9 +100,89 @@ class Shotgun::GitDir
         guards << [File.join(dir, "config.worktree"), target, "ro"]
       end
     end
-    guard = hooks_path_guard(host, repo_dir, work_tree)
-    guards << guard if guard
+    hooks_path_sources(host, work_tree).each do |config, tree|
+      guard = hooks_path_guard(host, repo_dir, tree, config: config)
+      guards << guard if guard
+    end
+    guards.concat(include_guards(host, container, repo_dir))
+    guards.uniq
+  end
+
+  # git follows include.path and includeIf.*.path in the config, so a target
+  # the agent can write (in the repo, or the writable git dir) lets it set
+  # core.fsmonitor, core.hooksPath or filter drivers host git then runs. Each
+  # target is bound read-only, nested includes too. includeIf conditions are
+  # not evaluated: guarding a target that never applies is harmless. Paths
+  # resolve like git's (~/ against $HOME, relative against the including
+  # file's directory) with symlinks followed; missing targets are created as
+  # empty files, since podman can't bind a missing source and the agent could
+  # otherwise create them. Targets outside the repo and git dir need no guard,
+  # and the config itself and files under hooks/ are already bound. A target
+  # that is, or contains, the repo root or git dir, or reaches $HOME or a
+  # protected path, is refused. The raw values come from `git config --file`
+  # without --includes, which runs nothing from the repo.
+  # @return [Array<Array(String, String, String)>] [host, container, "ro"] binds
+  # @raise [Shotgun::Error] when an include target can't be bound safely
+  def self.include_guards(host, container, repo_dir)
+    config = File.join(host, "config")
+    home = Shotgun::Paths.home
+    repo = Shotgun::Paths.resolve(repo_dir)
+    gitdir = Shotgun::Paths.resolve(host)
+    covered = [Shotgun::Paths.resolve(config), File.join(gitdir, "hooks")]
+    queue = [config]
+    seen = []
+    guards = []
+    until queue.empty?
+      file = queue.shift
+      include_values(file).each do |value|
+        path = value.start_with?("~/") ? File.join(home, value[2..]) : value
+        path = Shotgun::Paths.resolve(File.expand_path(path, File.dirname(file)))
+        next if seen.include?(path)
+
+        seen << path
+        queue << path if File.file?(path)
+        next if covered.any? { |c| Shotgun::Paths.relative_to(path, c) }
+
+        bind = include_bind(path, gitdir, container, repo) or next
+        reason = Shotgun::Paths.home_exposure(path, home)
+        hit = Shotgun::Paths.protected_hit(path, home)
+        reason ||= "the repo root or its git dir" if path == repo || Shotgun::Paths.relative_to(repo, path) ||
+          Shotgun::Paths.relative_to(gitdir, path)
+        reason ||= "~/#{hit}" if hit
+        raise Shotgun::Error, "#{config}: include path #{value} resolves to #{path}, which is #{reason}: refusing to mount it" if reason
+        raise Shotgun::Error, "#{config}: include path #{value} resolves to #{path}, a directory" if File.directory?(path)
+
+        FileUtils.mkdir_p(File.dirname(path))
+        FileUtils.touch(path)
+        guards << [path, bind, "ro"]
+      end
+    end
     guards
+  end
+
+  # Where an include target sits in the sandbox: under the git dir's mount, or
+  # under /workspace; nil when the sandbox can't write it. A target above the
+  # repo (a directory containing it) maps to the repo root so it is refused.
+  def self.include_bind(path, gitdir, container, repo)
+    if (rel = Shotgun::Paths.relative_to(path, gitdir))
+      File.join(container, rel)
+    elsif (rel = Shotgun::Paths.relative_to(path, repo))
+      File.join(WORKSPACE, rel)
+    elsif Shotgun::Paths.relative_to(repo, path) || Shotgun::Paths.relative_to(gitdir, path)
+      WORKSPACE
+    end
+  end
+
+  # Raw include.path / includeIf.*.path values of one config file, no
+  # includes followed; [] for a missing or unreadable file.
+  def self.include_values(file)
+    return [] unless File.file?(file)
+
+    out = IO.popen(["git", "config", "--file", file, "--get-regexp", '^include(if\..*)?\.path$'],
+                   err: File::NULL, &:read)
+    out.lines.filter_map { |l| l.chomp.split(" ", 2)[1] }
+  rescue Errno::ENOENT # no git on the host: nothing there to run the config
+    []
   end
 
   # Host git runs hooks from core.hooksPath, which the read-only config pins
@@ -120,8 +200,7 @@ class Shotgun::GitDir
   # @param work_tree [String, nil] where hooks run; nil when there is none
   # @return [Array(String, String, String), nil] a [host, container, "ro"] bind
   # @raise [Shotgun::Error] when the hooks path can't be bound safely
-  def self.hooks_path_guard(host, repo_dir, work_tree)
-    config = File.join(host, "config")
+  def self.hooks_path_guard(host, repo_dir, work_tree, config: File.join(host, "config"))
     value = config_value(config, "core.hooksPath")
     return nil if value.nil? || value.empty?
 
@@ -145,6 +224,23 @@ class Shotgun::GitDir
 
     FileUtils.mkdir_p(path)
     [path, File.join(WORKSPACE, rel), "ro"]
+  end
+
+  # Every config file that may set core.hooksPath for a git dir, with the work
+  # tree its relative value resolves against: the config, and under
+  # extensions.worktreeConfig each config.worktree (git lets it override the
+  # config). A linked worktree's own work tree is where its gitdir file points.
+  def self.hooks_path_sources(host, work_tree)
+    sources = [[File.join(host, "config"), work_tree]]
+    return sources unless worktree_config?(File.join(host, "config"))
+
+    sources << [File.join(host, "config.worktree"), work_tree]
+    worktree_dirs(host).each do |dir|
+      pointer = File.join(dir, "gitdir")
+      tree = File.file?(pointer) ? File.dirname(File.read(pointer).strip) : nil
+      sources << [File.join(dir, "config.worktree"), tree]
+    end
+    sources
   end
 
   # A submodule's work tree, from the core.worktree its git dir records
@@ -254,7 +350,8 @@ class Shotgun::GitDir
     nil
   end
 
-  private_class_method :common_dir, :worktree_config?, :guard_git_dir, :hooks_path_guard,
-                       :submodule_work_tree, :config_value, :worktree_dirs,
+  private_class_method :include_guards, :include_bind, :include_values, :common_dir, :worktree_config?,
+                       :guard_git_dir, :hooks_path_guard, :submodule_work_tree, :hooks_path_sources,
+                       :config_value, :worktree_dirs,
                        :submodule_dirs, :git_dirs_under
 end

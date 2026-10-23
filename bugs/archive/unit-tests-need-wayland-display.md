@@ -11,3 +11,7 @@
 **Impact:** the documented `bundle exec rake` fails in a headless shell (CI, agent shells, ssh), even though the unit suite isn't meant to need a compositor.
 
 **Fix direction:** have these tests set `WAYLAND_DISPLAY` (and `XDG_RUNTIME_DIR`, if it is checked) to a fixture socket path, or stub the check the way other gui unit tests do.
+
+## Decision
+
+Fixed on `cycle/git-escape-hardening` (bddeb22). The two tests now set a fake `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` themselves. Verified: the unit suite passes with `WAYLAND_DISPLAY` both unset and set.

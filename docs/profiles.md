@@ -21,10 +21,15 @@ included), since host `git status` recurses into submodules. A submodule the
 agent adds during the session gets no such mount.
 A `core.hooksPath` that resolves (`~/`, relative to the work tree, symlinks
 followed) to a directory inside the repo, such as `.githooks/`, is mounted
-read-only too, for the main git dir and each submodule's; shotgun creates it
+read-only too, for the main git dir, each linked worktree and each submodule (a `config.worktree` value counts too); shotgun creates it
 on the host if it is missing. The tradeoff is that the agent can't edit
 in-repo hooks; change them on the host. A hooks path outside the repo needs
 no mount, and one that is the repo root or its git dir is refused.
+Files the config pulls in through `include.path` or `includeIf.*.path`
+(nested ones too; conditions are not evaluated) are mounted read-only the same
+way when they sit in the repo or the git dir, and created empty if missing,
+since host git would run what keys like `core.fsmonitor` in them name. One
+that is the repo root or its git dir, or reaches `$HOME`, is refused.
 Git inside the sandbox can still commit, but commands that write config
 (`git remote add`, `git push -u`) fail there; run them on the host.
 
@@ -200,7 +205,9 @@ depend on it: the final stage must declare `USER dev` (uid/gid 65535),
 Shotgun checks it twice, and refuses with the unmet expectation named:
 
 1. **Text preflight**, before any prompt or build: the final stage's
-   declared `USER`/`WORKDIR`/`ENTRYPOINT` directives. Heredoc bodies
+   declared `USER`/`WORKDIR`/`ENTRYPOINT` directives (`ENTRYPOINT` must be
+   exactly `["/usr/local/bin/shotgun-entrypoint"]` in exec form; shell form
+   or extra arguments are refused here, before any build). Heredoc bodies
    (`RUN <<EOF … EOF`) are content, not directives, so a `USER dev` line
    inside one does not count. This is early feedback only: text cannot show
    what the build actually produces.
@@ -209,7 +216,7 @@ Shotgun checks it twice, and refuses with the unmet expectation named:
    `localhost/shotgun-<repo>:repo` tag). The image's metadata must say user
    `dev` (or `65535`), working directory `/workspace`, and exactly
    `["/usr/local/bin/shotgun-entrypoint"]` as entrypoint — exec form, so a
-   shell-form `ENTRYPOINT` that passes the text check is refused here. Then a
+   shell-form `ENTRYPOINT` is refused here too, should it get past the text check. Then a
    sealed probe container of that ID — no mounts, no network, every
    capability dropped, `no-new-privileges`, read-only root, a 30-second
    limit, removed on exit — runs the image's own `/bin/sh` and `id` to

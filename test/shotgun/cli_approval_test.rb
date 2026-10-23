@@ -177,7 +177,10 @@ module Shotgun
     end
 
     def env
-      {"SHOTGUN_NO_LAUNCH" => "1", "HOME" => @home}
+      # a fake Wayland socket name: the gui profiles only need it set, so the
+      # suite passes in a headless shell too
+      {"SHOTGUN_NO_LAUNCH" => "1", "HOME" => @home,
+       "WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000"}
     end
 
     def exe
