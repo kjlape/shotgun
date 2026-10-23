@@ -1,8 +1,8 @@
 ---
-status: in_progress
+status: completed
 pitched: 2026-10-22
 started: 2026-10-22
-completed: ~
+completed: 2026-10-23
 audited: ~
 slices: slices/herdr-interface-spike/
 ---
