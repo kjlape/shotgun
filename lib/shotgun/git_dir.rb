@@ -110,7 +110,10 @@ class Shotgun::GitDir
 
   # git follows include.path and includeIf.*.path in the config, so a target
   # the agent can write (in the repo, or the writable git dir) lets it set
-  # core.fsmonitor, core.hooksPath or filter drivers host git then runs. Each
+  # core.fsmonitor, core.hooksPath or filter drivers host git then runs. The
+  # scan starts from the config and, under extensions.worktreeConfig, every
+  # config.worktree (the main dir's and each linked worktree's), which git
+  # reads too; relative targets resolve against the including file. Each
   # target is bound read-only, nested includes too. includeIf conditions are
   # not evaluated: guarding a target that never applies is harmless. Paths
   # resolve like git's (~/ against $HOME, relative against the including
@@ -129,7 +132,7 @@ class Shotgun::GitDir
     repo = Shotgun::Paths.resolve(repo_dir)
     gitdir = Shotgun::Paths.resolve(host)
     covered = [Shotgun::Paths.resolve(config), File.join(gitdir, "hooks")]
-    queue = [config]
+    queue = hooks_path_sources(host, nil).map(&:first)
     seen = []
     guards = []
     until queue.empty?

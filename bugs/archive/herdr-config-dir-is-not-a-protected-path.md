@@ -16,3 +16,7 @@
 
 - Whether a herdr socket under the whitelisted dir would actually be usable from inside the sandbox (socket bind via a directory mount, SELinux label, uid mapping) was not tested; the spike only showed the path validates.
 - Other host tools that keep control sockets or config under `~/.config` or `~/.local/state` are likely to have the same gap; out of scope here.
+
+## Decision
+
+Fixed on `cycle/bug-sweep-2026-10-23` (af5a9ee). `.config/herdr` and `.local/state/herdr` are in `Paths::PROTECTED_DIRS`, so they are refused as `.pi-sandbox` entries, as the repo, via symlinks, and (for `~/.local/state`) as an ancestor. Tests in `paths_test.rb` fail without the change; `docs/profiles.md` names both dirs. Other host tools with control sockets under `~/.config` or `~/.local/state` may have the same gap and are not covered.

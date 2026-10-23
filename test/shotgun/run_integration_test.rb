@@ -175,4 +175,53 @@ class Shotgun::RunIntegrationTest < Minitest::Test
       refute File.exist?(File.join(repo, "x"))
     end
   end
+
+  # The container must not outlive shotgun when its terminal goes away:
+  # HUP or TERM to the whole process group, as a closing pane delivers it.
+  %w[HUP TERM].each do |sig|
+    define_method("test_#{sig.downcase}_to_the_process_group_stops_the_container") do
+      Dir.mktmpdir do |dir|
+        sandbox_repo(dir)
+        pid = Process.spawn(exe, "run", dir, "--", "sleep", "300", pgroup: true,
+                            in: File::NULL, out: File::NULL, err: File::NULL)
+        begin
+          assert eventually { !running_shotgun_containers.empty? }, "container never started"
+          Process.kill(sig, -pid)
+          Process.wait(pid)
+          assert eventually { running_shotgun_containers.empty? }, "container still running after #{sig}"
+        ensure
+          running_shotgun_containers.each { |n| system("podman", "rm", "-f", n, out: File::NULL, err: File::NULL) }
+        end
+      end
+    end
+  end
+
+  def test_parallel_sessions_get_distinct_container_names
+    Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
+      pids = 2.times.map do
+        Process.spawn(exe, "run", dir, "--", "sleep", "20", pgroup: true,
+                      in: File::NULL, out: File::NULL, err: File::NULL)
+      end
+      begin
+        assert eventually { running_shotgun_containers.size == 2 }, "expected two containers"
+        assert_equal 2, running_shotgun_containers.uniq.size
+      ensure
+        pids.each { |p| Process.kill("TERM", -p) rescue nil }
+        pids.each { |p| Process.wait(p) rescue nil }
+        running_shotgun_containers.each { |n| system("podman", "rm", "-f", n, out: File::NULL, err: File::NULL) }
+      end
+    end
+  end
+
+  private
+
+  def running_shotgun_containers
+    IO.popen(["podman", "ps", "--filter", "name=^shotgun-", "--format", "{{.Names}}"], &:read).split
+  end
+
+  def eventually(seconds = 30)
+    (seconds * 4).times { return true if yield || sleep(0.25) && false }
+    false
+  end
 end

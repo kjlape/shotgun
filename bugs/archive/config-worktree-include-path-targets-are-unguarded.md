@@ -9,3 +9,7 @@
 **Impact:** code runs on the host during normal git use, in repos that set includes per worktree. Same escape as `include-path-targets-in-writable-git-dir-run-on-host`, through the config file that fix did not scan. Found while building that fix on 2026-10-22. Not fixed.
 
 **Fix direction:** seed `include_guards`' queue with each `config.worktree` that `hooks_path_sources` already enumerates (the main dir's and every linked worktree's), resolving relative targets against that file's directory as it already does. Add tests for the main dir and a linked worktree.
+
+## Decision
+
+Fixed on `cycle/bug-sweep-2026-10-23` (7e99b9a). `include_guards` now also scans each `config.worktree` (the main git dir's and every linked worktree's, under `extensions.worktreeConfig`). Two tests fail without the change; `docs/profiles.md` updated.

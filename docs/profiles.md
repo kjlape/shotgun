@@ -25,8 +25,8 @@ read-only too, for the main git dir, each linked worktree and each submodule (a 
 on the host if it is missing. The tradeoff is that the agent can't edit
 in-repo hooks; change them on the host. A hooks path outside the repo needs
 no mount, and one that is the repo root or its git dir is refused.
-Files the config pulls in through `include.path` or `includeIf.*.path`
-(nested ones too; conditions are not evaluated) are mounted read-only the same
+Files the config (or a `config.worktree`) pulls in through `include.path` or
+`includeIf.*.path` (nested ones too; conditions are not evaluated) are mounted read-only the same
 way when they sit in the repo or the git dir, and created empty if missing,
 since host git would run what keys like `core.fsmonitor` in them name. One
 that is the repo root or its git dir, or reaches `$HOME`, is refused.
@@ -264,7 +264,9 @@ is the source of truth — this section summarizes its audit):
 `auth.json` is the practicality concession: without it the sandboxed agent
 cannot make a single model call. Everything else on the list is inert
 configuration or instructions. Credentials, SSH keys, git credentials, the
-host agent's sessions and trust decisions, and podman/docker config are
+host agent's sessions and trust decisions, herdr's config and state
+(`~/.config/herdr`, `~/.local/state/herdr`, which hold its control sockets), and
+podman/docker config are
 protected paths and never forwarded. What is not on the list does not go
 over; edits happen there first and are re-audited before forwarding.
 
@@ -325,7 +327,8 @@ launch doesn't ask. If anything in the request changes, including the detected
 profile under it, shotgun asks again. With no terminal to ask on, it refuses to
 launch. `shotgun --yolo <repo>` (or `shotgun run --yolo <repo>`) approves
 without asking and saves nothing. The approval store is a protected path: no
-whitelist or repo may reach `~/.config/shotgun`.
+whitelist or repo may reach `~/.config/shotgun`. The same goes for
+`~/.config/herdr` and `~/.local/state/herdr`.
 
 ### Detected profile changes
 

@@ -18,3 +18,9 @@ When the terminal hosting a `shotgun` session goes away, the host-side `shotgun`
 - Whether the container would stop if `shotgun` handled SIGHUP, and whether `podman run` itself gets SIGHUP/SIGKILL in the herdr cases, was not tested; the spike's "stop on SIGHUP" suggestion is unverified.
 - `podman attach <id>` on an orphan was not tried, so whether re-attaching is a viable alternative to stopping is unknown.
 - herdr 0.9.1 was used; the latest documented stable is 0.9.5 and was not retested.
+
+## Decision
+
+Fixed for SIGHUP and SIGTERM on `cycle/bug-sweep-2026-10-23` (ea79ecf). `Runner.run` names the container `shotgun-<8 hex>`, traps HUP and TERM, and runs `podman stop --ignore --time 5`, again in an `ensure` if the signal or a dying `podman run` left it running. Verified against real podman: before the fix HUP/TERM to shotgun, or HUP/KILL to the whole process group, left the container running; the new integration tests fail without the change. All launch paths go through `Runner.run`, but compose and gui were not separately tested.
+
+Not fixed: SIGKILL of `shotgun` itself still orphans the container (it can't be caught). Not run: a real tty session, real herdr, other terminals, `podman attach` on an orphan, herdr 0.9.5.
