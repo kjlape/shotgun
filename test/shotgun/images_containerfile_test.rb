@@ -72,7 +72,7 @@ class Shotgun::ImagesContainerfileTest < Minitest::Test
   def test_contract_accepts_the_uid_gid_forms_of_the_expectation
     assert validates("USER dev\nWORKDIR /workspace\nENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]\n")
     assert validates("USER 65535:65535\nWORKDIR /workspace\nENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]\n")
-    assert validates("USER dev:dev\nWORKDIR /workspace\nENTRYPOINT #{Shotgun::Images::ENTRYPOINT}\n")
+    assert validates("USER dev:dev\nWORKDIR /workspace\nENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]\n")
   end
 
   def test_contract_names_the_broken_expectation
@@ -94,7 +94,12 @@ class Shotgun::ImagesContainerfileTest < Minitest::Test
     # a substitute entrypoint breaks the compose plumbing silently, so it must
     # be exactly the contract's
     assert_contract_error("USER dev\nWORKDIR /workspace\nENTRYPOINT [/bin/sh]\n",
-                          /must declare ENTRYPOINT #{Regexp.escape(Shotgun::Images::ENTRYPOINT)} \(found: ENTRYPOINT #{Regexp.escape("[/bin/sh]")}\)/)
+                          /must declare ENTRYPOINT \["#{Regexp.escape(Shotgun::Images::ENTRYPOINT)}"\] in exec form \(found: ENTRYPOINT #{Regexp.escape("[/bin/sh]")}\)/)
+    # shell form builds as /bin/sh -c and drops the launch command; extra
+    # arguments change what the entrypoint runs
+    ep = Shotgun::Images::ENTRYPOINT
+    assert_contract_error("USER dev\nWORKDIR /workspace\nENTRYPOINT #{ep}\n", /in exec form \(found: ENTRYPOINT #{Regexp.escape(ep)}\)/)
+    assert_contract_error("USER dev\nWORKDIR /workspace\nENTRYPOINT [\"#{ep}\", \"extra\"]\n", /in exec form/)
   end
 
   def test_contract_resolves_relative_workdirs_to_the_final_directory

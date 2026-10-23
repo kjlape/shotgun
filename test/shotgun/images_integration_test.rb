@@ -44,10 +44,11 @@ class Shotgun::ImagesIntegrationTest < Minitest::Test
                  error.message)
   end
 
-  # Shell-form ENTRYPOINT passes the text preflight but builds as
-  # /bin/sh -c …, which would swallow the launch command.
+  # Shell-form ENTRYPOINT is refused by the text preflight; the built-image
+  # check is the backstop (it builds as /bin/sh -c …, swallowing the launch
+  # command), so skip the preflight to exercise it.
   def test_build_refuses_a_shell_form_entrypoint
-    error = assert_raises(Shotgun::Error) { build_derived(nil, entrypoint: Shotgun::Images::ENTRYPOINT) }
+    error = assert_raises(Shotgun::Error) { build_derived(nil, entrypoint: Shotgun::Images::ENTRYPOINT, preflight: false) }
     assert_match(%r{built image must have entrypoint .* in exec form \(found: \["/bin/sh","-c",}, error.message)
   end
 
@@ -106,15 +107,16 @@ class Shotgun::ImagesIntegrationTest < Minitest::Test
   # one root-run tweak before the contract directives, in a fresh repo.
   # @param tweak [String, nil] a RUN line executed as root
   # @param entrypoint [String] the ENTRYPOINT value as written
+  # @param preflight [Boolean] run the text preflight first
   # @return [String] the verified image ID (or raises)
-  def build_derived(tweak, entrypoint: "[\"#{Shotgun::Images::ENTRYPOINT}\"]")
+  def build_derived(tweak, entrypoint: "[\"#{Shotgun::Images::ENTRYPOINT}\"]", preflight: true)
     Dir.mktmpdir do |tmp|
       repo = File.join(File.realpath(tmp), "repo")
       FileUtils.mkdir_p(repo)
       recipe = "FROM #{Shotgun::Launch::DEFAULT_IMAGE}\nUSER root\n#{"#{tweak}\n" if tweak}" \
                "USER dev\nWORKDIR /workspace\nENTRYPOINT #{entrypoint}\n"
       File.write(File.join(repo, "Containerfile"), recipe)
-      Shotgun::Images.validate_contract(recipe, path: "Containerfile") # the preflight passes
+      Shotgun::Images.validate_contract(recipe, path: "Containerfile") if preflight
       register_built_image(repo)
       Shotgun::Images.build(repo, "Containerfile",
                             approved: {path: "Containerfile", digest: Shotgun::Images.digest(recipe)})
