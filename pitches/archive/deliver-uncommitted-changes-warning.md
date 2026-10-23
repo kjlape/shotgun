@@ -4,7 +4,7 @@ pitched: 2026-10-02
 started: 2026-10-02
 completed: 2026-10-11
 audited: ~
-slices: slices/deliver-uncommitted-changes-warning/
+slices: slices/archive/deliver-uncommitted-changes-warning/
 ---
 
 # Warn about uncommitted changes during delivery

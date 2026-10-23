@@ -4,7 +4,7 @@ pitched: 2026-09-26
 started: 2026-09-26
 completed: 2026-09-26
 audited: ~
-slices: slices/shotgun-sandbox-launcher/
+slices: slices/archive/shotgun-sandbox-launcher/
 ---
 
 # Shotgun: sandboxed launcher for agent work on client repos

@@ -4,7 +4,7 @@ pitched: 2026-09-27
 started: 2026-09-27
 completed: 2026-09-27
 audited: ~
-slices: slices/agent-git-commits/
+slices: slices/archive/agent-git-commits/
 ---
 
 # Shotgun: agent commits that land on host branches

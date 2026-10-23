@@ -1,6 +1,6 @@
 ---
 status: completed
-pitch: pitches/herdr-interface-spike.md
+pitch: pitches/archive/herdr-interface-spike.md
 cycle_started: 2026-10-23
 cycle_completed: 2026-10-23
 audited: 2026-10-22
@@ -12,7 +12,7 @@ audited: 2026-10-22
 
 **Scope:** Touches only `spikes/herdr-interface/` and the pitch frontmatter. It does not touch `lib/`, `container/`, `docs/`, `README.md`, or the sandbox's reachable paths.
 
-**Bet approval:** No review record exists in `pitches/.reviews/`. The user explicitly asked to auto-approve `pitches/herdr-interface-spike.md` and draft slices in the same session on 2026-10-22, so `stress-test-pitch` was bypassed with the user's approval. This is a recorded exception, not a passing review.
+**Bet approval:** No review record exists in `pitches/.reviews/`. The user explicitly asked to auto-approve `pitches/archive/herdr-interface-spike.md` and draft slices in the same session on 2026-10-22, so `stress-test-pitch` was bypassed with the user's approval. This is a recorded exception, not a passing review.
 
 ## Prerequisites
 

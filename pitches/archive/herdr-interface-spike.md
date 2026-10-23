@@ -4,7 +4,7 @@ pitched: 2026-10-22
 started: 2026-10-22
 completed: 2026-10-23
 audited: ~
-slices: slices/herdr-interface-spike/
+slices: slices/archive/herdr-interface-spike/
 ---
 
 # Herdr as the interface layer — spike

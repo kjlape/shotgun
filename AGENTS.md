@@ -16,6 +16,8 @@ Shotgun: a Ruby CLI that runs a coding agent in a rootless Podman sandbox whose 
 
 Never cross a Rabbit Hole or implement a No Go. Flag it instead.
 
+Keep [docs/STATUS.md](docs/STATUS.md) current: update it whenever a pitch changes status, a cycle is archived, or a bug is opened or archived.
+
 ## Building a cycle: Builder + Manager agent team
 
 - **Manager** (`.pi/agents/Manager.md`) — reads the plan, dispatches Builders in dependency order via the `Agent` tool, steers them, verifies results, and merges into the cycle branch. Never edits product code itself.

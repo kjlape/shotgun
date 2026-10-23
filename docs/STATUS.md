@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-10-11
+**Last updated:** 2026-10-23
 
 ---
 
@@ -18,7 +18,11 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 |---|---|---|
 | [sandbox launcher](pitches/archive/shotgun-sandbox-launcher.md) | ✅ completed | [slices/archive/shotgun-sandbox-launcher/](slices/archive/shotgun-sandbox-launcher/) |
 | [agent git commits](pitches/archive/agent-git-commits.md) | ✅ completed | [slices/archive/agent-git-commits/](slices/archive/agent-git-commits/) |
-| [deliver uncommitted changes warning](pitches/archive/deliver-uncommitted-changes-warning.md) | ✅ completed | [slices/archive/deliver-uncommitted-changes-warning/](slices/archive/deliver-uncommitted-changes-warning/) |
+| [deliver uncommitted changes warning](pitches/archive/deliver-uncommitted-changes-warning.md) | ✅ completed 2026-10 | [slices/archive/deliver-uncommitted-changes-warning/](slices/archive/deliver-uncommitted-changes-warning/) |
+| [sandbox image config](pitches/archive/sandbox-image-config.md) | ✅ completed 2026-10-14 | [slices/archive/sandbox-image-config/](slices/archive/sandbox-image-config/) |
+| [herdr interface spike](pitches/archive/herdr-interface-spike.md) | ✅ completed 2026-10-23 (spike only, nothing shipped) | [slices/archive/herdr-interface-spike/](slices/archive/herdr-interface-spike/) |
+
+The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
 ### What's shipped from these cycles
 
@@ -28,52 +32,50 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 - `shotgun detect`, `shotgun run`, `shotgun deliver` CLI commands
 - Nested Podman in compose mode (no host socket)
 - `shotgun deliver` refuses the whole batch (exit 2) when any session has uncommitted changes
+- `.pi-sandbox` `image` key: run a named image instead of the default (pulled if missing, shown in the pre-launch summary)
+- `.pi-sandbox` `containerfile` key: build a per-repo image from a repo Containerfile, behind a per-repo approval that re-prompts (with a changed-instructions diff) when the file changes
+- `image` and `containerfile` are mutually exclusive; omitting both keeps the default image
+- `shotgun scaffold`: writes a commented, buildable starting Containerfile and sets the `containerfile` key
+- Known limit: the image-contract check on built images is text-only (recipe), not a post-build uid/gid or entrypoint check
 
 ---
 
 ## In-progress cycle
 
-| Pitch | Status | Slices audited? | Link |
-|---|---|---|---|
-| [sandbox image config](pitches/sandbox-image-config.md) | ⏳ in progress | ✅ 2026-09-28 | [slices/sandbox-image-config/](slices/sandbox-image-config/) |
-
-### What's planned
-
-| Slice | Goal |
-|---|---|
-| `01-image-key` | Parse `image` / `containerfile` keys from `.pi-sandbox` |
-| `02-build-from-containerfile` | Build a per-repo image when `containerfile` is set |
-| `03-approval-and-reprompt` | Approval gate for Containerfile builds, re-prompt on change |
-| `04-scaffold-containerfile` | Generate a contract-correct starting Containerfile via `shotgun scaffold` |
-| `05-wiring-docs-integration` | Final acceptance pass |
+None.
 
 ---
 
 ## Open bugs (tracked in `bugs/`)
 
-6 sandbox escapes and edge cases tracked, each with Severity / Where / Repro / Fix direction. Fixed when closed.
+None open. Fixed bugs are in `bugs/archive/`.
 
-| Filename | Severity | Issue |
-|---|---|---|
-| `git-commondir-redirect.md` | — | Submodule git commondir redirects |
-| `nested-git-repo-in-workspace.md` | — | Nested git repo in workspace |
-| `non-git-repo-can-be-git-inited.md` | — | Non-git repo git-init race |
-| `selinux-private-label-breaks-parallel-sessions.md` | — | SELinux private-label conflicts |
-| `writable-submodule-git-dirs.md` | — | Writable submodule git dirs |
+---
+
+## Draft pitches (`pitches/`)
+
+- [byo-cli-coding-agent](pitches/byo-cli-coding-agent.md): bring your own CLI coding agent (stub)
+- [extra-socket-mount](pitches/extra-socket-mount.md): single sanctioned extra socket (stub, deferred until the fleetd P1 items work)
+- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): recover a session's work when delivery goes wrong
+- [recover-other-session-branches](pitches/recover-other-session-branches.md): recover work left on other session branches (builds on the previous pitch)
 
 ---
 
 ## Open enhancements (tracked in `enhancements/`)
 
-| Filename | What it is |
-|---|---|
-| `ask-when-detected-profile-changes.md` | Prompt if the auto-detected profile changed since last launch |
+- [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
+- [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md): P1, verify and fix several sessions on one repo
+- [headless-launch-mode](enhancements/headless-launch-mode.md): P1, abort with a distinct exit code instead of prompting
+- [machine-readable-session-lifecycle](enhancements/machine-readable-session-lifecycle.md): P1, JSON launch output, session list/stop, stable exit codes
+- [session-volume-cleanup](enhancements/session-volume-cleanup.md): P2, prune ended sessions' volumes
+- [network-egress-policy](enhancements/network-egress-policy.md): P3, optional egress policy
+- [resource-limits](enhancements/resource-limits.md): P3, per-launch CPU/memory/pids/disk caps
+- [unattended-profile-restriction](enhancements/unattended-profile-restriction.md): P3, caller can forbid profiles in unattended launches
 
 ---
 
-## Current branch / repo state
+## Toolchain
 
-- **Branch:** `master` (clean, up-to-date with `origin/master`)
 - **Ruby version:** ≥ 3.2 required
 - **Runtime deps:** `toml-rb`
 - **Test deps:** `minitest`, `rake`

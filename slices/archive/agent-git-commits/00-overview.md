@@ -1,6 +1,6 @@
 ---
 status: completed
-pitch: pitches/agent-git-commits.md
+pitch: pitches/archive/agent-git-commits.md
 cycle_started: 2026-09-27
 cycle_completed: 2026-09-27
 audited: ~

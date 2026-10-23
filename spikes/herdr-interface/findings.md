@@ -1,6 +1,6 @@
 # Herdr as the interface layer: spike findings
 
-Spike for `pitches/herdr-interface-spike.md`. Everything here was observed on 2026-10-23 with the commands shown. Nothing was run against a real repo.
+Spike for `pitches/archive/herdr-interface-spike.md`. Everything here was observed on 2026-10-23 with the commands shown. Nothing was run against a real repo.
 
 ## Setup
 

@@ -1,6 +1,6 @@
 ---
 status: completed
-pitch: pitches/shotgun-sandbox-launcher.md
+pitch: pitches/archive/shotgun-sandbox-launcher.md
 cycle_started: 2026-09-26
 cycle_completed: 2026-09-26
 audited: 2026-09-26
@@ -80,7 +80,7 @@ Follow the wave structure exactly — a subagent may only be dispatched once eve
 
 Each subagent is told:
 - its worktree path (work exclusively there; never touch `worktrees/` siblings or the main checkout);
-- the slice file to implement (`slices/shotgun-sandbox-launcher/<NN-slug>.md`), read in full before coding;
+- the slice file to implement (`slices/archive/shotgun-sandbox-launcher/<NN-slug>.md`), read in full before coding;
 - the interfaces it must respect that were established by earlier waves (e.g. `Shotgun::Profile.detect` for 02–05, the argument-array assembly contract for 06);
 - the done-when criteria from its slice file, which it must satisfy (tests green in its own worktree) before reporting back.
 

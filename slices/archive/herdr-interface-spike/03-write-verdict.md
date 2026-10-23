@@ -34,7 +34,7 @@ A bash script that fails when any of Q1–Q6 or the Recommendation is missing, o
 
 - Checker pass: `check-findings` exits 0 on a complete `findings.md`.
 - Checker fail: removing the Q4 section or a verdict label makes it exit non-zero and name the gap.
-- Boundary: after the spike, `git status` shows changes only under `spikes/herdr-interface/`, `slices/herdr-interface-spike/` and `pitches/herdr-interface-spike.md`, confirming no `lib/` or `container/` change and no sandbox path widened.
+- Boundary: after the spike, `git status` shows changes only under `spikes/herdr-interface/`, `slices/archive/herdr-interface-spike/` and `pitches/archive/herdr-interface-spike.md`, confirming no `lib/` or `container/` change and no sandbox path widened.
 - CLI/acceptance: `spikes/herdr-interface/check-findings` prints a one-line pass.
 
 ---

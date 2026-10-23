@@ -1,7 +1,7 @@
 # Review: agent-git-commits pitch and slices
 
 Reviewed: 2026-09-27
-Scope: `pitches/agent-git-commits.md` and `slices/agent-git-commits/00`–`04`, checked against the code as of `1aec14c`.
+Scope: `pitches/archive/agent-git-commits.md` and `slices/archive/agent-git-commits/00`–`04`, checked against the code as of `1aec14c`.
 
 12 findings. The first three break the plan's core premise or storage model, so fix them before building any slice.
 
@@ -9,7 +9,7 @@ Scope: `pitches/agent-git-commits.md` and `slices/agent-git-commits/00`–`04`, 
 
 ### 1. The host `.git` is not read-only in the sandbox
 
-- **Where:** `pitches/agent-git-commits.md:14`, `00-overview.md:13`
+- **Where:** `pitches/archive/agent-git-commits.md:14`, `00-overview.md:13`
 - **Problem:** The pitch says the host `.git` is pinned read-only, so the agent can't commit. In a normal repo, `GitDir.guards` (`lib/shotgun/git_dir.rb:58-61`) mounts `/workspace/.git` read-write. Only `hooks/` and `config` are read-only. `docs/profiles.md:18` says so: "Git inside the sandbox can still commit". The overview keeps these guards "exactly as they are", so the No Go at pitch:105 ("does not let the sandbox write any part of the host repo's git data") is already broken.
 - **Impact:** An agent can commit or plant refs straight into the host `.git` without going through `deliver`. The read-only `/var/shotgun/git` serve mount in slice 01 exposes a directory the agent can already write through `/workspace/.git`.
 - **Fix:** Add a slice that makes `/workspace/.git` read-only when `git = true` (with a matching check in `lib/shotgun/paths.rb`), or rewrite the pitch's premise and No Go to match reality.

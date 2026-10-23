@@ -1,6 +1,6 @@
 ---
 status: completed
-pitch: pitches/deliver-uncommitted-changes-warning.md
+pitch: pitches/archive/deliver-uncommitted-changes-warning.md
 cycle_started: 2026-10-11
 cycle_completed: 2026-10-11
 audited: ~

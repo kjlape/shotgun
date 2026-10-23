@@ -4,7 +4,7 @@ pitched: 2026-09-28
 started: 2026-09-28
 completed: 2026-10-14
 audited: ~
-slices: slices/sandbox-image-config/
+slices: slices/archive/sandbox-image-config/
 ---
 
 # Sandbox image configuration

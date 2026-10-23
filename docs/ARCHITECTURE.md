@@ -115,4 +115,6 @@ Tests pin argv shape, so check flag ordering when you change these.
 - `idea.md`: the original design rationale (why nested Podman, why no host socket)
 - `bugs/`: known sandbox escapes and bugs, with repro and fix direction
 - `enhancements/`: proposed features
-- `pitches/` and `slices/`: Shape Up planning history for the initial build
+- `pitches/`: Shape Up pitches. Active pitches and drafts sit at the top level; completed ones move to `pitches/archive/`
+- `slices/`: per-cycle slice breakdowns, one directory per pitch. Completed cycles move to `slices/archive/`
+- `docs/WORKFLOW.md` has the planning and build conventions; `docs/STATUS.md` has the current state of cycles and work
