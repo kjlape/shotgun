@@ -78,7 +78,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/launch.rb` | base `repo` argv: keep-id userns, `/workspace`, state volume, `-i`/`-t` | changing base mounts or flags |
 | `lib/shotgun/compose_launch.rb` | nested-engine argv: uid/gid maps, fuse, tun, seccomp, `DOCKER_HOST`; `gui_compose_args` | nested Podman issues |
 | `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
-| `lib/shotgun/runner.rb` | spawns podman on the inherited TTY; `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
+| `lib/shotgun/runner.rb` | spawns podman on the inherited TTY with a generated `--name shotgun-<hex>`; on SIGHUP/SIGTERM, or if podman dies from a signal, runs `podman stop` on that name so a closed terminal leaves no orphan (SIGKILL of shotgun cannot be caught); `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
 | `lib/shotgun/session.rb` | git mode (`git = true`): session ids, branch and volume names, host-side records under `~/.config/shotgun/sessions/`, pending/running sessions, the pre-agent clone script | changing git-mode sessions or delivery inputs |
 | `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, batch preflight (`Problem`, `Blocked`, `blocked_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
 | `lib/shotgun/workspace_status.rb` | read-only uncommitted-work check of a session clone through a disposable trusted git dir, under `podman unshare` | changing what counts as uncommitted work |
