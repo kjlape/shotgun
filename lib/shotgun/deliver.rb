@@ -109,17 +109,24 @@ class Shotgun::Deliver
   # (0 → empty), read the tip subject, and refuse if shotgun/<id> already
   # exists somewhere else. HEAD is what counts, whatever branch the agent
   # left checked out.
-  # Any error removes every temp ref made so far and re-raises, so nothing is
+  # A session whose fetch, count or branch check fails is isolated: its temp
+  # ref is removed and, when the caller passes `failures`, one
+  # "session <id>: <why>" line is appended and the rest still prepare, so one
+  # bad session never strands the others. Without `failures` the first such
+  # error removes every temp ref made so far and re-raises, so nothing is
   # delivered.
   # @param repo_dir [String] host repo
   # @param records [Array<Hash>] pending session records
   # @param mountpoint [#call] volume name → path or nil (default: podman)
   # @param wrap [Array<String>] command prefix that can read a volume
+  # @param failures [Array<String>, nil] collects per-session failure lines
+  #   (the failed sessions stay pending); nil makes the first one raise
   # @return [Array(Array<Item>, Array<Hash>)] [deliverable items, empty records]
   # @raise [Blocked] listing every dirty or uninspectable session; nothing
   #   was fetched
-  # @raise [Shotgun::Error] naming the session whose fetch or branch check failed
-  def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE)
+  # @raise [Shotgun::Error] naming the session whose fetch or branch check
+  #   failed, only when failures is nil
+  def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE, failures: nil)
     sources = preflight(records, mountpoint: mountpoint, wrap: wrap)
     items = []
     empty = []
@@ -146,7 +153,10 @@ class Shotgun::Deliver
         end
         items << item
       rescue Shotgun::Error => e
-        raise Shotgun::Error, "session #{id}: #{e.message}"
+        raise Shotgun::Error, "session #{id}: #{e.message}" unless failures
+
+        failures << "session #{id}: #{e.message}"
+        delete_ref(repo_dir, made.delete(tmp)) if made.include?(tmp)
       end
     end
     [items, empty]

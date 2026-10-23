@@ -208,6 +208,23 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_empty tmp_refs
   end
 
+  def test_prepare_isolates_a_session_whose_branch_exists_elsewhere
+    a = session("20260927-120000-aaaa", commits: 1)
+    b = session("20260927-110000-bbbb", commits: 1)
+    c = session("20260927-100000-cccc", commits: 1)
+    system("git", "-C", @host, "branch", "shotgun/20260927-120000-aaaa", @base, exception: true)
+
+    failures = []
+    items, empty = Shotgun::Deliver.prepare(@host, [a, b, c].map { |s| s[:record] },
+                                            mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: failures)
+    assert_equal %w[shotgun/20260927-110000-bbbb shotgun/20260927-100000-cccc], items.map(&:branch)
+    assert_empty empty
+    assert_equal 1, failures.size
+    assert_match(/\Asession 20260927-120000-aaaa: shotgun\/20260927-120000-aaaa already exists/, failures.first)
+    assert_equal ["refs/shotgun-deliver/20260927-110000-bbbb-#{Process.pid}",
+                  "refs/shotgun-deliver/20260927-100000-cccc-#{Process.pid}"].sort, tmp_refs.sort
+  end
+
   def test_create_branch_is_atomic
     a = session("20260927-110000-aaaa", commits: 2)
     b = session("20260927-100000-bbbb", commits: 1)

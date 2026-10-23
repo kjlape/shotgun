@@ -233,20 +233,30 @@ module Shotgun
         dir = Shotgun::Session.dir(repo)
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
         pending = undelivered.empty? ? [] : Shotgun::Session.pending(undelivered, running: Shotgun::Session.running_ids)
-        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending)
+        failures = [] # per-session prepare failures: those stay pending, the rest land
+        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures)
         empty.each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
         if items.empty?
+          raise Shotgun::Error, failures.join("\nshotgun: ") unless failures.empty?
+
           puts "nothing to deliver"
           return 0
         end
 
         puts Shotgun::Deliver.header(items.size)
         width = Shotgun::Deliver.width(items)
-        Shotgun::Deliver.create_branches(repo, items) do |item|
-          created += 1
-          Shotgun::Session.write(dir, item.record.merge("delivered" => true))
-          puts Shotgun::Deliver.line(item, width)
+        begin
+          Shotgun::Deliver.create_branches(repo, items) do |item|
+            created += 1
+            Shotgun::Session.write(dir, item.record.merge("delivered" => true))
+            puts Shotgun::Deliver.line(item, width)
+          end
+        rescue Shotgun::Error => e
+          raise Shotgun::Error, [*failures, e.message].join("\nshotgun: ")
         end
+        # the rescue below prints the footer, then every failure line
+        raise Shotgun::Error, failures.join("\nshotgun: ") unless failures.empty?
+
         puts Shotgun::Deliver.footer(created, repo)
         0
       rescue Shotgun::Deliver::Blocked => e

@@ -327,6 +327,33 @@ module Shotgun
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
     end
 
+    # A branch planted at a different sha before deliver ever runs fails that
+    # session in prepare; the others must still land, on this run and the next.
+    def test_a_session_whose_branch_was_planted_does_not_strand_the_others
+      ids = %w[20260927-084219-aaaa 20260927-084218-bbbb 20260927-084217-cccc]
+      ids.each { |id| session(id, subjects: ["work #{id}"]) }
+      system("git", "-C", @repo, "branch", "shotgun/#{ids[0]}", @base, exception: true)
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/\Ashotgun: session #{ids[0]}: shotgun\/#{ids[0]} already exists/, err)
+      refute_match(/delivery blocked/, err)
+      assert_equal [ids[1], ids[2]].map { |id| "shotgun/#{id}" }, out.scan(%r{^    (shotgun/\S+)}).flatten
+      assert_match(/delivered 2 branches to #{Regexp.escape(@repo)}$/, out)
+      assert_equal @base, rev(@repo, "shotgun/#{ids[0]}"), "a planted branch is never moved"
+      assert_equal false, record(ids[0])["delivered"]
+      [ids[1], ids[2]].each { |id| assert_equal true, record(id)["delivered"] }
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+
+      # a new session after the bad one still lands; the bad one is reported again
+      session("20260927-084216-dddd", subjects: ["work d"])
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/session #{ids[0]}: .* already exists/, err)
+      assert_equal ["shotgun/20260927-084216-dddd"], out.scan(%r{^    (shotgun/\S+)}).flatten
+      assert_equal true, record("20260927-084216-dddd")["delivered"]
+    end
+
     def test_deliver_ignores_yolo_and_rejects_extra_args
       out, err, status = Open3.capture3(env, exe, "--yolo", "deliver", "--yolo", @repo)
       assert_equal 0, status.exitstatus, err
