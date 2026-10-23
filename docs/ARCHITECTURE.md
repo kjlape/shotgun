@@ -51,7 +51,9 @@ Deliver.prepare          phase 1, no branches:
                          written, so every session stays pending
 empty sessions           marked delivered silently
 Deliver.create_branches  phase 2: update-ref shotgun/<id> <sha> "" (must not
-                         exist); mark each record delivered as it lands
+                         exist); mark each record delivered as it lands; a
+                         session that fails to land is skipped, the rest still
+                         land, and the CLI exits 2 naming the failures
 ```
 
 Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a subordinate uid, so the host user can't even stat the clone. Only the reading side enters podman's user namespace: `check_clone` and `WorkspaceStatus` run their application-owned scripts under `podman unshare`, and the fetch passes `--upload-pack 'podman unshare git upload-pack --strict'`. The fetching git runs as the plain host user, so every object and ref it writes into the host repo keeps the user's ownership. Tests pass `wrap: []` and a plain directory instead.
