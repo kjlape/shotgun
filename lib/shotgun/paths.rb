@@ -57,12 +57,15 @@ class Shotgun::Paths
   # (so "~/.config" is refused because of "~/.config/gh"): credential stores,
   # the host agent's own state (~/.pi, which also shadows the state volume),
   # host podman storage (which also shadows the nested engine's), and
-  # shotgun's own approvals (Approval::STORE), which the sandbox must not forge.
+  # shotgun's own approvals (Approval::STORE), which the sandbox must not forge,
+  # and herdr's config/state dirs, which hold its control sockets (a holder can
+  # type into any host pane).
   PROTECTED_DIRS = %w[
     .ssh .gnupg .aws .azure .kube .docker .password-store .netrc .git-credentials
     .config/gh .config/containers .local/share/keyrings
     .pi .local/share/containers
     .config/shotgun
+    .config/herdr .local/state/herdr
   ].freeze
 
   # Expands and validates extra host paths. .pi-sandbox is committed in the

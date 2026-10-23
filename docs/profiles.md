@@ -264,7 +264,9 @@ is the source of truth — this section summarizes its audit):
 `auth.json` is the practicality concession: without it the sandboxed agent
 cannot make a single model call. Everything else on the list is inert
 configuration or instructions. Credentials, SSH keys, git credentials, the
-host agent's sessions and trust decisions, and podman/docker config are
+host agent's sessions and trust decisions, herdr's config and state
+(`~/.config/herdr`, `~/.local/state/herdr`, which hold its control sockets), and
+podman/docker config are
 protected paths and never forwarded. What is not on the list does not go
 over; edits happen there first and are re-audited before forwarding.
 
@@ -325,7 +327,8 @@ launch doesn't ask. If anything in the request changes, including the detected
 profile under it, shotgun asks again. With no terminal to ask on, it refuses to
 launch. `shotgun --yolo <repo>` (or `shotgun run --yolo <repo>`) approves
 without asking and saves nothing. The approval store is a protected path: no
-whitelist or repo may reach `~/.config/shotgun`.
+whitelist or repo may reach `~/.config/shotgun`. The same goes for
+`~/.config/herdr` and `~/.local/state/herdr`.
 
 ### Detected profile changes
 
