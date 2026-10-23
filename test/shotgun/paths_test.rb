@@ -98,8 +98,22 @@ class Shotgun::PathsTest < Minitest::Test
     refused("~/.config/shotgun/approvals.json", /protected path/)
   end
 
+  def test_rejects_herdr_config_and_state_dirs
+    refused("~/.config/herdr", /protected path/)
+    refused("~/.config/herdr/sessions/work/herdr.sock", /protected path/)
+    refused("~/.local/state/herdr", /protected path/)
+    refused("~/.local/state", /protected path/)
+  end
+
+  def test_rejects_symlink_to_herdr_dirs
+    FileUtils.mkdir_p(File.join(@home, ".config", "herdr"))
+    File.symlink(File.join(@home, ".config", "herdr"), File.join(@home, ".ctl"))
+    refused("~/.ctl", /protected path/)
+  end
+
   def test_refuses_a_repo_that_reaches_a_protected_path
-    [File.join(@home, ".config"), File.join(@home, ".config", "shotgun")].each do |dir|
+    [File.join(@home, ".config"), File.join(@home, ".config", "shotgun"),
+     File.join(@home, ".config", "herdr"), File.join(@home, ".local", "state", "herdr")].each do |dir|
       FileUtils.mkdir_p(dir)
       error = assert_raises(Shotgun::Error, dir) { Shotgun::Paths.validate_repo(dir) }
       assert_match(/protected path/, error.message)
