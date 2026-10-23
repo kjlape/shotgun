@@ -123,3 +123,83 @@ SPIKE_ROOT=<dir> bash spikes/herdr-interface/probe/setup.sh   # idempotent: buil
 ```
 
 Run twice, it leaves three repos (`r0`, `r1`, `r2`) and exits 0 both times. `bash -n` passes.
+
+---
+
+# Slice 02: driving, state reliability, session life
+
+Observed 2026-10-23, same setup as above (herdr 0.9.1, isolated session `shotgun-spike`, throwaway repos only, `HERDR_*` unset for every herdr call). Model calls: pi with `openrouter/deepseek/deepseek-v4-flash` only; claude and codex are unauthenticated (see Auth above), so everything below that needs a working second agent is stated as untested.
+
+Scripts: `spikes/herdr-interface/probe/drive.sh` and `probe/sample-state.sh`. Raw sampler logs are in `spikes/herdr-interface/runs/*.tsv` (columns `t_ms, herdr_state, screen_class, last_screen_line`).
+
+## Q2 Driving: works (with two caveats)
+
+`drive.sh` does, with documented CLI only: `workspace create --no-focus` -> `pane run "HERDR_AGENT=pi shotgun --yolo <repo> -- pi --model ..."` -> poll `agent get` until `idle` -> `agent prompt` -> poll for a post-submit `done`/`idle` -> `agent read` -> print JSON -> `pane close` and `podman stop` of the container that mounts the throwaway repo.
+
+```
+$ SPIKE_ROOT=<scratch>/repos bash drive.sh ; echo EXIT=$?
+{
+ "outcome": "done",
+ "saw_working": true,
+ "repo_changes": "?? ok.txt;",
+ "read_back": " write /workspace/ok.txt\n ok\n The file has been written. ... \n done\n/workspace (master)\n↑168 ↓108 ... deepseek/deepseek-v4-flash • high"
+}
+EXIT=0                      (about 12 s end to end, incl. container start)
+```
+
+Determinism: three runs gave the same `outcome=done`, `saw_working=true`, `repo_changes="?? ok.txt;"` (the model's wording of the reply differs run to run; the end state does not). The script resets the repo (`git reset --hard`, `git clean`, keeping setup's `Containerfile` and `.pi-sandbox`) before each run. Cancel: `kill -TERM` of `drive.sh` 5 s in prints `{"outcome":"cancelled"}`, exits `130`, closes the pane and stops the container (afterwards `podman ps` listed only the unrelated claude container). A herdr-level timeout is `herdr agent wait --timeout`: exit 1 with `{"error":{"code":"timeout","message":"timed out waiting for agent status"}}`.
+
+Failure path, unrecognised prompt (codex, no credentials, `HERDR_AGENT=codex`):
+
+```
+{"outcome": "unrecognised_prompt", "note": "herdr state was idle; nothing was typed", "screen": "  Welcome to Codex, ... Choose how you want to use Codex.\n\n> 1. Sign in with ChatGPT ... 4. Use Amazon Bedrock ... Press enter to continue"}
+EXIT=2
+```
+
+herdr said `idle` for that screen, so the state alone cannot gate typing; `drive.sh` also screen-checks (login/menu/allow/deny patterns) and refuses to type. That check is a heuristic and would need hardening in real use.
+
+Caveats that matter:
+
+1. **`agent prompt --wait` is not a completion wait.** It returns on the first state seen after submit; in every run here that was the pre-work `idle` (`state_change_seq` 16, 0.3 s) and the work finished later. This extends the slice 01 observation. Use `agent wait <pane> --until done` (returned after 5.7 s with the result on screen) or poll.
+2. **`done` is "finished while the pane was not focused", and it sticks.** On an unfocused pane every prompt ends `working -> done`; the state stays `done` (a `wait --until idle` timed out after 60 s) until the pane is focused (`agent focus` flipped it to `idle`, `seq` unchanged). On a focused pane the same prompt ends `working -> idle`. A driver therefore has to accept both `done` and `idle`, and `idle` is ambiguous (see Q3: also the start state). `drive.sh` requires a changed `state_change_seq` and, for `idle`, an observed `working`.
+3. `agent read` returns recent screen text including pi's footer and ruler lines; the reply is the last message above them. Parsing the reply is on the caller. `--source visible|recent|recent-unwrapped|detection` exist; only `visible`/`recent` used.
+
+Compared with the pi fleet today (`.pi/subagents.json`: `fleetView`, `maxConcurrent: 10`, `outputTranscript`): the pi fleet runs subagents inside one pi process and gives the Manager their result as a tool return. herdr gives a pane per session that the operator can watch and type into, and a CLI that any script can drive, but the "result" is screen text, not a structured return, and completion is a screen-derived state. Not tested here: what the fleet view shows per agent beyond that config, or multiple concurrent herdr sessions (only one pi pane was driven at a time, plus the idle claude pane).
+
+## Q3 Reliability of state: works for pi, cannot be judged for the others
+
+Method: `sample-state.sh` polls `agent get` and `agent read --source visible` every ~0.5 s, labels the screen heuristically (`working`/`approval`/`menu`/`prompt`) and counts `--count` transitions and mismatches (herdr `idle` while the screen shows working/approval/menu, or herdr `working` while the screen shows only the prompt).
+
+| Run | Agent | Prompts | Samples | herdr transitions | Missed `working` | `idle` while screen working | `working` while screen idle |
+|---|---|---|---|---|---|---|---|
+| `runs/q3-pi.tsv` (unfocused) | pi | 21 | 317 | 42 (21 x `idle/done -> working -> done`) | 0 | 0 | 17 samples, lag only (below) |
+| `runs/q3-pi-focused.tsv` | pi | 5 | 75 | 10 (`idle -> working -> idle`) | 0 | 0 | 5 samples, lag |
+| `runs/q3-claude.tsv` | claude | 0 (login menu) | 194 | 0 | n/a | 194 samples `idle` on a login menu (screen class `menu`) | 0 |
+
+- **pi: 52 transitions over 26 prompts, none missed, no false idle.** The "17 + 5 mismatched" samples are herdr staying `working` for 0.5 to 1.5 s after the reply was already on screen and the footer redrawn (one or two samples per prompt, each followed by `done`/`idle`). That is lag, not a wrong state, but a script that reads the screen the instant `working` ends would race it.
+- **Only one agent had real transitions.** claude and codex cannot reach a prompt without a login, so the "two agents, ten transitions each" bar was not met: claude was sampled at its login menu with navigation keys (`Down`/`Up`, never Enter) for 100 s and herdr said `idle` the whole time; codex was seen at its sign-in menu (`idle`, rule `osc_title_idle` on a stale shell title) in `drive.sh`. So for claude and codex: `idle` is reported at a login menu, which is the Q1 fallback again, and `working`/`blocked` detection is **untested**, not shown to work.
+- **`blocked` was never triggered.** pi in the sandbox has no approval prompts (`approvals: off`), and no sandboxed agent here could reach one. Whether an approval dialog reads `blocked`, `idle` or `working` is unknown. This is the case the pitch cares about most and it stays open (needs an authenticated claude or codex, a human login, or a file-trust prompt).
+- From slice 01: when the provider returns 429 and pi retries, herdr shows short `working` blips between `idle` samples and `--wait` returned `idle` without the task having run. A failed run and a successful run are not distinguishable by state.
+
+Verdict: pi's lifecycle (idle/working/done) is reliable in this run; `idle` as "ready for input" is not (menus and errors read `idle`); approval detection is unverified.
+
+## Q4 Session life: partly works, with a leak
+
+Test pane: pi in a sandbox (container `dcad1dd67206`), told "Remember the codeword PLUM-7". Client = `herdr --session shotgun-spike` / `herdr session attach shotgun-spike` run inside a detached tmux (a real pty), killed to detach.
+
+| Event | Server | Panes / agent state | `shotgun` and `podman run` | Container | In-agent state |
+|---|---|---|---|---|---|
+| Detach (client killed) | still running | unchanged (`pi idle`, `claude idle`) | still running | still running | kept: asked "What was the codeword?" and pi answered `PLUM-7` |
+| Reattach (`session attach`) | same | same workspaces; the pane's earlier output was visible (4 hits for `PLUM-7` on screen) | same | same | same |
+| herdr restart (`server stop`, then `server` again) | new process | workspaces and labels restored (`w8 claude-hint`, `wK q3pi`) but each pane is a **fresh shell** (`agent_status: unknown`, no agent, scrollback gone, `agent read` -> `agent_not_found`) | **both killed** (no `shotgun`/`podman run` left) | **both kept running, orphaned**: `podman top` showed `claude` and `pi` as PID 1; nothing hosts their tty | lost to the operator; the pi conversation still exists inside the orphan |
+
+- Detach and reattach are safe: herdr is a persistent server, the client is disposable. Matches the herdr docs' model.
+- A herdr restart kills the pane's process tree on the host side (SIGHUP-style) but the container survives, so the sandbox is left running with no controlling client. They were stopped by hand with `podman stop`. Same shape as the Q1 observation that closing a pane leaves the container behind. Whether `podman attach <id>` would recover the orphan was not tried. Shotgun itself has no re-attach command.
+- Practical consequence: anything meant to outlive herdr (long agent runs) is lost as an interactive session at restart, and the orphan keeps its mounts of the repo and the forwarded read-only config until stopped. A wrapper that cleans containers on pane close is needed in any real integration.
+
+Not tested: `herdr update --handoff`, an unclean server kill, a host reboot, the `default` session (never touched), `herdr agent attach --takeover`.
+
+## Left running / for slice 03
+
+- Spike herdr server `shotgun-spike`: running, one workspace `w8 claude-hint` whose pane is now a plain shell (its claude container was stopped by hand). No sandbox containers running (`podman ps` empty).
+- "After" config snapshot: run `bash <scratchpad>/herdr-spike/snapshot.sh <outdir>` (uncommitted helper from slice 01) and diff against `host-config-before/manifest.txt`, filtering the user's own live agents' writes. Then stop the spike server (`herdr --session shotgun-spike server stop`, with `HERDR_*` unset) and `herdr session delete shotgun-spike` if it should be removed.
