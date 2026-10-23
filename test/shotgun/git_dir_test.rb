@@ -290,6 +290,28 @@ class Shotgun::GitDirTest < Minitest::Test
     assert File.file?(File.join(@main, ".git", "extra.cfg")), "missing include target is created so it can be bound"
   end
 
+  def test_include_path_in_config_worktree_is_bound_read_only
+    git("-C", @main, "config", "extensions.worktreeConfig", "true")
+    git("-C", @main, "config", "--worktree", "include.path", "extra.cfg")
+    git("-C", @main, "config", "--worktree", "includeIf.gitdir:/nowhere/.path", "../other.cfg")
+    guards = Shotgun::GitDir.guards(@main)
+    assert_includes guards, [File.join(@main, ".git", "extra.cfg"), "/workspace/.git/extra.cfg", "ro"]
+    assert_includes guards, [File.join(@main, "other.cfg"), "/workspace/other.cfg", "ro"]
+  end
+
+  def test_include_path_in_a_linked_worktrees_config_worktree_is_bound_read_only
+    wt = File.join(@tmp, "client-feature")
+    git("-C", @main, "worktree", "add", "-q", wt)
+    git("-C", @main, "config", "extensions.worktreeConfig", "true")
+    git("-C", wt, "config", "--worktree", "include.path", "extra.cfg")
+    git("-C", wt, "config", "--worktree", "--add", "include.path", "../wt-other.cfg")
+    guards = Shotgun::GitDir.guards(wt)
+    gitdir = File.join(@main, ".git", "worktrees", "client-feature")
+    assert_includes guards, [File.join(gitdir, "extra.cfg"), File.join(gitdir, "extra.cfg"), "ro"]
+    assert_includes guards, [File.join(@main, ".git", "worktrees", "wt-other.cfg"),
+                             File.join(@main, ".git", "worktrees", "wt-other.cfg"), "ro"]
+  end
+
   def test_include_path_targets_in_the_work_tree_are_bound_including_nested_and_conditional
     File.write(File.join(@main, ".gitconfig-local"), "[include]\n\tpath = nested.cfg\n")
     git("-C", @main, "config", "include.path", "../.gitconfig-local")

@@ -25,8 +25,8 @@ read-only too, for the main git dir, each linked worktree and each submodule (a 
 on the host if it is missing. The tradeoff is that the agent can't edit
 in-repo hooks; change them on the host. A hooks path outside the repo needs
 no mount, and one that is the repo root or its git dir is refused.
-Files the config pulls in through `include.path` or `includeIf.*.path`
-(nested ones too; conditions are not evaluated) are mounted read-only the same
+Files the config (or a `config.worktree`) pulls in through `include.path` or
+`includeIf.*.path` (nested ones too; conditions are not evaluated) are mounted read-only the same
 way when they sit in the repo or the git dir, and created empty if missing,
 since host git would run what keys like `core.fsmonitor` in them name. One
 that is the repo root or its git dir, or reaches `$HOME`, is refused.
