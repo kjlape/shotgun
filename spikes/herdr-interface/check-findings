@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Verifies spikes/herdr-interface/findings.md is complete: sections Q1..Q6 and Recommendation exist; each
+# question has a "**Verdict:**" line with one of the allowed labels and a "**Commands:**" line;
+# the Recommendation has a "**Choice:**" line naming exactly one of the three options.
+# usage: check-findings [path-to-findings.md]   exit 0 = complete (one-line pass), 1 = gap (names it on stderr)
+set -u
+file=${1:-$(cd "$(dirname "$0")" && pwd)/findings.md}
+[ -r "$file" ] || { echo "check-findings: cannot read $file" >&2; exit 2; }
+
+gaps=()
+# section <regex>: lines of the "## " section whose heading matches, up to the next "# " or "## " heading
+# (headings inside fenced code blocks, e.g. shell comments, are ignored)
+section() {
+  awk -v re="$1" '
+    /^```/ { fence = !fence }
+    !fence && /^#{1,2} / { on = ($0 ~ re) ; if (on) next }
+    on { print }
+  ' "$file"
+}
+
+for n in 1 2 3 4 5 6; do
+  body=$(section "^## Q$n([ :]|\$)")
+  if ! grep -qE "^## Q$n([ :]|\$)" "$file"; then gaps+=("Q$n: section missing"); continue; fi
+  verdict=$(printf '%s\n' "$body" | grep -E '^\*\*Verdict:\*\* ' | head -1)
+  if [ -z "$verdict" ]; then
+    gaps+=("Q$n: no verdict label ('**Verdict:** works|works with caveats|does not work')")
+  elif ! printf '%s' "$verdict" | grep -qE '^\*\*Verdict:\*\* (works with caveats|works|does not work)([ .,;(]|$)'; then
+    gaps+=("Q$n: verdict label is not one of: works, works with caveats, does not work")
+  fi
+  printf '%s\n' "$body" | grep -qE '^\*\*Commands:\*\*' || gaps+=("Q$n: no recorded command ('**Commands:**' line)")
+done
+
+if ! grep -qE '^## Recommendation' "$file"; then
+  gaps+=("Recommendation: section missing")
+else
+  choice=$(section '^## Recommendation' | grep -E '^\*\*Choice:\*\* ' | head -1)
+  if [ -z "$choice" ]; then
+    gaps+=("Recommendation: no '**Choice:**' line")
+  else
+    hits=0
+    for opt in "adopt herdr as the optional interface layer" "adopt it for the build workflow only" "drop it"; do
+      printf '%s' "$choice" | grep -qF "$opt" && hits=$((hits + 1))
+    done
+    [ "$hits" -eq 1 ] || gaps+=("Recommendation: '**Choice:**' must name exactly one of: adopt herdr as the optional interface layer / adopt it for the build workflow only / drop it")
+  fi
+fi
+
+if [ "${#gaps[@]}" -gt 0 ]; then
+  echo "check-findings: FAIL, ${#gaps[@]} gap(s) in $file" >&2
+  printf '  - %s\n' "${gaps[@]}" >&2
+  exit 1
+fi
+echo "check-findings: ok, Q1-Q6 each have a verdict and commands, and the Recommendation names one choice"
