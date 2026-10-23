@@ -236,6 +236,19 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_empty tmp_refs
   end
 
+  # A caller block that raises (the record write) aborts the batch; no temp ref
+  # may survive, whatever the error class.
+  [Shotgun::Error.new("boom"), Errno::ENOSPC.new].each do |error|
+    define_method("test_raising_block_leaves_no_temp_refs_#{error.class.name.gsub("::", "_").downcase}") do
+      a = session("20260927-110000-aaaa", commits: 1)
+      b = session("20260927-100000-bbbb", commits: 1)
+      items, = prepare([a[:record], b[:record]])
+      assert_equal 2, tmp_refs.size
+      assert_raises(error.class) { Shotgun::Deliver.create_branches(@host, items) { |_i| raise error } }
+      assert_empty tmp_refs
+    end
+  end
+
   # N sessions of one repo, launched at once: ids, branches and volumes never
   # collide, and records written from many threads all survive.
   def test_concurrent_sessions_get_distinct_names_and_records

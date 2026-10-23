@@ -222,25 +222,24 @@ class Shotgun::Deliver
   # @raise [Shotgun::Error] after the loop, one line per item that failed
   def self.create_branches(repo_dir, items)
     failures = []
-    pending = items.dup
+    cleaned = 0
     items.each do |item|
-      pending.shift
       ref = "refs/heads/#{item.branch}"
       _out, err, status = Open3.capture3("git", "-C", repo_dir, "update-ref", ref, item.sha, "")
-      unless status.success? || ref_sha(repo_dir, ref) == item.sha
-        current = ref_sha(repo_dir, ref)
+      current = status.success? ? item.sha : ref_sha(repo_dir, ref)
+      landed = current == item.sha
+      unless landed
         failures << (current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{err.strip}")
-        delete_ref(repo_dir, item.tmp_ref)
-        next
       end
       delete_ref(repo_dir, item.tmp_ref)
-      yield item if block_given?
+      cleaned += 1
+      yield item if landed && block_given?
     end
     raise Shotgun::Error, failures.join("\nshotgun: ") unless failures.empty?
-  rescue Shotgun::Error
-    # a raising caller block (record write) aborts the rest; leave no temp refs
-    pending.each { |i| delete_ref(repo_dir, i.tmp_ref) }
-    raise
+  ensure
+    # any exception (a raising caller block such as the record write, or a
+    # non-Shotgun error) aborts the rest; leave no temp refs behind
+    items.drop(cleaned).each { |i| delete_ref(repo_dir, i.tmp_ref) }
   end
 
   # @param count [Integer] sessions with commits  @return [String]
