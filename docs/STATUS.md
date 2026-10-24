@@ -24,7 +24,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [recoverable session delivery](pitches/archive/recoverable-session-delivery.md) | ✅ completed 2026-10-23 | [slices/archive/recoverable-session-delivery/](slices/archive/recoverable-session-delivery/) |
 | [concurrent sessions on one repo](enhancements/archive/concurrent-sessions-on-one-repo.md) (enhancement) | ✅ completed 2026-10-23 | `deliver` lands each session independently; failures, unexpected errors and failed delivered-mark writes are reported per session |
 | [session id collision resistance](enhancements/archive/session-id-collision-resistance.md) (enhancement) | ✅ completed 2026-10-24 | session records are created exclusively; a clashing id is redrawn (format unchanged) |
-| [headless launch mode](enhancements/archive/headless-launch-mode.md) (enhancement) | ✅ completed 2026-10-24 (on `cycle/headless-launch-mode`, not yet landed on `master`) | `--headless` aborts with exit 75 and a JSON line instead of prompting; `--yolo` is rejected with it |
+| [headless launch mode](enhancements/archive/headless-launch-mode.md) (enhancement) | ✅ completed 2026-10-24 | `--headless` aborts with exit 75 and a JSON line instead of prompting; `--yolo` is rejected with it |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
@@ -47,7 +47,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 
 ## In-progress cycle
 
-- `cycle/headless-launch-mode` (headless launch mode): built and verified, awaiting the human landing on `master`.
+- None.
 
 ---
 
