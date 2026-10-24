@@ -343,7 +343,7 @@ module Shotgun
 
         _out, err, status = Open3.capture3(env.merge("RUBYOPT" => "-r#{patch}"), exe, "deliver", @repo)
         refute_equal 0, status.exitstatus
-        assert_match(/^shotgun: shotgun\/#{id} landed, but its session record could not be marked delivered: /, err)
+        assert_match(/^shotgun: session #{id}: shotgun\/#{id} landed, but its session record could not be marked delivered: /, err)
         assert_match(/boom/, err)
         assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}")
       ensure
