@@ -104,7 +104,7 @@ class Shotgun::CleanTest < Minitest::Test
       "removable (delivered, not running):",
       "    20260928-080000-kkkk  4 hours ago",
       "",
-      "undelivered — kept unless you run clean --all:",
+      "undelivered — kept unless you run clean --all (discarding may lose uncommitted work and undelivered commits):",
       "    20260928-070000-uuuu  5 hours ago",
       "",
       "running — never removed:",
@@ -179,6 +179,15 @@ class Shotgun::CleanTest < Minitest::Test
     assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new("yolo\n"), output: StringIO.new)
     # EOF (closed stdin) is a no, never a yes
     assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new(""), output: StringIO.new)
+  end
+
+  def test_confirm_names_lost_work_only_when_undelivered_sessions_are_at_stake
+    out = StringIO.new
+    assert_equal true, Shotgun::Clean.confirm(2, undelivered: 1, input: Tty.new("y\n"), output: out)
+    assert_match(/1 undelivered session: may lose uncommitted work and undelivered commits\)/, out.string)
+    plain = StringIO.new
+    Shotgun::Clean.confirm(2, input: Tty.new("n\n"), output: plain)
+    assert_equal "Remove 2 volumes? [y/N] ", plain.string
   end
 
   def test_confirm_asks_only_on_a_tty

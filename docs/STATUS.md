@@ -31,7 +31,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 - One-time approvals for capabilities beyond detection
 - `shotgun detect`, `shotgun run`, `shotgun deliver` CLI commands
 - Nested Podman in compose mode (no host socket)
-- `shotgun deliver` refuses the whole batch (exit 2) when any session has uncommitted changes
+- `shotgun deliver` holds back sessions with uncommitted changes or that can't be inspected while clean sessions deliver (exit 2 whenever anything is held back)
 - `.pi-sandbox` `image` key: run a named image instead of the default (pulled if missing, shown in the pre-launch summary)
 - `.pi-sandbox` `containerfile` key: build a per-repo image from a repo Containerfile, behind a per-repo approval that re-prompts (with a changed-instructions diff) when the file changes
 - `image` and `containerfile` are mutually exclusive; omitting both keeps the default image
@@ -43,7 +43,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 ## In-progress cycle
 
 - `concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): landed on `master` 2026-10-23 (`92aba6a`). `deliver` lands each session independently, so one conflicting or failing branch no longer blocks the rest (unexpected errors and failed delivered-mark writes are reported per session), with N=4 concurrency tests. Dirty-session batch blocking is unchanged (deliberate).
-- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): in progress since 2026-10-23, 3 slices in [slices/recoverable-session-delivery/](slices/recoverable-session-delivery/) (hold back dirty sessions per session, safe peek hint, clean warning wording). Builds on the concurrent-sessions cycle, now landed.
+- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): all 3 slices built, code-reviewed (3 rounds, blockers fixed) and merged on `cycle/recoverable-session-delivery`, awaiting human review and landing; the pitch stays in progress until then. Deferred review notes: launch notice still says "awaiting delivery" for held-back sessions; a dirty no-commit session can only be cleared by committing in its volume or `clean --all`; `prepare`/`preflight` cleanups.
 
 ---
 

@@ -75,7 +75,7 @@ module Shotgun
         removable (delivered, not running):
             20260928-080000-kkkk  just now
 
-        undelivered — kept unless you run clean --all:
+        undelivered — kept unless you run clean --all (discarding may lose uncommitted work and undelivered commits):
             20260928-070000-uuuu  just now
 
         running — never removed:
@@ -167,6 +167,25 @@ module Shotgun
       assert File.exist?(File.join(@shim, "volumes", volume("20260928-080000-kkkk"))),
              "the volume still exists after a no"
       assert_equal true, record("20260928-080000-kkkk")["delivered"]
+    end
+
+    def test_all_warns_about_uncommitted_work_and_deletes_nothing_without_a_terminal
+      session("20260928-070000-uuuu")
+
+      out, err, status = clean(@repo, "--all")
+      assert_equal 2, status.exitstatus, err
+      assert_match(/discarding may lose uncommitted work/, out)
+      assert_match(/nothing removed: no terminal/, err)
+      assert File.exist?(File.join(@shim, "volumes", volume("20260928-070000-uuuu"))), "nothing was deleted"
+    end
+
+    def test_all_confirm_names_uncommitted_work_on_a_terminal
+      session("20260928-070000-uuuu")
+
+      out, _err, status = pty_clean("n\n", "--all")
+      assert_equal 0, status.exitstatus
+      assert_match(/may lose uncommitted work and undelivered commits\)\? \[y\/N\]/, out)
+      assert_match(/kept 1 volume/, out)
     end
 
     def test_no_terminal_removes_nothing_and_exits_2
