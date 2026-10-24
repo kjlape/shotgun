@@ -130,11 +130,12 @@ class Shotgun::Plan
         "image: #{built_image} (built from #{override.containerfile})"
       end
 
-    pending = Shotgun::Session.pending_count(Shotgun::Session.dir(abs), running: running)
+    pending, held_back = Shotgun::Session.pending_counts(Shotgun::Session.dir(abs), running: running)
     summary = [
       "detected profile: #{profile}",
       *([image_line] if image_line),
       *([pending_notice(pending)] if pending > 0),
+      *([held_notice(held_back)] if held_back > 0),
       *extra_summary,
       *(if session
           ["read-only: #{abs} → /host",
@@ -161,5 +162,12 @@ class Shotgun::Plan
   # @param count [Integer] > 0  @return [String]
   def self.pending_notice(count)
     "#{count} completed session#{"s" unless count == 1} awaiting delivery — run `shotgun deliver`"
+  end
+
+  # Sessions `shotgun deliver` last held back. Worded so it promises nothing:
+  # deliver can't land them until the workspace is resolved.
+  # @param count [Integer] > 0  @return [String]
+  def self.held_notice(count)
+    "#{count} session#{"s" unless count == 1} held back by `shotgun deliver` (uncommitted or uninspectable work) — resolve in the workspace, then rerun it"
   end
 end

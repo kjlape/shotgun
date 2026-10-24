@@ -15,6 +15,7 @@ require "time"
 class Shotgun::Session
   DIR = File.join(".config", "shotgun", "sessions") # under $HOME; see Paths::PROTECTED_DIRS
   LABEL = "shotgun.session"
+  HELD_KEY = "held_back" # optional, additive: not in KEYS so old records stay readable
   KEYS = %w[id repo volume branch base started delivered].freeze
 
   # Not an authorship marker (see the pitch's No Gos): only a default so the
@@ -109,22 +110,50 @@ class Shotgun::Session
     records.reject { |r| r["delivered"] || running.include?(r["id"]) }
   end
 
-  # How many sessions the launch notice reports. Unlike deliver, a failed
-  # podman query means "say nothing" (0), not an error: the notice is a hint
-  # and must never block or break a launch. The session being launched isn't
-  # counted: its record is written after Plan.for.
+  # How many sessions the launch notice reports as awaiting delivery:
+  # ended, undelivered and not marked held back. See pending_counts.
+  # @param dir [String] Session.dir(repo)
+  # @param running [#call] returns running ids
+  # @return [Integer]
+  def self.pending_count(dir, running: -> { running_ids })
+    pending_counts(dir, running: running).first
+  end
+
+  # What the launch notice reports. Unlike deliver, a failed podman query
+  # means "say nothing" ([0, 0]), not an error: the notice is a hint and must
+  # never block or break a launch. The session being launched isn't counted:
+  # its record is written after Plan.for. Launch never inspects workspaces, so
+  # "held back" only means the record carries the marker `shotgun deliver`
+  # wrote the last time it held that session back (see mark_held).
   # @param dir [String] Session.dir(repo)
   # @param running [#call] returns running ids; called only when some record
   #   is undelivered, so repos without git sessions never shell out to podman
-  # @return [Integer] ended, undelivered sessions; 0 when dir is absent or
-  #   running raises Shotgun::Error
-  def self.pending_count(dir, running: -> { running_ids })
+  # @return [Array(Integer, Integer)] [awaiting delivery, held back by
+  #   deliver], ended sessions only; [0, 0] when dir is absent or running
+  #   raises Shotgun::Error
+  def self.pending_counts(dir, running: -> { running_ids })
     undelivered = all(dir).reject { |r| r["delivered"] }
-    return 0 if undelivered.empty?
+    return [0, 0] if undelivered.empty?
 
-    pending(undelivered, running: running.call).size
+    held, awaiting = pending(undelivered, running: running.call).partition { |r| r[HELD_KEY] }
+    [awaiting.size, held.size]
   rescue Shotgun::Error
-    0
+    [0, 0]
+  end
+
+  # The record as `shotgun deliver` leaves it for a session it holds back
+  # (dirty or uninspectable): a hint for the launch notice, not a verdict.
+  # Deliver re-inspects every pending session on each run regardless.
+  # @param record [Hash]  @return [Hash] a copy with the held-back marker set
+  def self.mark_held(record)
+    record.merge(HELD_KEY => true)
+  end
+
+  # Marks a record delivered and drops the held-back marker, which no longer
+  # applies.
+  # @param record [Hash]  @return [Hash] a copy
+  def self.mark_delivered(record)
+    record.reject { |k, _| k == HELD_KEY }.merge("delivered" => true)
   end
 
   # Ids of containers still carrying the session label. A session whose
