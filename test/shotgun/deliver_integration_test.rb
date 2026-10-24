@@ -1,3 +1,4 @@
+require "shellwords"
 require_relative "../integration_helper"
 require "open3"
 require "fileutils"
@@ -140,7 +141,12 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       assert_equal [
         *order.map { |id| "shotgun: warning: session #{id} has uncommitted changes; held back, not delivered." },
         "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
-      ], err.lines(chomp: true)
+      ], err.lines(chomp: true).grep_v(/\Ashotgun:   /)
+      # the printed peek command works against a real subuid-owned volume
+      peek = err.lines(chomp: true).grep(/\Ashotgun:   to look at it: /).first.sub(/\A.*look at it: /, "")
+      peek_out, peek_err, peek_status = Open3.capture3(*Shellwords.split(peek))
+      assert peek_status.success?, peek_err
+      assert_match(/unfinished\.txt|\.pi-sandbox/, peek_out)
       after = snapshot(dir)
       held = [dirty, dirty_none].map { |r| File.join(dir, "#{r["id"]}.json") }
       assert_equal records.slice(*held), after.slice(*held), "held-back records are untouched"
