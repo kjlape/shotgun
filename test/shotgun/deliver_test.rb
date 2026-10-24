@@ -1,6 +1,7 @@
 require_relative "../test_helper"
 require "minitest/mock"
 require "fileutils"
+require "json"
 require "open3"
 require "tmpdir"
 
@@ -319,14 +320,42 @@ class Shotgun::DeliverTest < Minitest::Test
       session(id, commits: 2)
     end
     records = sessions.map { |s| s[:record] }
-    results = Array.new(2) do
-      Thread.new do
-        items, = prepare(records)
-        landed = []
-        Shotgun::Deliver.create_branches(@host, items) { |i| landed << i.branch }
-        landed
+    # Real delivers are separate processes (temp refs are named <id>-<pid>), so
+    # fork; two threads in one process would share temp refs and race for real.
+    # A gate pipe releases both children together to force the overlap.
+    gate_r, gate_w = IO.pipe
+    workers = Array.new(2) do
+      out_r, out_w = IO.pipe
+      pid = fork do
+        gate_w.close
+        out_r.close
+        gate_r.read
+        begin
+          items, = prepare(records)
+          landed = []
+          Shotgun::Deliver.create_branches(@host, items) { |i| landed << i.branch }
+          out_w.write(JSON.generate("landed" => landed))
+        rescue Exception => e # rubocop:disable Lint/RescueException
+          out_w.write(JSON.generate("error" => "#{e.class}: #{e.message}"))
+        ensure
+          out_w.close
+          exit!(0) # skip minitest's at_exit in the child
+        end
       end
-    end.map(&:value)
+      out_w.close
+      [pid, out_r]
+    end
+    gate_r.close
+    gate_w.close
+    pids = workers.map(&:first)
+    assert_equal 2, pids.uniq.size
+    results = workers.map do |pid, out_r|
+      body = out_r.read
+      Process.wait(pid)
+      parsed = JSON.parse(body)
+      assert_nil parsed["error"], "a racing deliver failed"
+      parsed["landed"]
+    end
     assert_equal records.map { |r| r["branch"] }.sort, results.first.sort
     assert_equal records.map { |r| r["branch"] }.sort, results.last.sort
     assert_equal records.map { |r| "refs/heads/#{r["branch"]}" }.sort, shotgun_branches.sort
