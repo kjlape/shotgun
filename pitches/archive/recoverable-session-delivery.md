@@ -1,10 +1,10 @@
 ---
-status: in_progress
+status: completed
 pitched: 2026-10-23
 started: 2026-10-23
-completed: ~
+completed: 2026-10-23
 audited: ~
-slices: slices/recoverable-session-delivery/
+slices: slices/archive/recoverable-session-delivery/
 ---
 
 # Recoverable session delivery

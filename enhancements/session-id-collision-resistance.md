@@ -2,7 +2,7 @@
 
 **Priority:** P1 (concurrent supervisors launch many sessions per second; see [fleetd-integration-roadmap.md](fleetd-integration-roadmap.md)) · **Where:** `lib/shotgun/session.rb`
 
-**Scenario:** found while verifying [concurrent-sessions-on-one-repo](concurrent-sessions-on-one-repo.md). A session id is the launch second plus 16 random bits, so four launches in the same second collide about 1 in 10,000 times. A collision silently overwrites the first session's record and makes both share one volume and one `shotgun/<id>` branch name.
+**Scenario:** found while verifying [concurrent-sessions-on-one-repo](archive/concurrent-sessions-on-one-repo.md). A session id is the launch second plus 16 random bits, so four launches in the same second collide about 1 in 10,000 times. A collision silently overwrites the first session's record and makes both share one volume and one `shotgun/<id>` branch name.
 
 **Proposal:** make a collision impossible or loud:
 - Widen the random part, and update the documented id format wherever it is stated (README, ARCHITECTURE).
