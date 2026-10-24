@@ -1,6 +1,6 @@
 ---
 status: completed
-pitch: pitches/recoverable-session-delivery.md
+pitch: pitches/archive/recoverable-session-delivery.md
 cycle_started: 2026-10-23
 cycle_completed: 2026-10-23
 audited: 2026-10-23

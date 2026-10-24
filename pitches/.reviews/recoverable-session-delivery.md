@@ -1,5 +1,5 @@
 ---
-pitch: pitches/recoverable-session-delivery.md
+pitch: pitches/archive/recoverable-session-delivery.md
 pitch_sha256: 9cfa99320bd92b597910fe0b00c3335eb5d62de50ffacf807aa2620011e3c8a6
 verdict: ready_for_betting
 betting_decision: approved

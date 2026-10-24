@@ -21,6 +21,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [deliver uncommitted changes warning](pitches/archive/deliver-uncommitted-changes-warning.md) | ✅ completed 2026-10 | [slices/archive/deliver-uncommitted-changes-warning/](slices/archive/deliver-uncommitted-changes-warning/) |
 | [sandbox image config](pitches/archive/sandbox-image-config.md) | ✅ completed 2026-10-14 | [slices/archive/sandbox-image-config/](slices/archive/sandbox-image-config/) |
 | [herdr interface spike](pitches/archive/herdr-interface-spike.md) | ✅ completed 2026-10-23 (spike only, nothing shipped) | [slices/archive/herdr-interface-spike/](slices/archive/herdr-interface-spike/) |
+| [recoverable session delivery](pitches/archive/recoverable-session-delivery.md) | ✅ completed 2026-10-23 | [slices/archive/recoverable-session-delivery/](slices/archive/recoverable-session-delivery/) |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
@@ -42,20 +43,19 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 
 ## In-progress cycle
 
-- `concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): landed on `master` 2026-10-23 (`92aba6a`). `deliver` lands each session independently, so one conflicting or failing branch no longer blocks the rest (unexpected errors and failed delivered-mark writes are reported per session), with N=4 concurrency tests. Dirty-session batch blocking is unchanged (deliberate).
-- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): all 3 slices built, code-reviewed (3 rounds, blockers fixed) and merged on `cycle/recoverable-session-delivery`, awaiting human review and landing; the pitch stays in progress until then. Deferred review notes: launch notice still says "awaiting delivery" for held-back sessions; a dirty no-commit session can only be cleared by committing in its volume or `clean --all`; `prepare`/`preflight` cleanups.
+- `concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): landed on `master` 2026-10-23 (`92aba6a`). `deliver` lands each session independently, so one conflicting or failing branch no longer blocks the rest (unexpected errors and failed delivered-mark writes are reported per session), with N=4 concurrency tests. Dirty-session handling then changed in the recoverable-session-delivery cycle (held back per session).
 
 ---
 
 ## Open bugs (tracked in `bugs/`)
 
-None open. Fixed bugs are in `bugs/archive/`.
+- [launch-notice-counts-held-back-sessions](bugs/launch-notice-counts-held-back-sessions.md): low, the launch notice tells you to run `deliver` for sessions it holds back. Fixed bugs are in `bugs/archive/`.
 
 ---
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-None awaiting betting (recoverable-session-delivery moved to in progress).
+None awaiting betting.
 
 ---
 
