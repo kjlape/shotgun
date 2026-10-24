@@ -291,7 +291,7 @@ module Shotgun
             shotgun/#{first}  1 commit  "first work"
           delivered 1 branch to #{@repo}
       OUT
-      assert_match(/\Ashotgun: shotgun\/#{second} already exists/, err)
+      assert_match(/\Ashotgun: session #{second}: shotgun\/#{second} already exists/, err)
       refute_match(/delivery blocked/, err)
       assert_equal @base, rev(@repo, "shotgun/#{second}"), "a planted branch is never moved"
       assert_equal true, record(first)["delivered"]
@@ -315,7 +315,7 @@ module Shotgun
         assert_match(/delivered 2 branches to #{Regexp.escape(@repo)}$/, out)
         ids.each do |id|
           assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}")
-          assert_match(/^shotgun: shotgun\/#{id} landed, but its session record could not be marked delivered: /, err)
+          assert_match(/^shotgun: session #{id}: shotgun\/#{id} landed, but its session record could not be marked delivered: /, err)
           assert_equal false, record(id)["delivered"]
         end
         refute_match(/delivery blocked/, err)
@@ -341,7 +341,7 @@ module Shotgun
 
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus, err
-      assert_match(/\Ashotgun: shotgun\/#{ids[1]} already exists/, err)
+      assert_match(/\Ashotgun: session #{ids[1]}: shotgun\/#{ids[1]} already exists/, err)
       assert_equal [ids[0], ids[2], ids[3]].map { |id| "shotgun/#{id}" }, out.scan(%r{^    (shotgun/\S+)}).flatten
       assert_match(/delivered 3 branches to #{Regexp.escape(@repo)}$/, out)
       [ids[0], ids[2], ids[3]].each do |id|
@@ -405,7 +405,7 @@ module Shotgun
       refute_match(/[\e\a]/, err)
       lines = err.lines.map(&:chomp)
       assert_equal 1, lines.size, err
-      assert_match(/\Ashotgun: cannot create shotgun\/#{second}: .*evil \?\]0;pwned\? line one\?/, lines[0])
+      assert_match(/\Ashotgun: session #{second}: cannot create shotgun\/#{second}: .*evil \?\]0;pwned\? line one\?/, lines[0])
       assert_match(/line two/, lines[0])
     end
 

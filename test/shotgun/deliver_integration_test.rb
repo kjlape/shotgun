@@ -262,7 +262,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
 
       out, err, status = Open3.capture3(env, exe, "deliver", repo)
       assert_equal 2, status.exitstatus, out + err
-      assert_match(/\Ashotgun: shotgun\/#{ordered[1]} already exists/, err)
+      assert_match(/\Ashotgun: session #{ordered[1]}: shotgun\/#{ordered[1]} already exists/, err)
       landed = records.reject { |r| r["id"] == ordered[1] }
       landed.each do |r|
         subject, = Open3.capture2("git", "-C", repo, "log", "-1", "--format=%s", r["branch"])

@@ -256,7 +256,7 @@ module Shotgun
             begin
               Shotgun::Session.write(dir, item.record.merge("delivered" => true))
             rescue StandardError => e
-              unmarked << "#{item.branch} landed, but its session record could not be marked delivered: #{e.message}"
+              unmarked << Shotgun::Deliver.unmarked_line(item, e.message)
             end
             puts Shotgun::Deliver.line(item, width)
           end

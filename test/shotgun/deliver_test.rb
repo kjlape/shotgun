@@ -268,8 +268,16 @@ class Shotgun::DeliverTest < Minitest::Test
     err = assert_raises(Shotgun::Deliver::Failed) { Shotgun::Deliver.create_branches(@host, items) }
     assert_equal 2, err.failures.size
     err.failures.each { |f| refute_match(/\n/, f) }
-    assert_match(/\Acannot create shotgun\/20260927-110000-aaaa: /, err.failures[0])
-    assert_match(/\Acannot create shotgun\/20260927-100000-bbbb: /, err.failures[1])
+    assert_match(/\Asession 20260927-110000-aaaa: cannot create shotgun\/20260927-110000-aaaa: /, err.failures[0])
+    assert_match(/\Asession 20260927-100000-bbbb: cannot create shotgun\/20260927-100000-bbbb: /, err.failures[1])
+    assert_empty tmp_refs
+  end
+
+  def test_create_branches_removes_unlanded_temp_refs_even_when_block_raises
+    a = session("20260927-110000-aaaa", commits: 1)
+    b = session("20260927-100000-bbbb", commits: 1)
+    items, = prepare([a[:record], b[:record]])
+    assert_raises(RuntimeError) { Shotgun::Deliver.create_branches(@host, items.reverse) { raise "boom" } }
     assert_empty tmp_refs
   end
 
