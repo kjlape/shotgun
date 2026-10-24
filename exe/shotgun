@@ -237,7 +237,7 @@ module Shotgun
         items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures)
         empty.each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
         if items.empty?
-          raise Shotgun::Error, failures.join("\nshotgun: ") unless failures.empty?
+          raise Shotgun::Deliver::Failed, failures unless failures.empty?
 
           puts "nothing to deliver"
           return 0
@@ -251,11 +251,13 @@ module Shotgun
             Shotgun::Session.write(dir, item.record.merge("delivered" => true))
             puts Shotgun::Deliver.line(item, width)
           end
+        rescue Shotgun::Deliver::Failed => e
+          raise Shotgun::Deliver::Failed, [*failures, *e.failures]
         rescue Shotgun::Error => e
-          raise Shotgun::Error, [*failures, e.message].join("\nshotgun: ")
+          raise Shotgun::Deliver::Failed, [*failures, e.message]
         end
         # the rescue below prints the footer, then every failure line
-        raise Shotgun::Error, failures.join("\nshotgun: ") unless failures.empty?
+        raise Shotgun::Deliver::Failed, failures unless failures.empty?
 
         puts Shotgun::Deliver.footer(created, repo)
         0
@@ -265,7 +267,8 @@ module Shotgun
         2
       rescue Shotgun::Error => e
         puts Shotgun::Deliver.footer(created, repo) if created.positive?
-        warn "shotgun: #{e.message}"
+        failures = e.is_a?(Shotgun::Deliver::Failed) ? e.failures : [e.message]
+        Shotgun::Deliver.failure_lines(failures).each { |line| warn line }
         2
       end
     end

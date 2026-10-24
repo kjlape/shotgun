@@ -354,6 +354,35 @@ module Shotgun
       assert_equal true, record("20260927-084216-dddd")["delivered"]
     end
 
+    # A ref-write failure carries git/hook stderr (here multi-line, with a
+    # terminal escape): every failure is one sanitized "shotgun: " line that
+    # names its session's branch, after the footer.
+    def test_partial_failure_lines_are_single_line_and_sanitized
+      first = "20260927-084216-aaaa"
+      second = "20260927-084215-bbbb"
+      session(first, subjects: ["first work"])
+      session(second, subjects: ["second work"])
+      hook = File.join(@repo, ".git", "hooks", "reference-transaction")
+      File.write(hook, <<~'SH')
+        #!/bin/sh
+        [ "$1" = prepared ] || exit 0
+        if grep -q ' refs/heads/shotgun/20260927-084215-bbbb$'; then
+          printf 'evil \033]0;pwned\007 line one\nline two\n' >&2
+          exit 1
+        fi
+      SH
+      File.chmod(0o755, hook)
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/delivered 1 branch to/, out)
+      refute_match(/[\e\a]/, err)
+      lines = err.lines.map(&:chomp)
+      assert_equal 1, lines.size, err
+      assert_match(/\Ashotgun: cannot create shotgun\/#{second}: .*evil \?\]0;pwned\? line one\?/, lines[0])
+      assert_match(/line two/, lines[0])
+    end
+
     def test_deliver_ignores_yolo_and_rejects_extra_args
       out, err, status = Open3.capture3(env, exe, "--yolo", "deliver", "--yolo", @repo)
       assert_equal 0, status.exitstatus, err

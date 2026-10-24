@@ -225,6 +225,34 @@ class Shotgun::DeliverTest < Minitest::Test
                   "refs/shotgun-deliver/20260927-100000-cccc-#{Process.pid}"].sort, tmp_refs.sort
   end
 
+  # An error that isn't a Shotgun::Error (Integer(), Errno from Open3, ...)
+  # mid-batch must not strand the temp refs earlier sessions already made.
+  def test_prepare_leaves_no_temp_refs_on_a_non_shotgun_error
+    a = session("20260927-120000-aaaa", commits: 1)
+    b = session("20260927-110000-bbbb", commits: 1)
+    bad = b[:record].dup
+    bad.define_singleton_method(:[]) { |k| (k == "base") ? raise(ArgumentError, "boom") : super(k) }
+    assert_raises(ArgumentError) do
+      Shotgun::Deliver.prepare(@host, [a[:record], bad], mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: [])
+    end
+    assert_empty tmp_refs
+  end
+
+  def test_create_branches_raises_structured_single_line_failures
+    a = session("20260927-110000-aaaa", commits: 1)
+    b = session("20260927-100000-bbbb", commits: 1)
+    items, = prepare([a[:record], b[:record]])
+    hook = File.join(@host, ".git", "hooks", "reference-transaction")
+    File.write(hook, "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\ngrep -q ' refs/heads/' || exit 0\necho 'one\ntwo' >&2\nexit 1\n")
+    File.chmod(0o755, hook)
+    err = assert_raises(Shotgun::Deliver::Failed) { Shotgun::Deliver.create_branches(@host, items) }
+    assert_equal 2, err.failures.size
+    err.failures.each { |f| refute_match(/\n/, f) }
+    assert_match(/\Acannot create shotgun\/20260927-110000-aaaa: /, err.failures[0])
+    assert_match(/\Acannot create shotgun\/20260927-100000-bbbb: /, err.failures[1])
+    assert_empty tmp_refs
+  end
+
   def test_create_branch_is_atomic
     a = session("20260927-110000-aaaa", commits: 2)
     b = session("20260927-100000-bbbb", commits: 1)

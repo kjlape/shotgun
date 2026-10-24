@@ -50,6 +50,21 @@ class Shotgun::Deliver
     end
   end
 
+  # Raised when some sessions couldn't be delivered while others may have
+  # been: each failure is one already-sanitized, single-line string naming
+  # its session or branch (git stderr and ids are agent-influenced), for the
+  # caller to print as one "shotgun: " line apiece.
+  class Failed < Shotgun::Error
+    # @return [Array<String>] nonempty, one line per failure, in order
+    attr_reader :failures
+
+    # @param failures [Array<String>]
+    def initialize(failures)
+      @failures = failures
+      super(failures.join("; "))
+    end
+  end
+
   # Checks the git dir of an agent-written clone. The agent could make it
   # redirect a reader elsewhere on the host (a .git file or symlink,
   # commondir, objects/info/alternates, or a symlinked objects/, refs/ or
@@ -127,10 +142,11 @@ class Shotgun::Deliver
   # @raise [Shotgun::Error] naming the session whose fetch or branch check
   #   failed, only when failures is nil
   def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE, failures: nil)
-    sources = preflight(records, mountpoint: mountpoint, wrap: wrap)
     items = []
     empty = []
     made = []
+    done = false
+    sources = preflight(records, mountpoint: mountpoint, wrap: wrap)
     sources.each do |record, clone|
       id = record["id"]
       next empty << record unless clone
@@ -153,16 +169,20 @@ class Shotgun::Deliver
         end
         items << item
       rescue Shotgun::Error => e
-        raise Shotgun::Error, "session #{id}: #{e.message}" unless failures
+        line = "session #{printable(id.to_s)}: #{printable(e.message)}"
+        raise Shotgun::Error, line unless failures
 
-        failures << "session #{id}: #{e.message}"
+        failures << line
         delete_ref(repo_dir, made.delete(tmp)) if made.include?(tmp)
       end
     end
+    done = true
     [items, empty]
-  rescue Shotgun::Error
-    made&.each { |ref| delete_ref(repo_dir, ref) }
-    raise
+  ensure
+    # any exception (a Shotgun::Error with no `failures`, or Integer(),
+    # Errno from Open3, ...) leaves no temp refs behind; on success the
+    # items' refs stay for create_branches
+    made.each { |ref| delete_ref(repo_dir, ref) } unless done
   end
 
   # Resolves each record's volume once and checks every existing clone
@@ -229,7 +249,8 @@ class Shotgun::Deliver
   # @param repo_dir [String]  @param items [Array<Item>] from prepare
   # @yield [Item] after each branch is created, so the caller can mark and print it
   # @return [void]
-  # @raise [Shotgun::Error] after the loop, one line per item that failed
+  # @raise [Failed] after the loop, one single-line failure per item that
+  #   failed, each naming its branch
   def self.create_branches(repo_dir, items)
     failures = []
     cleaned = 0
@@ -239,18 +260,23 @@ class Shotgun::Deliver
       current = status.success? ? item.sha : ref_sha(repo_dir, ref)
       landed = current == item.sha
       unless landed
-        failures << (current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{err.strip}")
+        failures << (current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{printable(err.strip)}")
       end
       delete_ref(repo_dir, item.tmp_ref)
       cleaned += 1
       yield item if landed && block_given?
     end
-    raise Shotgun::Error, failures.join("\nshotgun: ") unless failures.empty?
+    raise Failed, failures unless failures.empty?
   ensure
     # any exception (a raising caller block such as the record write, or a
     # non-Shotgun error) aborts the rest; leave no temp refs behind
     items.drop(cleaned).each { |i| delete_ref(repo_dir, i.tmp_ref) }
   end
+
+  # @param failures [Array<String>] from prepare and Failed
+  # @return [Array<String>] one "shotgun: " stderr line per failure, with
+  #   terminal control characters (newlines included) replaced
+  def self.failure_lines(failures) = failures.map { |f| "shotgun: #{printable(f.to_s)}" }
 
   # @param count [Integer] sessions with commits  @return [String]
   def self.header(count)
