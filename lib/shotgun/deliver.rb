@@ -126,8 +126,12 @@ class Shotgun::Deliver
   # left checked out.
   # A session whose fetch, count or branch check fails is isolated: its temp
   # ref is removed and, when the caller passes `failures`, one
-  # "session <id>: <why>" line is appended and the rest still prepare, so one
-  # bad session never strands the others. Without `failures` the first such
+  # "session <id>: <why>" line is appended and the rest still prepare, so past
+  # preflight one bad session never strands the others. Preflight itself is
+  # deliberately all or nothing: a dirty or uninspectable session blocks the
+  # whole batch, because delivering the clean ones while one still holds work
+  # that commits alone wouldn't carry would hide that work behind a "delivered"
+  # mark. Without `failures` the first such
   # error removes every temp ref made so far and re-raises, so nothing is
   # delivered.
   # @param repo_dir [String] host repo

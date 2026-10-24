@@ -42,11 +42,17 @@ Deliver.prepare          phase 1, no branches:
   preflight              every session first: volume mountpoint (gone → no
                          check), check_clone, WorkspaceStatus.dirty?; any dirty
                          or uninspectable session raises Deliver::Blocked with
-                         one Problem each, before anything is fetched
+                         one Problem each, before anything is fetched; this
+                         blocks the whole batch by design (one dirty session
+                         holds back the clean ones too)
   per session            fetch clone HEAD into refs/shotgun-deliver/<id>-<pid>,
                          count base..HEAD (0 → empty; gone → empty), tip
-                         subject, refuse a shotgun/<id> elsewhere; any error
-                         removes the temp refs
+                         subject, refuse a shotgun/<id> elsewhere; with a
+                         `failures` collector a failing session is isolated
+                         (its temp ref removed, one line collected, the rest
+                         still prepare); without one the first error removes
+                         every temp ref and raises. Isolation applies only
+                         after preflight passes
   Blocked                CLI prints Deliver.blocked_lines, exits 2; no record
                          written, so every session stays pending
 empty sessions           marked delivered silently

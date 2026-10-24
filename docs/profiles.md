@@ -143,9 +143,11 @@ and never touches a running session. Delivery:
   clone's hooks, fsmonitor or upload-pack hook, and every fetched object is
   fsck-checked.
 - **fetches nothing from remotes** (submodule recursion is off).
-- **is all or nothing until branches start landing.** If any session is
-  dirty or can't be read, nothing is delivered; if creating a branch fails,
-  the branches already created are listed before the error.
+- **is all or nothing until the checks pass, then per session.** If any
+  session is dirty or can't be read, nothing is delivered. Once the checks
+  pass, a session whose fetch or branch creation fails is skipped and stays
+  pending while the others still land; every failure is listed together and
+  `shotgun deliver` exits 2.
 
 A session whose workspace is clean and that has no commits of its own is
 marked delivered without a word, as is one whose volume is gone. Delivery
