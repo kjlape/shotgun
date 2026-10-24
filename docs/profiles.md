@@ -339,6 +339,26 @@ without asking and saves nothing. The approval store is a protected path: no
 whitelist or repo may reach `~/.config/shotgun`. The same goes for
 `~/.config/herdr` and `~/.local/state/herdr`.
 
+### Headless launches
+
+`shotgun --headless <repo>` (or `shotgun run --headless <repo>`) is for a
+script, CI job or supervisor with nobody at the terminal. It never asks, even
+if a terminal is attached, and never defaults to yes:
+
+- A launch whose `.pi-sandbox` request is not already saved in
+  `~/.config/shotgun/approvals.json`, or whose detected profile widened since
+  the last launch, aborts before anything is built or started. It prints the
+  request, then one JSON line on stderr, and exits **75** (distinct from 2,
+  usage/refusal, and 3, launch failure):
+  `{"headless":"approval_required","reason":"request_not_approved"|"profile_change_not_approved","repo":"…","requests":["…"],"exit_code":75}`.
+- Only requests already recorded by an earlier interactive yes proceed, and
+  exactly as recorded: a headless launch saves no approval and records no
+  widened profile. A first launch or a narrowing change is still recorded
+  silently, since it grants nothing.
+- `--yolo` with `--headless` is rejected (exit 2). No flag, environment
+  variable or file an unattended caller can supply widens the sandbox:
+  widening stays a `[y/N]` on the host.
+
 ### Detected profile changes
 
 Detection reads files in the writable `/workspace` too, so the agent can

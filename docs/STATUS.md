@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-10-23
+**Last updated:** 2026-10-24
 
 ---
 
@@ -24,6 +24,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [recoverable session delivery](pitches/archive/recoverable-session-delivery.md) | ✅ completed 2026-10-23 | [slices/archive/recoverable-session-delivery/](slices/archive/recoverable-session-delivery/) |
 | [concurrent sessions on one repo](enhancements/archive/concurrent-sessions-on-one-repo.md) (enhancement) | ✅ completed 2026-10-23 | `deliver` lands each session independently; failures, unexpected errors and failed delivered-mark writes are reported per session |
 | [session id collision resistance](enhancements/archive/session-id-collision-resistance.md) (enhancement) | ✅ completed 2026-10-24 | session records are created exclusively; a clashing id is redrawn (format unchanged) |
+| [headless launch mode](enhancements/archive/headless-launch-mode.md) (enhancement) | ✅ completed 2026-10-24 (on `cycle/headless-launch-mode`, not yet landed on `master`) | `--headless` aborts with exit 75 and a JSON line instead of prompting; `--yolo` is rejected with it |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
@@ -35,6 +36,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 - `shotgun detect`, `shotgun run`, `shotgun deliver` CLI commands
 - Nested Podman in compose mode (no host socket)
 - `shotgun deliver` holds back sessions with uncommitted changes or that can't be inspected while clean sessions deliver (exit 2 whenever anything is held back)
+- `--headless` launches never prompt: anything needing approval aborts with exit 75 and a JSON reason on stderr
 - `.pi-sandbox` `image` key: run a named image instead of the default (pulled if missing, shown in the pre-launch summary)
 - `.pi-sandbox` `containerfile` key: build a per-repo image from a repo Containerfile, behind a per-repo approval that re-prompts (with a changed-instructions diff) when the file changes
 - `image` and `containerfile` are mutually exclusive; omitting both keeps the default image
@@ -45,13 +47,16 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 
 ## In-progress cycle
 
-- None.
+- `cycle/headless-launch-mode` (headless launch mode): built and verified, awaiting the human landing on `master`.
 
 ---
 
 ## Open bugs (tracked in `bugs/`)
 
-- [launch-notice-counts-held-back-sessions](bugs/launch-notice-counts-held-back-sessions.md): low, the launch notice tells you to run `deliver` for sessions it holds back. Fixed bugs are in `bugs/archive/`.
+- [launch-notice-counts-held-back-sessions](bugs/launch-notice-counts-held-back-sessions.md): low, the launch notice tells you to run `deliver` for sessions it holds back.
+- [supervisor-state-unreachable-repro](bugs/supervisor-state-unreachable-repro.md): low, no test proves a sandbox cannot reach a supervisor's state dir.
+
+Fixed bugs are in `bugs/archive/`.
 
 ---
 
@@ -72,7 +77,6 @@ None awaiting betting.
 ## Open enhancements (tracked in `enhancements/`)
 
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
-- [headless-launch-mode](enhancements/headless-launch-mode.md): P1, abort with a distinct exit code instead of prompting
 - [machine-readable-session-lifecycle](enhancements/machine-readable-session-lifecycle.md): P1, JSON launch output, session list/stop, stable exit codes
 - [session-volume-cleanup](enhancements/session-volume-cleanup.md): P2, prune ended sessions' volumes
 - [network-egress-policy](enhancements/network-egress-policy.md): P3, optional egress policy

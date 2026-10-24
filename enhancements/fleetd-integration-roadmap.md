@@ -23,7 +23,7 @@ Every item is ranked by how directly it moves a supervisor toward that sentence 
 
 | Tier | Item | File | Why it sits here |
 |---|---|---|---|
-| **P1: gets it working** | Headless launch mode (E1) | `headless-launch-mode.md` | Without it an unattended launch hangs on a prompt or defaults to yes. |
+| **P1: gets it working** | Headless launch mode (E1) | `archive/headless-launch-mode.md` (done) | Without it an unattended launch hangs on a prompt or defaults to yes. |
 | **P1** | Machine-readable session lifecycle (E2) | `machine-readable-session-lifecycle.md` | A supervisor can't tell sessions apart, stop one or read a result without it. |
 | **P1** | Concurrent sessions on one repo (E6) | `archive/concurrent-sessions-on-one-repo.md` (done) | "Several sandboxes" is the point. Mostly verification. |
 | **P2: keeps it running** | Session volume cleanup (E5) | `session-volume-cleanup.md` | Parallel use makes the existing leak (README limitation 6) grow. Not blocking. |
