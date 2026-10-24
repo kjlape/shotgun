@@ -103,7 +103,7 @@ class Shotgun::DeliverTest < Minitest::Test
     fetches = 0
     err = Shotgun::Deliver.stub(:fetch, ->(*) { fetches += 1 }) do
       assert_raises(Shotgun::Deliver::Blocked) do
-        Shotgun::Deliver.prepare(@host, records, mountpoint: mountpoint, wrap: [])
+        Shotgun::Deliver.prepare(@host, records, mountpoint: mountpoint, wrap: [], failures: [])
       end
     end
     assert_equal [[dirty[:record], :dirty, nil], [dirty_none[:record], :dirty, nil]],
@@ -137,7 +137,7 @@ class Shotgun::DeliverTest < Minitest::Test
     err = Shotgun::WorkspaceStatus.stub(:dirty?, ->(c, **kw) { inspected << c; real.call(c, **kw) }) do
       assert_raises(Shotgun::Deliver::Blocked) do
         Shotgun::Deliver.prepare(@host, [unsafe, corrupt, lookup, dirty, clean].map { |s| s[:record] },
-                                 mountpoint: mountpoint, wrap: [])
+                                 mountpoint: mountpoint, wrap: [], failures: [])
       end
     end
     assert_equal [[unsafe, :inspection_error], [corrupt, :inspection_error], [lookup, :inspection_error], [dirty, :dirty]]
@@ -232,15 +232,19 @@ class Shotgun::DeliverTest < Minitest::Test
     bad
   end
 
-  # An error that isn't a Shotgun::Error (Integer(), Errno from Open3, ...)
-  # without a failures collector must not strand the temp refs earlier
-  # sessions already made.
-  def test_prepare_leaves_no_temp_refs_on_a_non_shotgun_error
+  # An Errno from Open3 (podman unshare / sh not exec-able) or any other
+  # non-Shotgun error during preflight blocks that session instead of
+  # crashing the run.
+  def test_preflight_turns_non_shotgun_errors_into_inspection_problems
     a = session("20260927-120000-aaaa", commits: 1)
     b = session("20260927-110000-bbbb", commits: 1)
-    assert_raises(ArgumentError) do
-      Shotgun::Deliver.prepare(@host, [a[:record], bad_base(b)], mountpoint: ->(v) { @volumes[v] }, wrap: [])
+    calls = 0
+    flaky = ->(*) { (calls += 1) == 1 ? raise(Errno::ENOENT, "sh") : false }
+    err = Shotgun::WorkspaceStatus.stub(:dirty?, flaky) do
+      assert_raises(Shotgun::Deliver::Blocked) { prepare([a[:record], b[:record]]) }
     end
+    assert_equal [[a[:record], :inspection_error]], err.problems.map { |p| [p.record, p.kind] }
+    assert_match(/Errno::ENOENT/, err.problems.first.detail)
     assert_empty tmp_refs
   end
 
@@ -456,7 +460,11 @@ class Shotgun::DeliverTest < Minitest::Test
   end
 
   def prepare(records)
-    Shotgun::Deliver.prepare(@host, records, mountpoint: ->(v) { @volumes[v] }, wrap: [])
+    failures = []
+    result = Shotgun::Deliver.prepare(@host, records, mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: failures)
+    raise Shotgun::Error, failures.first unless failures.empty?
+
+    result
   end
 
   def commit(dir, message)

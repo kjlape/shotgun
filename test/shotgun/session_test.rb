@@ -118,7 +118,7 @@ class Shotgun::SessionTest < Minitest::Test
     running = %w[20260927-090000-ffff]
     eligible = Shotgun::Session.pending(Shotgun::Session.all(dir), running: running)
     assert_raises(Shotgun::Deliver::Blocked) do
-      Shotgun::Deliver.prepare(@repo, eligible, mountpoint: ->(v) { volumes[v] }, wrap: [])
+      Shotgun::Deliver.prepare(@repo, eligible, mountpoint: ->(v) { volumes[v] }, wrap: [], failures: [])
     end
 
     assert_equal snapshot, Dir.glob(File.join(dir, "*.json")).sort.to_h { |p| [p, File.binread(p)] }
