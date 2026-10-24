@@ -10,8 +10,8 @@ require "shellwords"
 # The session volume is agent-written, so host git touches it in exactly two
 # ways, both after check_clone has ruled out every way its git dir could
 # redirect host git to some other repo on the host: WorkspaceStatus reads it
-# through a disposable trusted git dir to refuse a batch with uncommitted
-# work, and `git fetch <clone>/.git` copies its HEAD into a temporary ref.
+# through a disposable trusted git dir to hold back a session with
+# uncommitted work, and `git fetch <clone>/.git` copies its HEAD into a temporary ref.
 # Every later step (counting, subject, branch creation) reads only objects
 # already in the host repo.
 #
@@ -30,25 +30,11 @@ class Shotgun::Deliver
     def branch = Shotgun::Session.branch(record["id"])
   end
 
-  # One reason a batch can't be delivered. kind: :dirty (the workspace has
+  # One reason a session is held back from delivery. kind: :dirty (the workspace has
   # uncommitted work; detail is nil) or :inspection_error (it couldn't be
   # checked reliably; detail says why). An inspection error is never a
   # finding of uncommitted work, and never a clean result either.
-  Problem = Struct.new(:record, :kind, :detail, keyword_init: true)
-
-  # Raised by prepare when any session in the batch is dirty or can't be
-  # inspected: nothing has been fetched, no record is returned as empty and
-  # no branch exists, so the whole batch stays pending.
-  class Blocked < Shotgun::Error
-    # @return [Array<Problem>] nonempty, in pending-record order
-    attr_reader :problems
-
-    # @param problems [Array<Problem>]
-    def initialize(problems)
-      @problems = problems
-      super("delivery blocked; no sessions were delivered")
-    end
-  end
+  Problem = Struct.new(:record, :kind, :detail, :mountpoint, keyword_init: true)
 
   # Raised when some sessions couldn't be delivered while others may have
   # been: each failure is one already-sanitized, single-line string naming
@@ -115,39 +101,52 @@ class Shotgun::Deliver
   end
 
   # Phase 1, touches no branch. First a preflight over every record: find
-  # the volume, check_clone, and refuse the whole batch if any workspace has
-  # uncommitted work or can't be checked (WorkspaceStatus, a trusted temp git dir that never runs
-  # the clone's config or hooks), so nothing is fetched, no record is
-  # returned as empty and no branch exists yet when a session still holds
-  # work that commits alone wouldn't carry. Then, per record in order: gone
-  # volume → empty, fetch the clone's HEAD into a temp ref, count base..HEAD
-  # (0 → empty), read the tip subject, and refuse if shotgun/<id> already
-  # exists somewhere else. HEAD is what counts, whatever branch the agent
-  # left checked out.
+  # the volume, check_clone, and ask WorkspaceStatus (a trusted temp git dir
+  # that never runs the clone's config or hooks) whether the workspace has
+  # uncommitted work. A session that is dirty or can't be checked is held
+  # back whole: it is never fetched, never returned as empty, and the caller
+  # never marks it delivered, so its record and storage stay as they were
+  # and it is reported again on every run. The others go on. Then, per clean
+  # record in order: gone volume → empty, fetch the clone's HEAD into a temp
+  # ref, count base..HEAD (0 → empty), read the tip subject, and refuse if
+  # shotgun/<id> already exists somewhere else. HEAD is what counts,
+  # whatever branch the agent left checked out.
   # A session whose fetch, count or branch check fails (or hits any other
   # StandardError, reported as "<Class>: <message>") is isolated: its temp
-  # ref is removed and one "session <id>: <why>" line is appended to `failures` and the rest still prepare, so past
-  # preflight one bad session never strands the others. Preflight itself is
-  # deliberately all or nothing: a dirty or uninspectable session blocks the
-  # whole batch, because delivering the clean ones while one still holds work
-  # that commits alone wouldn't carry would hide that work behind a "delivered"
-  # mark. Preflight errors of any kind (Errno from Open3 included) become
-  # inspection problems, so they block rather than crash.
+  # ref is removed and one "session <id>: <why>" line is appended to `failures` and the rest still prepare, so one
+  # bad session never strands the others.
+  # Preflight is per session too: a dirty or uninspectable session (an Errno
+  # from Open3 included, which becomes an inspection problem rather than a
+  # crash) is held back whole and collected in `held`; it is never fetched or
+  # marked delivered, and the clean ones still go on. Delivering them cannot
+  # hide the held work, because the held session keeps its record and storage.
+  # Without `held` the first such session raises, so it is never dropped
+  # silently. Any exception escaping the loop removes every temp ref made so far.
   # @param repo_dir [String] host repo
   # @param records [Array<Hash>] pending session records
   # @param mountpoint [#call] volume name → path or nil (default: podman)
   # @param wrap [Array<String>] command prefix that can read a volume
   # @param failures [Array<String>] collects per-session failure lines
   #   (the failed sessions stay pending)
+  # @param held [Array<Problem>, nil] collects one Problem per dirty or
+  #   uninspectable session, in record order (those stay pending); nil makes
+  #   the first one raise, since a held-back session must never be dropped
+  #   silently
   # @return [Array(Array<Item>, Array<Hash>)] [deliverable items, empty records]
-  # @raise [Blocked] listing every dirty or uninspectable session; nothing
-  #   was fetched
-  def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE, failures:)
+  # @raise [Shotgun::Error] naming the first held-back session, only when held
+  #   is nil
+  def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE, failures:, held: nil)
     items = []
     empty = []
     made = []
     done = false
-    sources = preflight(records, mountpoint: mountpoint, wrap: wrap)
+    sources, problems = preflight(records, mountpoint: mountpoint, wrap: wrap)
+    if held
+      held.concat(problems)
+    elsif (first = problems.first)
+      raise Shotgun::Error, "session #{printable(first.record["id"].to_s)}: " \
+                            "#{first.kind == :dirty ? "has uncommitted changes" : printable(first.detail.to_s)}; held back"
+    end
     sources.each do |record, clone|
       id = record["id"]
       next empty << record unless clone
@@ -191,55 +190,98 @@ class Shotgun::Deliver
   # so one run reports every session that needs attention; a clone that fails
   # check_clone is never handed to the inspector, and an inspection failure
   # is never taken for a clean (or a dirty) result.
-  # @return [Array<Array(Hash, String)>] [record, clone] pairs; clone is nil
-  #   when the volume is gone
-  # @raise [Blocked] with one Problem per dirty or uninspectable session, in
-  #   record order
+  # @return [Array(Array<Array(Hash, String)>, Array<Problem>)] the clean
+  #   [record, clone] pairs (clone is nil when the volume is gone), and one
+  #   Problem per dirty or uninspectable session, in record order
   def self.preflight(records, mountpoint:, wrap:)
     sources = []
     problems = []
     records.each do |record|
+      clone = nil
       clone = mountpoint.call(record.fetch("volume"))
       sources << [record, clone]
       next unless clone # positively gone: nothing left to deliver
 
       check_clone(clone, wrap: wrap)
-      problems << Problem.new(record: record, kind: :dirty) if Shotgun::WorkspaceStatus.dirty?(clone, wrap: wrap)
+      problems << Problem.new(record: record, kind: :dirty, mountpoint: clone) if Shotgun::WorkspaceStatus.dirty?(clone, wrap: wrap)
     rescue StandardError => e
-      # Errno from Open3 (podman/sh not exec-able) or an inspector bug must
-      # block this session, not crash the whole run
+      # not only Shotgun::Error: an Errno from Open3 (missing wrapper) or a
+      # KeyError from a corrupt record is about this one session, which is
+      # held back like any uninspectable one; the rest still deliver
       detail = e.is_a?(Shotgun::Error) ? e.message : "#{e.class}: #{e.message}"
-      problems << Problem.new(record: record, kind: :inspection_error, detail: detail)
+      problems << Problem.new(record: record, kind: :inspection_error, detail: detail, mountpoint: clone)
     end
-    raise Blocked.new(problems) unless problems.empty?
-
-    sources
+    sources.reject! { |record, _| problems.any? { |p| p.record.equal?(record) } }
+    [sources, problems]
   end
 
-  # @param blocked [Blocked] from prepare
-  # @return [Array<String>] the stderr lines for a refused batch, each with
-  #   the "shotgun: " prefix: one per problem, then the shared summary and
-  #   the guidance that fits. Session ids and error details are sanitized,
-  #   since both can carry agent-influenced text.
-  def self.blocked_lines(blocked)
-    lines = blocked.problems.map do |problem|
+  # @param problems [Array<Problem>] held-back sessions from prepare
+  # @return [Array<String>] the stderr lines for held-back sessions, each
+  #   with the "shotgun: " prefix: one per problem, in order, then the shared
+  #   summary; empty when nothing is held back. Session ids and error
+  #   details are sanitized, since both can carry agent-influenced text. A
+  #   failed inspection is worded apart from uncommitted work: it is never a
+  #   finding of either.
+  def self.held_back_lines(problems)
+    return [] if problems.empty?
+
+    shared = shared_lookup_failure(problems)
+    lines = problems.flat_map do |problem|
+      next [] if shared && shared[:members].any? { |m| m.equal?(problem) } && !problem.equal?(shared[:members].first)
+      next [shared[:line]] if shared && problem.equal?(shared[:members].first)
+
       id = printable(problem.record["id"].to_s)
-      if problem.kind == :dirty
-        "shotgun: warning: session #{id} has uncommitted changes; its work remains undelivered."
-      else
-        "shotgun: session #{id}: cannot inspect workspace: #{printable(problem.detail.to_s.strip)}"
-      end
+      head =
+        if problem.kind == :dirty
+          "shotgun: warning: session #{id} has uncommitted changes; held back, not delivered."
+        else
+          "shotgun: session #{id}: cannot inspect workspace: #{printable(problem.detail.to_s.strip)}; held back, not delivered."
+        end
+      [head, *peek_lines(problem.mountpoint)]
     end
-    kinds = blocked.problems.map(&:kind)
-    lines << "shotgun: delivery blocked; no sessions were delivered. Existing session storage has been kept."
-    lines << "shotgun: keep the session storage to preserve any remaining work; do not remove it yet."
-    if kinds.include?(:dirty)
-      lines << "shotgun: resolve the uncommitted work in the affected session workspaces, then rerun shotgun deliver."
-    end
-    if kinds.include?(:inspection_error)
-      lines << "shotgun: resolve the workspace inspection errors before retrying delivery."
-    end
-    lines
+    lines << "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
+  end
+
+  # When podman itself is missing or broken, the volume lookup fails the same
+  # way for every session; naming it once beats a wall of identical errors.
+  # Only when two or more sessions failed at the lookup (no mountpoint) with
+  # the same detail, ignoring their own volume name.
+  # @return [Hash, nil] :members (the problems) and :line, or nil
+  def self.shared_lookup_failure(problems)
+    failed = problems.select { |p| p.kind == :inspection_error && p.mountpoint.nil? }
+    detail = ->(p) { normalise_volume(p.detail.to_s.strip, p.record["volume"].to_s) }
+    return nil if failed.size < 2 || failed.map(&detail).uniq.size > 1
+
+    ids = failed.map { |p| printable(p.record["id"].to_s) }.join(", ")
+    { members: failed,
+      line: "shotgun: cannot inspect #{failed.size} sessions (#{ids}): #{printable(detail.call(failed.first))}; held back, not delivered." }
+  end
+
+  # Replaces the session's own volume name with "<volume>", only where it is
+  # a whole token (not inside a longer name or word).
+  def self.normalise_volume(text, volume)
+    return text if volume.empty?
+
+    text.gsub(/(?<![\w.-])#{Regexp.escape(volume)}(?![\w.-])/, "<volume>")
+  end
+
+  # Read-only way to look at a held-back workspace: only a listing, run under
+  # `podman unshare` because the files belong to the session's subuid, with
+  # `ls -b` escaping agent-chosen names. Reading file contents is deliberately
+  # not suggested: `cat` would print agent-written bytes (escape sequences)
+  # raw and follow symlinks. Git is never suggested either, since running it
+  # in an agent-written workspace would run the agent's config and hooks on
+  # the host. The path is shell-quoted and stripped of control characters.
+  # @param mountpoint [String, nil] the workspace path, nil when unknown
+  # @return [Array<String>] the "shotgun:   " detail lines for one session
+  def self.peek_lines(mountpoint)
+    return ["shotgun:   no way to look at it from here is available"] if mountpoint.nil? || mountpoint.empty?
+
+    path = printable(mountpoint)
+    [
+      "shotgun:   workspace: #{path}",
+      "shotgun:   to look at it: #{Shellwords.join(['podman', 'unshare', 'ls', '-lAb', '--', path])}"
+    ]
   end
 
   # Phase 2. Per item: `git update-ref refs/heads/shotgun/<id> <sha> ""`,
@@ -361,5 +403,5 @@ class Shotgun::Deliver
     out
   end
 
-  private_class_method :preflight, :commit_label, :printable, :fetch, :ref_sha, :delete_ref, :git
+  private_class_method :preflight, :commit_label, :shared_lookup_failure, :normalise_volume, :printable, :fetch, :ref_sha, :delete_ref, :git
 end

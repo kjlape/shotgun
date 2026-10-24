@@ -1,3 +1,4 @@
+require "shellwords"
 require_relative "../integration_helper"
 require "open3"
 require "fileutils"
@@ -118,9 +119,10 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
 
   # Three real sessions: clean (with ignored build output only), committed
   # plus an untracked file, and no commits with an unstaged edit. The batch is
-  # refused as a whole until the two workspaces are resolved inside their own
-  # volumes; then both commits land and the empty session finishes silently.
-  def test_dirty_volumes_block_the_batch_until_resolved
+  # held back (clean one delivers, exit 2) until the two workspaces are resolved
+  # inside their own volumes; then the dirty commit lands and the empty session
+  # finishes silently.
+  def test_dirty_volumes_are_held_back_until_resolved
     Dir.mktmpdir do |tmp|
       tmp = File.realpath(tmp)
       home, repo = git_repo(tmp)
@@ -135,15 +137,20 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
 
       out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 2, status.exitstatus, out + err
-      assert_equal "", out
+      assert_match(/^    #{Regexp.escape(clean["branch"])}  1 commit  "clean work"$/, out)
       assert_equal [
-        *order.map { |id| "shotgun: warning: session #{id} has uncommitted changes; its work remains undelivered." },
-        "shotgun: delivery blocked; no sessions were delivered. Existing session storage has been kept.",
-        "shotgun: keep the session storage to preserve any remaining work; do not remove it yet.",
-        "shotgun: resolve the uncommitted work in the affected session workspaces, then rerun shotgun deliver."
-      ], err.lines(chomp: true)
-      assert_equal records, snapshot(dir), "no record is marked delivered"
-      assert_equal host, host_state(repo), "no branch or temp ref is created"
+        *order.map { |id| "shotgun: warning: session #{id} has uncommitted changes; held back, not delivered." },
+        "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
+      ], err.lines(chomp: true).grep_v(/\Ashotgun:   /)
+      # the printed peek command works against a real subuid-owned volume
+      peek = err.lines(chomp: true).grep(/\Ashotgun:   to look at it: /).first.sub(/\A.*look at it: /, "")
+      peek_out, peek_err, peek_status = Open3.capture3(*Shellwords.split(peek))
+      assert peek_status.success?, peek_err
+      assert_match(/unfinished\.txt|\.pi-sandbox/, peek_out)
+      after = snapshot(dir)
+      held = [dirty, dirty_none].map { |r| File.join(dir, "#{r["id"]}.json") }
+      assert_equal records.slice(*held), after.slice(*held), "held-back records are untouched"
+      refute system("git", "-C", repo, "rev-parse", "--verify", "-q", dirty["branch"], out: File::NULL)
       [clean, dirty, dirty_none].each { |r| assert volume?(r), "#{r["id"]}'s volume is kept" }
 
       # trusted test code resolves the fixtures inside their volumes
@@ -153,9 +160,9 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 0, status.exitstatus, out + err
       assert_equal "", err
-      assert_match(/^    #{Regexp.escape(clean["branch"])}  1 commit  "clean work"$/, out)
+      refute_match(/clean work/, out)
       assert_match(/^    #{Regexp.escape(dirty["branch"])}  1 commit  "dirty work"$/, out)
-      assert_match(/delivered 2 branches to #{Regexp.escape(repo)}$/, out)
+      assert_match(/delivered 1 branch to #{Regexp.escape(repo)}$/, out)
       refute system("git", "-C", repo, "rev-parse", "--verify", "-q", dirty_none["branch"], out: File::NULL)
       assert_equal [true] * 3, Shotgun::Session.all(dir).map { |r| r["delivered"] }
       assert_equal host[0], host_state(repo)[0], "nothing is checked out"
@@ -199,13 +206,14 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
 
       out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 2, status.exitstatus, out + err
-      assert_equal "", out
+      assert_match(/#{Regexp.escape(hooked["branch"])}  1 commit  "hooked work"/, out)
       lines = err.lines(chomp: true)
-      assert_match(/\Ashotgun: session #{filtered["id"]}: cannot inspect workspace: .*unsupported \.git\/config setting/, lines[0])
-      assert_equal "shotgun: resolve the workspace inspection errors before retrying delivery.", lines.last
+      assert_match(/\Ashotgun: session #{filtered["id"]}: cannot inspect workspace: .*unsupported \.git\/config setting.*; held back, not delivered\.\z/, lines[0])
+      assert_equal "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them.", lines.last
       refute_match(/warning|#{hooked["id"]}/, err, "an ignored redirect is neither dirty nor an error")
       refute File.exist?(canary), "inspection ran the clone's config or hooks"
-      assert_equal records, snapshot(dir)
+      filtered_path = File.join(dir, "#{filtered["id"]}.json")
+      assert_equal records.slice(filtered_path), snapshot(dir).slice(filtered_path), "the held-back record is untouched"
       assert_equal bytes, metadata(hooked) + metadata(filtered), "inspection changed the clone's metadata"
 
       # the user drops the unsupported settings inside the session volume
@@ -215,8 +223,8 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
 
       out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 0, status.exitstatus, out + err
-      assert_match(/#{Regexp.escape(hooked["branch"])}  1 commit  "hooked work"/, out)
       assert_match(/#{Regexp.escape(filtered["branch"])}  1 commit  "filtered work"/, out)
+      refute_match(/hooked work/, out)
       refute File.exist?(canary), "deliver ran the clone's config or hooks"
       assert_owned(repo)
       assert volume?(hooked) && volume?(filtered), "volumes outlive delivery"

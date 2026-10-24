@@ -31,7 +31,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 - One-time approvals for capabilities beyond detection
 - `shotgun detect`, `shotgun run`, `shotgun deliver` CLI commands
 - Nested Podman in compose mode (no host socket)
-- `shotgun deliver` refuses the whole batch (exit 2) when any session has uncommitted changes
+- `shotgun deliver` holds back sessions with uncommitted changes or that can't be inspected while clean sessions deliver (exit 2 whenever anything is held back)
 - `.pi-sandbox` `image` key: run a named image instead of the default (pulled if missing, shown in the pre-launch summary)
 - `.pi-sandbox` `containerfile` key: build a per-repo image from a repo Containerfile, behind a per-repo approval that re-prompts (with a changed-instructions diff) when the file changes
 - `image` and `containerfile` are mutually exclusive; omitting both keeps the default image
@@ -42,7 +42,8 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 
 ## In-progress cycle
 
-- `cycle/concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): Builder branch `cycle/concurrent-sessions-verify-and-fix` is built and verified, awaiting merge into the cycle branch and human review. It makes `deliver` land each session independently, so one conflicting branch no longer blocks the rest, and adds N=4 concurrency tests. Dirty-session batch blocking is unchanged (deliberate).
+- `concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): landed on `master` 2026-10-23 (`92aba6a`). `deliver` lands each session independently, so one conflicting or failing branch no longer blocks the rest (unexpected errors and failed delivered-mark writes are reported per session), with N=4 concurrency tests. Dirty or uninspectable sessions are held back rather than blocking the batch (see recoverable-session-delivery).
+- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): all 3 slices built, code-reviewed (3 rounds, blockers fixed) and merged on `cycle/recoverable-session-delivery`, awaiting human review and landing; the pitch stays in progress until then. Deferred review notes: launch notice still says "awaiting delivery" for held-back sessions; a dirty no-commit session can only be cleared by committing in its volume or `clean --all`; `prepare`/`preflight` cleanups.
 
 ---
 
@@ -54,7 +55,7 @@ None open. Fixed bugs are in `bugs/archive/`.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): recover a session's work when delivery goes wrong (pitched 2026-10-23)
+None awaiting betting (recoverable-session-delivery moved to in progress).
 
 ---
 
@@ -69,7 +70,7 @@ None open. Fixed bugs are in `bugs/archive/`.
 ## Open enhancements (tracked in `enhancements/`)
 
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
-- [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md): P1, verify and fix several sessions on one repo (built on `cycle/concurrent-sessions`, awaiting merge)
+- [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md): P1, verify and fix several sessions on one repo (landed on `master` 2026-10-23)
 - [session-id-collision-resistance](enhancements/session-id-collision-resistance.md): P1, same-second launches can collide on session id (about 1 in 10,000 for four)
 - [headless-launch-mode](enhancements/headless-launch-mode.md): P1, abort with a distinct exit code instead of prompting
 - [machine-readable-session-lifecycle](enhancements/machine-readable-session-lifecycle.md): P1, JSON launch output, session list/stop, stable exit codes

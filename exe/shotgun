@@ -220,16 +220,17 @@ module Shotgun
     # deliver [<repo>]: lands every ended, undelivered git-mode session of the
     # repo as a shotgun/<id> branch (see Deliver). Never prompts, so --yolo
     # means nothing here and is dropped.
-    # @return [Integer] 0, or 2 when nothing (or only part) could be delivered,
-    #   including a batch refused because a session is dirty or uninspectable,
-    #   or a landed branch whose record could not be marked delivered (it is
-    #   reported as landed and the run continues)
+    # @return [Integer] 0, or 2 when anything was held back (a session that is
+    #   dirty or uninspectable stays pending, its record untouched, while the
+    #   clean ones deliver) or failed, including a landed branch whose record
+    #   could not be marked delivered (reported as landed; the run continues)
     def self.deliver(argv)
       argv = argv.reject { |a| a == "--yolo" }
       return usage_error("deliver takes at most one repo directory") if argv.size > 1
 
       repo = File.expand_path(argv.first || ".")
       created = 0
+      held = [] # dirty or uninspectable sessions: left pending, record untouched
       unmarked = [] # branches that landed but whose record write failed
       failures = [] # per-session prepare failures: those stay pending, the rest land
       # one failure report for every arm: footer for what landed, then the
@@ -244,13 +245,18 @@ module Shotgun
         dir = Shotgun::Session.dir(repo)
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
         pending = undelivered.empty? ? [] : Shotgun::Session.pending(undelivered, running: Shotgun::Session.running_ids)
-        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures)
+        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures, held: held)
         empty.each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
         if items.empty?
           return report.call([]) unless failures.empty?
 
-          puts "nothing to deliver"
-          return 0
+          # held-back sessions are reported (and exit 2)
+          if held.empty?
+            puts "nothing to deliver"
+            return 0
+          end
+
+          return 2
         end
 
         puts Shotgun::Deliver.header(items.size)
@@ -269,11 +275,7 @@ module Shotgun
         return report.call([]) unless failures.empty? && unmarked.empty?
 
         puts Shotgun::Deliver.footer(created, repo)
-        0
-      rescue Shotgun::Deliver::Blocked => e
-        # raised by prepare, before any record write or branch: no footer
-        Shotgun::Deliver.blocked_lines(e).each { |line| warn line }
-        2
+        held.empty? ? 0 : 2
       rescue Shotgun::Error => e
         report.call(e.respond_to?(:failures) ? e.failures : [e.message])
       rescue StandardError
@@ -281,6 +283,11 @@ module Shotgun
         # branches that landed without their record being marked
         Shotgun::Deliver.failure_lines(unmarked).each { |line| warn line }
         raise
+      ensure
+        # the one place held-back sessions are reported: after the footer and
+        # any failure lines, and even when an unexpected error escapes, so
+        # their peek hints are never lost
+        Shotgun::Deliver.held_back_lines(held).each { |line| warn line }
       end
     end
 
@@ -331,7 +338,8 @@ module Shotgun
       # above), so an unattended clean can only ever list
       return refused(candidates.size, "no terminal to confirm deletion on") unless $stdin.tty?
 
-      unless Shotgun::Clean.confirm(candidates.size)
+      undelivered = candidates.count { |record| !record["delivered"] }
+      unless Shotgun::Clean.confirm(candidates.size, undelivered: undelivered)
         puts "kept #{Shotgun::Clean.plural(candidates.size, "volume")}"
         return 0
       end

@@ -40,21 +40,21 @@ Paths.validate_repo
 Session.all → undelivered → Session.pending(running: Session.running_ids)
 Deliver.prepare          phase 1, no branches:
   preflight              every session first: volume mountpoint (gone → no
-                         check), check_clone, WorkspaceStatus.dirty?; any dirty
-                         or uninspectable session raises Deliver::Blocked with
-                         one Problem each, before anything is fetched; this
-                         blocks the whole batch by design (one dirty session
-                         holds back the clean ones too)
+                         check), check_clone, WorkspaceStatus.dirty?; a dirty
+                         or uninspectable session becomes a Problem in the
+                         caller's `held` collector and is held back whole
+                         (never fetched, never marked delivered); the clean
+                         ones go on
   per session            fetch clone HEAD into refs/shotgun-deliver/<id>-<pid>,
                          count base..HEAD (0 → empty; gone → empty), tip
                          subject, refuse a shotgun/<id> elsewhere; with a
                          `failures` collector a failing session is isolated
                          (its temp ref removed, one line collected, the rest
                          still prepare); without one the first error removes
-                         every temp ref and raises. Isolation applies only
-                         after preflight passes
-  Blocked                CLI prints Deliver.blocked_lines, exits 2; no record
-                         written, so every session stays pending
+                         every temp ref and raises
+  held back              CLI prints Deliver.held_back_lines after the footer
+                         and exits 2; their records are never written, so
+                         they stay pending
 empty sessions           marked delivered silently
 Deliver.create_branches  phase 2: update-ref shotgun/<id> <sha> "" (must not
                          exist); mark each record delivered as it lands; a
@@ -88,7 +88,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
 | `lib/shotgun/runner.rb` | spawns podman on the inherited TTY with a generated `--name shotgun-<hex>`; on SIGHUP/SIGTERM, or if podman dies from a signal, runs `podman stop` on that name so a closed terminal leaves no orphan (SIGKILL of shotgun cannot be caught); `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
 | `lib/shotgun/session.rb` | git mode (`git = true`): session ids, branch and volume names, host-side records under `~/.config/shotgun/sessions/`, pending/running sessions, the pre-agent clone script | changing git-mode sessions or delivery inputs |
-| `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, batch preflight (`Problem`, `Blocked`, `blocked_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
+| `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, per-session preflight (`Problem`, `held_back_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
 | `lib/shotgun/workspace_status.rb` | read-only uncommitted-work check of a session clone through a disposable trusted git dir, under `podman unshare` | changing what counts as uncommitted work |
 | `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
 | `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, `dev` user uid 65535 | changing the sandbox userland |
