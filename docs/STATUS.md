@@ -53,8 +53,10 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 
 ## Open bugs (tracked in `bugs/`)
 
-- [launch-notice-counts-held-back-sessions](bugs/launch-notice-counts-held-back-sessions.md): low, the launch notice tells you to run `deliver` for sessions it holds back. 
-- [supervisor-state-unreachable-repro](bugs/supervisor-state-unreachable-repro.md): low, no test proves a sandbox cannot reach a supervisor's state dir. Fixed bugs are in `bugs/archive/`.
+- [launch-notice-counts-held-back-sessions](bugs/launch-notice-counts-held-back-sessions.md): low, the launch notice tells you to run `deliver` for sessions it holds back.
+- [supervisor-state-unreachable-repro](bugs/supervisor-state-unreachable-repro.md): low, no test proves a sandbox cannot reach a supervisor's state dir.
+
+Fixed bugs are in `bugs/archive/`.
 
 ---
 
