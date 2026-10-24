@@ -325,6 +325,32 @@ module Shotgun
       end
     end
 
+    # Any exception out of the landing loop (here a RuntimeError from the
+    # printed line, standing in for EPIPE) still reports the branches that
+    # landed with their record unmarked, then propagates.
+    def test_unexpected_error_still_reports_landed_but_unmarked_branches
+      id = "20260927-084216-aaaa"
+      session(id, subjects: ["work"])
+      patch = File.join(@home, "boom.rb")
+      File.write(patch, <<~RUBY)
+        $LOAD_PATH.unshift(#{File.expand_path("../../lib", __dir__).inspect})
+        require "shotgun"
+        Shotgun::Deliver.singleton_class.prepend(Module.new { def line(*) = raise("boom") })
+      RUBY
+      File.chmod(0o500, @dir)
+      begin
+        skip "root ignores directory modes" if File.writable?(@dir)
+
+        _out, err, status = Open3.capture3(env.merge("RUBYOPT" => "-r#{patch}"), exe, "deliver", @repo)
+        refute_equal 0, status.exitstatus
+        assert_match(/^shotgun: shotgun\/#{id} landed, but its session record could not be marked delivered: /, err)
+        assert_match(/boom/, err)
+        assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}")
+      ensure
+        File.chmod(0o700, @dir)
+      end
+    end
+
     # A branch planted as the first one lands (a racing deliver, say) fails the
     # second session only; the two behind it must still land.
     def test_one_failed_branch_does_not_block_the_other_sessions
