@@ -44,13 +44,13 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 
 ## In-progress cycle
 
-- None.
+- Bug-fix cycle `cycle/launch-notice-held-back` (launch notice no longer tells you to `deliver` held-back sessions): fixed, verified, awaiting human landing on `master`.
 
 ---
 
 ## Open bugs (tracked in `bugs/`)
 
-- [launch-notice-counts-held-back-sessions](bugs/launch-notice-counts-held-back-sessions.md): low, the launch notice tells you to run `deliver` for sessions it holds back. Fixed bugs are in `bugs/archive/`.
+None open. Fixed bugs are in `bugs/archive/`.
 
 ---
 
