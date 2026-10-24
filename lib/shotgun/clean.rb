@@ -78,7 +78,7 @@ class Shotgun::Clean
              "#{plural(undelivered.size, "undelivered volume")}, " \
              "#{plural(running.size, "session")} still running"]
     section(lines, "removable (delivered, not running):", removable, now)
-    section(lines, "undelivered — kept unless you run clean --all:", undelivered, now)
+    section(lines, "undelivered — kept unless you run clean --all (discarding loses any uncommitted work and undelivered commits in them):", undelivered, now)
     section(lines, "running — never removed:", running, now)
     lines << "" << "already cleaned up: #{plural(gone.size, "volume")}" unless gone.empty?
     lines
@@ -130,12 +130,17 @@ class Shotgun::Clean
   # to output (stderr in the CLI, so stdout stays parseable). Nothing is
   # saved — deletion is per-run consent; --yolo never reaches here (the CLI
   # drops it before clean) and must never count as consent.
-  # @param count [Integer] volumes at stake  @param input, output [IO]
+  # When undelivered sessions are among the volumes, the question says that
+  # removing them loses their uncommitted work and undelivered commits.
+  # @param count [Integer] volumes at stake
+  # @param undelivered [Integer] how many of them are undelivered sessions
+  # @param input, output [IO]
   # @return [Boolean]
-  def self.confirm(count, input: $stdin, output: $stderr)
+  def self.confirm(count, undelivered: 0, input: $stdin, output: $stderr)
     return false unless input.tty?
 
-    output.print "Remove #{count} volume#{"s" unless count == 1}? [y/N] "
+    warning = undelivered.positive? ? " (#{plural(undelivered, "undelivered session")}: uncommitted work and undelivered commits in them will be lost)" : ""
+    output.print "Remove #{count} volume#{"s" unless count == 1}#{warning}? [y/N] "
     output.flush
     answer = input.gets.to_s.strip.downcase
     %w[y yes].include?(answer)

@@ -326,7 +326,8 @@ module Shotgun
       # above), so an unattended clean can only ever list
       return refused(candidates.size, "no terminal to confirm deletion on") unless $stdin.tty?
 
-      unless Shotgun::Clean.confirm(candidates.size)
+      undelivered = candidates.count { |record| !record["delivered"] }
+      unless Shotgun::Clean.confirm(candidates.size, undelivered: undelivered)
         puts "kept #{Shotgun::Clean.plural(candidates.size, "volume")}"
         return 0
       end

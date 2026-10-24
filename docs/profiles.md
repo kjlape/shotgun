@@ -128,6 +128,8 @@ and never touches a running session. Delivery:
   covers the session's top-level Git-visible workspace, not nested
   repositories, ignored files, other branches or unreachable history, and
   your own checkout's uncommitted changes never hold anything back.
+  Discarding a held-back session loses its uncommitted work and needs
+  `shotgun clean --all`.
 - **creates branches only.** It never moves an existing branch (a
   `shotgun/<id>` that already exists elsewhere is refused, not
   fast-forwarded), and never touches or checks out the branch you're on.
