@@ -111,7 +111,8 @@ class Shotgun::Deliver
   # ref, count base..HEAD (0 → empty), read the tip subject, and refuse if
   # shotgun/<id> already exists somewhere else. HEAD is what counts,
   # whatever branch the agent left checked out.
-  # A session whose fetch, count or branch check fails is isolated: its temp
+  # A session whose fetch, count or branch check fails (or hits any other
+  # StandardError, reported as "<Class>: <message>") is isolated: its temp
   # ref is removed and, when the caller passes `failures`, one
   # "session <id>: <why>" line is appended and the rest still prepare, so one
   # bad session never strands the others. Without `failures` the first such
@@ -164,8 +165,12 @@ class Shotgun::Deliver
           raise Shotgun::Error, "#{item.branch} already exists at #{existing[0, 12]}; not moving it"
         end
         items << item
-      rescue Shotgun::Error => e
-        line = "session #{printable(id.to_s)}: #{printable(e.message)}"
+      rescue StandardError => e
+        # not only Shotgun::Error: Integer() on odd git output or an Errno from
+        # Open3 must not take the other sessions down with this one
+        why = e.is_a?(Shotgun::Error) ? e.message : "#{e.class}: #{e.message}"
+        line = "session #{printable(id.to_s)}: #{printable(why)}"
+        raise e unless failures || e.is_a?(Shotgun::Error)
         raise Shotgun::Error, line unless failures
 
         failures << line

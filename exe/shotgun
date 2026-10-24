@@ -222,7 +222,8 @@ module Shotgun
     # means nothing here and is dropped.
     # @return [Integer] 0, or 2 when anything was held back (a session that is
     #   dirty or uninspectable stays pending, its record untouched, while the
-    #   clean ones deliver) or failed
+    #   clean ones deliver) or failed, including a landed branch whose record
+    #   could not be marked delivered (reported as landed; the run continues)
     def self.deliver(argv)
       argv = argv.reject { |a| a == "--yolo" }
       return usage_error("deliver takes at most one repo directory") if argv.size > 1
@@ -230,6 +231,7 @@ module Shotgun
       repo = File.expand_path(argv.first || ".")
       created = 0
       held = [] # dirty or uninspectable sessions: left pending, record untouched
+      unmarked = [] # branches that landed but whose record write failed
       begin
         Shotgun::Paths.validate_repo(repo)
         dir = Shotgun::Session.dir(repo)
@@ -256,15 +258,22 @@ module Shotgun
         begin
           Shotgun::Deliver.create_branches(repo, items) do |item|
             created += 1
-            Shotgun::Session.write(dir, item.record.merge("delivered" => true))
+            # the branch already landed: a failed mark must not abort the
+            # remaining sessions or pose as a failed delivery
+            begin
+              Shotgun::Session.write(dir, item.record.merge("delivered" => true))
+            rescue StandardError => e
+              unmarked << "#{item.branch} landed, but its session record could not be marked delivered: #{e.message}"
+            end
             puts Shotgun::Deliver.line(item, width)
           end
         rescue Shotgun::Deliver::Failed => e
-          raise Shotgun::Deliver::Failed, [*failures, *e.failures]
+          raise Shotgun::Deliver::Failed, [*failures, *e.failures, *unmarked]
         rescue Shotgun::Error => e
-          raise Shotgun::Deliver::Failed, [*failures, e.message]
+          raise Shotgun::Deliver::Failed, [*failures, e.message, *unmarked]
         end
         # the rescue below prints the footer, then every failure line
+        failures.concat(unmarked)
         raise Shotgun::Deliver::Failed, failures unless failures.empty?
 
         puts Shotgun::Deliver.footer(created, repo)
