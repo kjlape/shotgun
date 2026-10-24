@@ -233,7 +233,12 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       home, repo = git_repo(tmp)
       dir = Shotgun::Session.dir(repo, home: home)
       env = {"HOME" => home, **podman_engine_env}
+      # Starts are staggered past one second: ids are second-resolution plus 16
+      # random bits, so same-second launches could (rarely) collide, and equal
+      # "started" stamps would leave the newest-first order to a sort tie. The
+      # sessions still overlap, as each runs for several seconds.
       results = (1..4).map do |n|
+        sleep 1.1 if n > 1
         Thread.new do
           script = "git commit -q --allow-empty -m 'work #{n}'#{" && exit 3" if n == 4}"
           Open3.capture3(env, exe, "--yolo", repo, "sh", "-c", script)
@@ -249,7 +254,10 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       records.each { |r| assert volume?(r), "#{r["id"]} has its own volume" }
       assert_equal 1, records.map { |r| r["base"] }.uniq.size
 
-      ordered = records.map { |r| r["id"] } # delivery order: newest first
+      # delivery order is the records' own order (newest first), read back
+      # rather than assumed from launch order
+      ordered = records.map { |r| r["id"] }
+      assert_equal ordered, ordered.sort.reverse, "staggered starts order newest first"
       victim = records.find { |r| r["id"] == ordered[1] }
       hook = File.join(repo, ".git", "hooks", "reference-transaction")
       File.write(hook, <<~SH)
