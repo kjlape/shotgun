@@ -299,6 +299,116 @@ module Shotgun
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
     end
 
+    # A record write that fails after the branch landed must not abort the run
+    # or pose as a failed delivery: every branch lands and is listed, the footer
+    # counts them, and each unmarked record is reported as landed-but-pending.
+    def test_failed_delivered_mark_after_a_landed_branch_is_reported_distinctly
+      ids = %w[20260927-084216-aaaa 20260927-084215-bbbb]
+      ids.each { |id| session(id, subjects: ["work #{id}"]) }
+      File.chmod(0o500, @dir) # record writes (tmp file + rename) now fail
+      begin
+        skip "root ignores directory modes" if File.writable?(@dir)
+
+        out, err, status = deliver(@repo)
+        assert_equal 2, status.exitstatus, err
+        assert_equal ids.map { |id| "shotgun/#{id}" }, out.scan(%r{^    (shotgun/\S+)}).flatten
+        assert_match(/delivered 2 branches to #{Regexp.escape(@repo)}$/, out)
+        ids.each do |id|
+          assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}")
+          assert_match(/^shotgun: shotgun\/#{id} landed, but its session record could not be marked delivered: /, err)
+          assert_equal false, record(id)["delivered"]
+        end
+        refute_match(/delivery blocked/, err)
+        assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      ensure
+        File.chmod(0o700, @dir)
+      end
+    end
+
+    # A branch planted as the first one lands (a racing deliver, say) fails the
+    # second session only; the two behind it must still land.
+    def test_one_failed_branch_does_not_block_the_other_sessions
+      ids = %w[20260927-084219-aaaa 20260927-084218-bbbb 20260927-084217-cccc 20260927-084216-dddd]
+      ids.each { |id| session(id, subjects: ["work #{id}"]) }
+      hook = File.join(@repo, ".git", "hooks", "reference-transaction")
+      File.write(hook, <<~SH)
+        #!/bin/sh
+        [ "$1" = committed ] || exit 0
+        grep -q ' refs/heads/shotgun/#{ids[0]}$' || exit 0
+        git update-ref refs/heads/shotgun/#{ids[1]} #{@base}
+      SH
+      File.chmod(0o755, hook)
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/\Ashotgun: shotgun\/#{ids[1]} already exists/, err)
+      assert_equal [ids[0], ids[2], ids[3]].map { |id| "shotgun/#{id}" }, out.scan(%r{^    (shotgun/\S+)}).flatten
+      assert_match(/delivered 3 branches to #{Regexp.escape(@repo)}$/, out)
+      [ids[0], ids[2], ids[3]].each do |id|
+        assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}")
+        assert_equal true, record(id)["delivered"]
+      end
+      assert_equal @base, rev(@repo, "shotgun/#{ids[1]}"), "a planted branch is never moved"
+      assert_equal false, record(ids[1])["delivered"]
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+    end
+
+    # A branch planted at a different sha before deliver ever runs fails that
+    # session in prepare; the others must still land, on this run and the next.
+    def test_a_session_whose_branch_was_planted_does_not_strand_the_others
+      ids = %w[20260927-084219-aaaa 20260927-084218-bbbb 20260927-084217-cccc]
+      ids.each { |id| session(id, subjects: ["work #{id}"]) }
+      system("git", "-C", @repo, "branch", "shotgun/#{ids[0]}", @base, exception: true)
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/\Ashotgun: session #{ids[0]}: shotgun\/#{ids[0]} already exists/, err)
+      refute_match(/delivery blocked/, err)
+      assert_equal [ids[1], ids[2]].map { |id| "shotgun/#{id}" }, out.scan(%r{^    (shotgun/\S+)}).flatten
+      assert_match(/delivered 2 branches to #{Regexp.escape(@repo)}$/, out)
+      assert_equal @base, rev(@repo, "shotgun/#{ids[0]}"), "a planted branch is never moved"
+      assert_equal false, record(ids[0])["delivered"]
+      [ids[1], ids[2]].each { |id| assert_equal true, record(id)["delivered"] }
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+
+      # a new session after the bad one still lands; the bad one is reported again
+      session("20260927-084216-dddd", subjects: ["work d"])
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/session #{ids[0]}: .* already exists/, err)
+      assert_equal ["shotgun/20260927-084216-dddd"], out.scan(%r{^    (shotgun/\S+)}).flatten
+      assert_equal true, record("20260927-084216-dddd")["delivered"]
+    end
+
+    # A ref-write failure carries git/hook stderr (here multi-line, with a
+    # terminal escape): every failure is one sanitized "shotgun: " line that
+    # names its session's branch, after the footer.
+    def test_partial_failure_lines_are_single_line_and_sanitized
+      first = "20260927-084216-aaaa"
+      second = "20260927-084215-bbbb"
+      session(first, subjects: ["first work"])
+      session(second, subjects: ["second work"])
+      hook = File.join(@repo, ".git", "hooks", "reference-transaction")
+      File.write(hook, <<~'SH')
+        #!/bin/sh
+        [ "$1" = prepared ] || exit 0
+        if grep -q ' refs/heads/shotgun/20260927-084215-bbbb$'; then
+          printf 'evil \033]0;pwned\007 line one\nline two\n' >&2
+          exit 1
+        fi
+      SH
+      File.chmod(0o755, hook)
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/delivered 1 branch to/, out)
+      refute_match(/[\e\a]/, err)
+      lines = err.lines.map(&:chomp)
+      assert_equal 1, lines.size, err
+      assert_match(/\Ashotgun: cannot create shotgun\/#{second}: .*evil \?\]0;pwned\? line one\?/, lines[0])
+      assert_match(/line two/, lines[0])
+    end
+
     def test_deliver_ignores_yolo_and_rejects_extra_args
       out, err, status = Open3.capture3(env, exe, "--yolo", "deliver", "--yolo", @repo)
       assert_equal 0, status.exitstatus, err

@@ -1,6 +1,7 @@
 require_relative "../test_helper"
 require "minitest/mock"
 require "fileutils"
+require "json"
 require "open3"
 require "tmpdir"
 
@@ -208,6 +209,70 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_empty tmp_refs
   end
 
+  def test_prepare_isolates_a_session_whose_branch_exists_elsewhere
+    a = session("20260927-120000-aaaa", commits: 1)
+    b = session("20260927-110000-bbbb", commits: 1)
+    c = session("20260927-100000-cccc", commits: 1)
+    system("git", "-C", @host, "branch", "shotgun/20260927-120000-aaaa", @base, exception: true)
+
+    failures = []
+    items, empty = Shotgun::Deliver.prepare(@host, [a, b, c].map { |s| s[:record] },
+                                            mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: failures)
+    assert_equal %w[shotgun/20260927-110000-bbbb shotgun/20260927-100000-cccc], items.map(&:branch)
+    assert_empty empty
+    assert_equal 1, failures.size
+    assert_match(/\Asession 20260927-120000-aaaa: shotgun\/20260927-120000-aaaa already exists/, failures.first)
+    assert_equal ["refs/shotgun-deliver/20260927-110000-bbbb-#{Process.pid}",
+                  "refs/shotgun-deliver/20260927-100000-cccc-#{Process.pid}"].sort, tmp_refs.sort
+  end
+
+  def bad_base(session)
+    bad = session[:record].dup
+    bad.define_singleton_method(:[]) { |k| (k == "base") ? raise(ArgumentError, "boom") : super(k) }
+    bad
+  end
+
+  # An error that isn't a Shotgun::Error (Integer(), Errno from Open3, ...)
+  # without a failures collector must not strand the temp refs earlier
+  # sessions already made.
+  def test_prepare_leaves_no_temp_refs_on_a_non_shotgun_error
+    a = session("20260927-120000-aaaa", commits: 1)
+    b = session("20260927-110000-bbbb", commits: 1)
+    assert_raises(ArgumentError) do
+      Shotgun::Deliver.prepare(@host, [a[:record], bad_base(b)], mountpoint: ->(v) { @volumes[v] }, wrap: [])
+    end
+    assert_empty tmp_refs
+  end
+
+  # With a collector, an unexpected StandardError is that session's failure
+  # like a Shotgun::Error, and the other sessions still prepare.
+  def test_prepare_isolates_an_unexpected_error_in_one_session
+    a = session("20260927-120000-aaaa", commits: 1)
+    b = session("20260927-110000-bbbb", commits: 1)
+    c = session("20260927-100000-cccc", commits: 1)
+    failures = []
+    items, = Shotgun::Deliver.prepare(@host, [a[:record], bad_base(b), c[:record]],
+                                      mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: failures)
+    assert_equal %w[shotgun/20260927-120000-aaaa shotgun/20260927-100000-cccc], items.map(&:branch)
+    assert_equal ["session 20260927-110000-bbbb: ArgumentError: boom"], failures
+    assert_equal items.map(&:tmp_ref).sort, tmp_refs.sort
+  end
+
+  def test_create_branches_raises_structured_single_line_failures
+    a = session("20260927-110000-aaaa", commits: 1)
+    b = session("20260927-100000-bbbb", commits: 1)
+    items, = prepare([a[:record], b[:record]])
+    hook = File.join(@host, ".git", "hooks", "reference-transaction")
+    File.write(hook, "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\ngrep -q ' refs/heads/' || exit 0\necho 'one\ntwo' >&2\nexit 1\n")
+    File.chmod(0o755, hook)
+    err = assert_raises(Shotgun::Deliver::Failed) { Shotgun::Deliver.create_branches(@host, items) }
+    assert_equal 2, err.failures.size
+    err.failures.each { |f| refute_match(/\n/, f) }
+    assert_match(/\Acannot create shotgun\/20260927-110000-aaaa: /, err.failures[0])
+    assert_match(/\Acannot create shotgun\/20260927-100000-bbbb: /, err.failures[1])
+    assert_empty tmp_refs
+  end
+
   def test_create_branch_is_atomic
     a = session("20260927-110000-aaaa", commits: 2)
     b = session("20260927-100000-bbbb", commits: 1)
@@ -219,17 +284,101 @@ class Shotgun::DeliverTest < Minitest::Test
     system("git", "-C", @host, "update-ref", "refs/heads/shotgun/20260927-110000-aaaa", ancestor, exception: true)
     yielded = []
     err = assert_raises(Shotgun::Error) { Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i } }
-    assert_match(/already exists/, err.message)
-    assert_empty yielded
-    assert_equal ancestor, rev(@host, "shotgun/20260927-110000-aaaa")
-    assert_nil ref(@host, "refs/heads/shotgun/20260927-100000-bbbb")
+    assert_match(/shotgun\/20260927-110000-aaaa already exists/, err.message)
+    assert_equal ancestor, rev(@host, "shotgun/20260927-110000-aaaa"), "a planted branch is never moved"
+    # one session's failure doesn't stop the others from landing
+    assert_equal ["shotgun/20260927-100000-bbbb"], yielded.map(&:branch)
+    assert_equal items[1].sha, ref(@host, "refs/heads/shotgun/20260927-100000-bbbb")
     assert_empty tmp_refs
 
     # a branch already at <sha> (a concurrent deliver won) counts as delivered
+    yielded.clear
+    system("git", "-C", @host, "update-ref", "-d", "refs/heads/shotgun/20260927-100000-bbbb", exception: true)
     items, = prepare([b[:record]])
     system("git", "-C", @host, "update-ref", "refs/heads/shotgun/20260927-100000-bbbb", items.first.sha, exception: true)
     Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
     assert_equal items, yielded
+    assert_empty tmp_refs
+  end
+
+  # A caller block that raises (the record write) aborts the batch; no temp ref
+  # may survive, whatever the error class.
+  [Shotgun::Error.new("boom"), Errno::ENOSPC.new].each do |error|
+    define_method("test_raising_block_leaves_no_temp_refs_#{error.class.name.gsub("::", "_").downcase}") do
+      a = session("20260927-110000-aaaa", commits: 1)
+      b = session("20260927-100000-bbbb", commits: 1)
+      items, = prepare([a[:record], b[:record]])
+      assert_equal 2, tmp_refs.size
+      assert_raises(error.class) { Shotgun::Deliver.create_branches(@host, items) { |_i| raise error } }
+      assert_empty tmp_refs
+    end
+  end
+
+  # N sessions of one repo, launched at once: ids, branches and volumes never
+  # collide, and records written from many threads all survive.
+  def test_concurrent_sessions_get_distinct_names_and_records
+    time = Time.now
+    # the suffix is 16 random bits, so a same-second collision is possible
+    # (about 1e-4 for four launches); injected suffixes keep this deterministic
+    ids = %w[aaaa bbbb cccc dddd].map { |suffix| Thread.new { Shotgun::Session.id(time, suffix) } }.map(&:value)
+    assert_equal ids.size, ids.uniq.size, "same-second ids differ by their suffix"
+    records = ids.map { |id| Shotgun::Session.new_record(@host, id: id, base: @base) }
+    assert_equal 4, records.map { |r| r["branch"] }.uniq.size
+    assert_equal 4, records.map { |r| r["volume"] }.uniq.size
+    dir = File.join(@tmp, "sessions")
+    records.map { |r| Thread.new { Shotgun::Session.write(dir, r) } }.each(&:join)
+    assert_equal records.map { |r| r["id"] }.sort, Shotgun::Session.all(dir).map { |r| r["id"] }.sort
+    assert_empty Dir.glob(File.join(dir, "*.tmp"))
+  end
+
+  # Four sessions delivered in one batch, and the same batch delivered again by
+  # a racing second deliver: every branch lands exactly once, no temp refs
+  # survive, and the loser of each race counts the branch as delivered.
+  def test_concurrent_delivers_of_the_same_batch_converge
+    sessions = %w[20260927-110000-aaaa 20260927-110000-bbbb 20260927-110000-cccc 20260927-110000-dddd].map do |id|
+      session(id, commits: 2)
+    end
+    records = sessions.map { |s| s[:record] }
+    # Real delivers are separate processes (temp refs are named <id>-<pid>), so
+    # fork; two threads in one process would share temp refs and race for real.
+    # A gate pipe releases both children together to force the overlap.
+    gate_r, gate_w = IO.pipe
+    workers = Array.new(2) do
+      out_r, out_w = IO.pipe
+      pid = fork do
+        gate_w.close
+        out_r.close
+        gate_r.read
+        begin
+          items, = prepare(records)
+          landed = []
+          Shotgun::Deliver.create_branches(@host, items) { |i| landed << i.branch }
+          out_w.write(JSON.generate("landed" => landed))
+        rescue Exception => e # rubocop:disable Lint/RescueException
+          out_w.write(JSON.generate("error" => "#{e.class}: #{e.message}"))
+        ensure
+          out_w.close
+          exit!(0) # skip minitest's at_exit in the child
+        end
+      end
+      out_w.close
+      [pid, out_r]
+    end
+    gate_r.close
+    gate_w.close
+    pids = workers.map(&:first)
+    assert_equal 2, pids.uniq.size
+    results = workers.map do |pid, out_r|
+      body = out_r.read
+      Process.wait(pid)
+      parsed = JSON.parse(body)
+      assert_nil parsed["error"], "a racing deliver failed"
+      parsed["landed"]
+    end
+    assert_equal records.map { |r| r["branch"] }.sort, results.first.sort
+    assert_equal records.map { |r| r["branch"] }.sort, results.last.sort
+    assert_equal records.map { |r| "refs/heads/#{r["branch"]}" }.sort, shotgun_branches.sort
+    sessions.each { |s| assert_equal rev(s[:clone], "HEAD"), rev(@host, s[:record]["branch"]) }
     assert_empty tmp_refs
   end
 

@@ -221,32 +221,54 @@ module Shotgun
     # repo as a shotgun/<id> branch (see Deliver). Never prompts, so --yolo
     # means nothing here and is dropped.
     # @return [Integer] 0, or 2 when nothing (or only part) could be delivered,
-    #   including a batch refused because a session is dirty or uninspectable
+    #   including a batch refused because a session is dirty or uninspectable,
+    #   or a landed branch whose record could not be marked delivered (it is
+    #   reported as landed and the run continues)
     def self.deliver(argv)
       argv = argv.reject { |a| a == "--yolo" }
       return usage_error("deliver takes at most one repo directory") if argv.size > 1
 
       repo = File.expand_path(argv.first || ".")
       created = 0
+      unmarked = [] # branches that landed but whose record write failed
       begin
         Shotgun::Paths.validate_repo(repo)
         dir = Shotgun::Session.dir(repo)
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
         pending = undelivered.empty? ? [] : Shotgun::Session.pending(undelivered, running: Shotgun::Session.running_ids)
-        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending)
+        failures = [] # per-session prepare failures: those stay pending, the rest land
+        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures)
         empty.each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
         if items.empty?
+          raise Shotgun::Deliver::Failed, failures unless failures.empty?
+
           puts "nothing to deliver"
           return 0
         end
 
         puts Shotgun::Deliver.header(items.size)
         width = Shotgun::Deliver.width(items)
-        Shotgun::Deliver.create_branches(repo, items) do |item|
-          created += 1
-          Shotgun::Session.write(dir, item.record.merge("delivered" => true))
-          puts Shotgun::Deliver.line(item, width)
+        begin
+          Shotgun::Deliver.create_branches(repo, items) do |item|
+            created += 1
+            # the branch already landed: a failed mark must not abort the
+            # remaining sessions or pose as a failed delivery
+            begin
+              Shotgun::Session.write(dir, item.record.merge("delivered" => true))
+            rescue StandardError => e
+              unmarked << "#{item.branch} landed, but its session record could not be marked delivered: #{e.message}"
+            end
+            puts Shotgun::Deliver.line(item, width)
+          end
+        rescue Shotgun::Deliver::Failed => e
+          raise Shotgun::Deliver::Failed, [*failures, *e.failures, *unmarked]
+        rescue Shotgun::Error => e
+          raise Shotgun::Deliver::Failed, [*failures, e.message, *unmarked]
         end
+        # the rescue below prints the footer, then every failure line
+        failures.concat(unmarked)
+        raise Shotgun::Deliver::Failed, failures unless failures.empty?
+
         puts Shotgun::Deliver.footer(created, repo)
         0
       rescue Shotgun::Deliver::Blocked => e
@@ -255,7 +277,8 @@ module Shotgun
         2
       rescue Shotgun::Error => e
         puts Shotgun::Deliver.footer(created, repo) if created.positive?
-        warn "shotgun: #{e.message}"
+        failures = e.is_a?(Shotgun::Deliver::Failed) ? e.failures : [e.message]
+        Shotgun::Deliver.failure_lines(failures).each { |line| warn line }
         2
       end
     end

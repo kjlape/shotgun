@@ -50,6 +50,21 @@ class Shotgun::Deliver
     end
   end
 
+  # Raised when some sessions couldn't be delivered while others may have
+  # been: each failure is one already-sanitized, single-line string naming
+  # its session or branch (git stderr and ids are agent-influenced), for the
+  # caller to print as one "shotgun: " line apiece.
+  class Failed < Shotgun::Error
+    # @return [Array<String>] nonempty, one line per failure, in order
+    attr_reader :failures
+
+    # @param failures [Array<String>]
+    def initialize(failures)
+      @failures = failures
+      super(failures.join("; "))
+    end
+  end
+
   # Checks the git dir of an agent-written clone. The agent could make it
   # redirect a reader elsewhere on the host (a .git file or symlink,
   # commondir, objects/info/alternates, or a symlinked objects/, refs/ or
@@ -109,21 +124,34 @@ class Shotgun::Deliver
   # (0 → empty), read the tip subject, and refuse if shotgun/<id> already
   # exists somewhere else. HEAD is what counts, whatever branch the agent
   # left checked out.
-  # Any error removes every temp ref made so far and re-raises, so nothing is
+  # A session whose fetch, count or branch check fails (or hits any other
+  # StandardError, reported as "<Class>: <message>") is isolated: its temp
+  # ref is removed and, when the caller passes `failures`, one
+  # "session <id>: <why>" line is appended and the rest still prepare, so past
+  # preflight one bad session never strands the others. Preflight itself is
+  # deliberately all or nothing: a dirty or uninspectable session blocks the
+  # whole batch, because delivering the clean ones while one still holds work
+  # that commits alone wouldn't carry would hide that work behind a "delivered"
+  # mark. Without `failures` the first such
+  # error removes every temp ref made so far and re-raises, so nothing is
   # delivered.
   # @param repo_dir [String] host repo
   # @param records [Array<Hash>] pending session records
   # @param mountpoint [#call] volume name → path or nil (default: podman)
   # @param wrap [Array<String>] command prefix that can read a volume
+  # @param failures [Array<String>, nil] collects per-session failure lines
+  #   (the failed sessions stay pending); nil makes the first one raise
   # @return [Array(Array<Item>, Array<Hash>)] [deliverable items, empty records]
   # @raise [Blocked] listing every dirty or uninspectable session; nothing
   #   was fetched
-  # @raise [Shotgun::Error] naming the session whose fetch or branch check failed
-  def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE)
-    sources = preflight(records, mountpoint: mountpoint, wrap: wrap)
+  # @raise [Shotgun::Error] naming the session whose fetch or branch check
+  #   failed, only when failures is nil
+  def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE, failures: nil)
     items = []
     empty = []
     made = []
+    done = false
+    sources = preflight(records, mountpoint: mountpoint, wrap: wrap)
     sources.each do |record, clone|
       id = record["id"]
       next empty << record unless clone
@@ -145,14 +173,25 @@ class Shotgun::Deliver
           raise Shotgun::Error, "#{item.branch} already exists at #{existing[0, 12]}; not moving it"
         end
         items << item
-      rescue Shotgun::Error => e
-        raise Shotgun::Error, "session #{id}: #{e.message}"
+      rescue StandardError => e
+        # not only Shotgun::Error: Integer() on odd git output or an Errno from
+        # Open3 must not take the other sessions down with this one
+        why = e.is_a?(Shotgun::Error) ? e.message : "#{e.class}: #{e.message}"
+        line = "session #{printable(id.to_s)}: #{printable(why)}"
+        raise e unless failures || e.is_a?(Shotgun::Error)
+        raise Shotgun::Error, line unless failures
+
+        failures << line
+        delete_ref(repo_dir, made.delete(tmp)) if made.include?(tmp)
       end
     end
+    done = true
     [items, empty]
-  rescue Shotgun::Error
-    made&.each { |ref| delete_ref(repo_dir, ref) }
-    raise
+  ensure
+    # any exception (a Shotgun::Error with no `failures`, or Integer(),
+    # Errno from Open3, ...) leaves no temp refs behind; on success the
+    # items' refs stay for create_branches
+    made.each { |ref| delete_ref(repo_dir, ref) } unless done
   end
 
   # Resolves each record's volume once and checks every existing clone
@@ -212,29 +251,41 @@ class Shotgun::Deliver
   # where the empty old value means the ref must not exist, so creation is
   # atomic and never fast-forwards. A branch that already points at <sha> (a
   # concurrent deliver won) counts as delivered. Then the temp ref goes.
+  # Items are independent: one that can't land (a branch planted or moved
+  # since prepare, a ref write error) is skipped, its temp ref removed, and
+  # the rest still land, so one bad session never strands the others. All
+  # failures are reported together once every item has been tried.
   # @param repo_dir [String]  @param items [Array<Item>] from prepare
   # @yield [Item] after each branch is created, so the caller can mark and print it
   # @return [void]
-  # @raise [Shotgun::Error] on the first failure, after removing remaining temp refs
+  # @raise [Failed] after the loop, one single-line failure per item that
+  #   failed, each naming its branch
   def self.create_branches(repo_dir, items)
-    remaining = items.dup
-    until remaining.empty?
-      item = remaining.first
+    failures = []
+    cleaned = 0
+    items.each do |item|
       ref = "refs/heads/#{item.branch}"
       _out, err, status = Open3.capture3("git", "-C", repo_dir, "update-ref", ref, item.sha, "")
-      unless status.success? || ref_sha(repo_dir, ref) == item.sha
-        current = ref_sha(repo_dir, ref)
-        raise Shotgun::Error,
-              current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{err.strip}"
+      current = status.success? ? item.sha : ref_sha(repo_dir, ref)
+      landed = current == item.sha
+      unless landed
+        failures << (current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{printable(err.strip)}")
       end
       delete_ref(repo_dir, item.tmp_ref)
-      remaining.shift
-      yield item if block_given?
+      cleaned += 1
+      yield item if landed && block_given?
     end
-  rescue Shotgun::Error
-    remaining.each { |i| delete_ref(repo_dir, i.tmp_ref) }
-    raise
+    raise Failed, failures unless failures.empty?
+  ensure
+    # any exception (a raising caller block such as the record write, or a
+    # non-Shotgun error) aborts the rest; leave no temp refs behind
+    items.drop(cleaned).each { |i| delete_ref(repo_dir, i.tmp_ref) }
   end
+
+  # @param failures [Array<String>] from prepare and Failed
+  # @return [Array<String>] one "shotgun: " stderr line per failure, with
+  #   terminal control characters (newlines included) replaced
+  def self.failure_lines(failures) = failures.map { |f| "shotgun: #{printable(f.to_s)}" }
 
   # @param count [Integer] sessions with commits  @return [String]
   def self.header(count)
