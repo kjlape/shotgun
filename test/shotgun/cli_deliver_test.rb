@@ -377,6 +377,65 @@ module Shotgun
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
     end
 
+    # A record write that fails after the branch landed must not abort the run
+    # or pose as a failed delivery: every branch lands and is listed, the footer
+    # counts them, and each unmarked record is reported as landed-but-pending.
+    def test_failed_delivered_mark_after_a_landed_branch_is_reported_distinctly
+      ids = %w[20260927-084216-aaaa 20260927-084215-bbbb]
+      ids.each { |id| session(id, subjects: ["work #{id}"]) }
+      File.chmod(0o500, @dir) # record writes (tmp file + rename) now fail
+      begin
+        skip "root ignores directory modes" if File.writable?(@dir)
+
+        out, err, status = deliver(@repo)
+        assert_equal 2, status.exitstatus, err
+        assert_equal ids.map { |id| "shotgun/#{id}" }, out.scan(%r{^    (shotgun/\S+)}).flatten
+        assert_match(/delivered 2 branches to #{Regexp.escape(@repo)}$/, out)
+        ids.each do |id|
+          assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}")
+          assert_match(/^shotgun: shotgun\/#{id} landed, but its session record could not be marked delivered: /, err)
+          assert_equal false, record(id)["delivered"]
+        end
+        refute_match(/delivery blocked/, err)
+        assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      ensure
+        File.chmod(0o700, @dir)
+      end
+    end
+
+    # Only the first session's record write fails (a hook flips the records
+    # dir read-only as that branch lands and writable again as the next one
+    # does): the sessions behind it still deliver and are marked, and the one
+    # failure is reported with exit 2.
+    def test_one_failed_record_write_does_not_skip_the_other_clean_sessions
+      skip "root ignores directory modes" if Process.uid.zero?
+
+      first, second, = ids = %w[20260927-084216-aaaa 20260927-084215-bbbb 20260927-084214-cccc]
+      ids.each { |id| session(id, subjects: ["work #{id}"]) }
+      hook = File.join(@repo, ".git", "hooks", "reference-transaction")
+      File.write(hook, <<~SH)
+        #!/bin/sh
+        [ "$1" = committed ] || exit 0
+        refs=$(cat)
+        case "$refs" in *refs/heads/shotgun/#{first}*) chmod 500 '#{@dir}' ;; esac
+        case "$refs" in *refs/heads/shotgun/#{second}*) chmod 700 '#{@dir}' ;; esac
+        exit 0
+      SH
+      File.chmod(0o755, hook)
+      begin
+        out, err, status = deliver(@repo)
+        assert_equal 2, status.exitstatus, err
+        assert_equal ids.map { |id| "shotgun/#{id}" }, out.scan(%r{^    (shotgun/\S+)}).flatten
+        assert_match(/delivered 3 branches to #{Regexp.escape(@repo)}$/, out)
+        assert_equal [false, true, true], ids.map { |id| record(id)["delivered"] }
+        assert_equal 1, err.scan("could not be marked delivered").size
+        assert_match(/^shotgun: shotgun\/#{first} landed, but its session record could not be marked delivered: /, err)
+        ids.each { |id| assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}") }
+      ensure
+        File.chmod(0o700, @dir)
+      end
+    end
+
     # A branch planted as the first one lands (a racing deliver, say) fails the
     # second session only; the two behind it must still land.
     def test_one_failed_branch_does_not_block_the_other_sessions

@@ -262,17 +262,56 @@ class Shotgun::DeliverTest < Minitest::Test
                   "refs/shotgun-deliver/20260927-100000-cccc-#{Process.pid}"].sort, tmp_refs.sort
   end
 
+  def bad_base(session)
+    bad = session[:record].dup
+    bad.define_singleton_method(:[]) { |k| (k == "base") ? raise(ArgumentError, "boom") : super(k) }
+    bad
+  end
+
   # An error that isn't a Shotgun::Error (Integer(), Errno from Open3, ...)
-  # mid-batch must not strand the temp refs earlier sessions already made.
+  # without a failures collector must not strand the temp refs earlier
+  # sessions already made.
   def test_prepare_leaves_no_temp_refs_on_a_non_shotgun_error
     a = session("20260927-120000-aaaa", commits: 1)
     b = session("20260927-110000-bbbb", commits: 1)
-    bad = b[:record].dup
-    bad.define_singleton_method(:[]) { |k| (k == "base") ? raise(ArgumentError, "boom") : super(k) }
     assert_raises(ArgumentError) do
-      Shotgun::Deliver.prepare(@host, [a[:record], bad], mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: [])
+      Shotgun::Deliver.prepare(@host, [a[:record], bad_base(b)], mountpoint: ->(v) { @volumes[v] }, wrap: [])
     end
     assert_empty tmp_refs
+  end
+
+  # With a collector, an unexpected StandardError is that session's failure
+  # like a Shotgun::Error, and the other sessions still prepare.
+  def test_prepare_isolates_an_unexpected_error_in_one_session
+    a = session("20260927-120000-aaaa", commits: 1)
+    b = session("20260927-110000-bbbb", commits: 1)
+    c = session("20260927-100000-cccc", commits: 1)
+    failures = []
+    items, = Shotgun::Deliver.prepare(@host, [a[:record], bad_base(b), c[:record]],
+                                      mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: failures)
+    assert_equal %w[shotgun/20260927-120000-aaaa shotgun/20260927-100000-cccc], items.map(&:branch)
+    assert_equal ["session 20260927-110000-bbbb: ArgumentError: boom"], failures
+    assert_equal items.map(&:tmp_ref).sort, tmp_refs.sort
+  end
+
+  # The two isolation modes together: an unexpected error on one record is a
+  # failure line, a dirty one is held back, and the clean ones still prepare.
+  def test_prepare_isolates_an_unexpected_error_and_holds_back_a_dirty_session
+    a = session("20260927-120000-aaaa", commits: 1)
+    b = session("20260927-110000-bbbb", commits: 1)
+    dirty = session("20260927-100000-cccc", commits: 1)
+    c = session("20260927-090000-dddd", commits: 1)
+    File.write(File.join(dirty[:clone], "wip.txt"), "x")
+    failures = []
+    held = []
+    items, empty = Shotgun::Deliver.prepare(@host, [a[:record], bad_base(b), dirty[:record], c[:record]],
+                                            mountpoint: ->(v) { @volumes[v] }, wrap: [],
+                                            failures: failures, held: held)
+    assert_equal %w[shotgun/20260927-120000-aaaa shotgun/20260927-090000-dddd], items.map(&:branch)
+    assert_empty empty
+    assert_equal ["session 20260927-110000-bbbb: ArgumentError: boom"], failures
+    assert_equal [[dirty[:record], :dirty]], held.map { |p| [p.record, p.kind] }
+    assert_equal items.map(&:tmp_ref).sort, tmp_refs.sort
   end
 
   def test_create_branches_raises_structured_single_line_failures
