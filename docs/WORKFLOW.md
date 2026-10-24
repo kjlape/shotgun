@@ -14,7 +14,7 @@
 
 ```sh
 exe/shotgun detect <repo> [--paths]      # print the detected profile (and whitelisted paths)
-exe/shotgun [--yolo] <repo> [--] [cmd…]  # launch (default cmd: pi)
+exe/shotgun [--yolo|--headless] <repo> [--] [cmd…]  # launch (default cmd: pi)
 SHOTGUN_NO_LAUNCH=1 exe/shotgun <repo> sh # print summary + "would run: podman …" on stderr, no launch
 exe/shotgun deliver [<repo>]              # land ended git-mode sessions as shotgun/<id> branches
 ```
