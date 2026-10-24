@@ -237,6 +237,45 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal 3, Shotgun::Deliver.held_back_lines([same.first]).size
   end
 
+  def test_prepare_holds_back_a_session_whose_inspection_raises_an_unexpected_error
+    broken = session("20260927-140000-aaaa", commits: 1)
+    corrupt = session("20260927-130000-bbbb", commits: 1)
+    corrupt[:record].delete("volume")
+    clean = session("20260927-120000-cccc", commits: 1)
+    wrap_for = ->(c) { c == broken[:clone] ? ["/nonexistent/wrapper"] : [] }
+    held = []
+    real = Shotgun::Deliver.method(:check_clone)
+    items, = Shotgun::Deliver.stub(:check_clone, ->(c, wrap:) { real.call(c, wrap: wrap_for.call(c)) }) do
+      Shotgun::Deliver.prepare(@host, [broken, corrupt, clean].map { |s| s[:record] },
+                               mountpoint: ->(v) { @volumes[v] }, wrap: [], held: held)
+    end
+    assert_equal [clean[:record]], items.map(&:record)
+    assert_equal [broken[:record], corrupt[:record]], held.map(&:record)
+    assert_equal %i[inspection_error inspection_error], held.map(&:kind)
+    assert_match(/ENOENT/, held[0].detail)
+    assert_match(/KeyError/, held[1].detail)
+    assert_equal items.map(&:tmp_ref), tmp_refs
+  end
+
+  def test_held_back_lines_collapse_prefix_overlapping_volume_names_by_identity
+    lookup = lambda { |id, vol, why|
+      Shotgun::Deliver::Problem.new(record: { "id" => id, "volume" => vol }, kind: :inspection_error, detail: why)
+    }
+    summary = "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
+    short = lookup["a1", "vol-a", "podman volume inspect vol-a failed: boom"]
+    long = lookup["b2", "vol-ab", "podman volume inspect vol-ab failed: boom"]
+    assert_equal ["shotgun: cannot inspect 2 sessions (a1, b2): podman volume inspect <volume> failed: boom; held back, not delivered.", summary],
+                 Shotgun::Deliver.held_back_lines([short, long])
+    assert_equal ["shotgun: cannot inspect 2 sessions (b2, a1): podman volume inspect <volume> failed: boom; held back, not delivered.", summary],
+                 Shotgun::Deliver.held_back_lines([long, short])
+
+    # a volume name that is a prefix of podman's own words is replaced only as a whole token
+    a = lookup["a1", "fail", "podman volume inspect fail failed: boom"]
+    b = lookup["b2", "failed-2", "podman volume inspect failed-2 failed: boom"]
+    assert_equal ["shotgun: cannot inspect 2 sessions (a1, b2): podman volume inspect <volume> failed: boom; held back, not delivered.", summary],
+                 Shotgun::Deliver.held_back_lines([a, b])
+  end
+
   def test_a_held_back_record_classifies_as_undelivered
     dirty = session("20260927-110000-aaaa", commits: 1)
     File.write(File.join(dirty[:clone], "a.txt"), "x")

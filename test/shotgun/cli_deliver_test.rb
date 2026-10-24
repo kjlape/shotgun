@@ -3,6 +3,7 @@ require "open3"
 require "fileutils"
 require "json"
 require "tmpdir"
+require "rbconfig"
 
 module Shotgun
   # `shotgun deliver` end to end through the CLI, with podman replaced by a
@@ -98,6 +99,31 @@ module Shotgun
       assert_equal "nothing to deliver\n", out
       assert_equal [true, true], %w[20260927-084215-aaaa 20260927-084216-bbbb].map { |id| record(id)["delivered"] }
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/heads/shotgun", "refs/shotgun-deliver"], &:read)
+    end
+
+    def test_held_back_lines_print_once_when_a_later_step_raises_a_shotgun_error
+      dirty, gone = held_and_empty_sessions
+      File.chmod(0o555, @dir)
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, [out, err].join
+      assert_equal 1, err.scan("has uncommitted changes; held back").size, err
+      assert_equal 1, err.scan("held-back sessions keep their storage").size, err
+      assert_match(/\Ashotgun: cannot write session record/, err.lines.first)
+      assert_includes err, dirty
+      refute record(gone)["delivered"]
+    ensure
+      File.chmod(0o755, @dir)
+    end
+
+    def test_held_back_lines_still_print_when_a_later_step_raises_an_unexpected_error
+      held_and_empty_sessions
+      boom = "class << Shotgun::Session; def write(*) = raise(Errno::ENOSPC); end; load ARGV.shift"
+      _out, err, status = Open3.capture3(env, RbConfig.ruby, "-r#{File.expand_path("../../lib/shotgun", __dir__)}",
+                                         "-e", boom, exe, "deliver", @repo)
+      refute_equal 0, status.exitstatus
+      assert_equal 1, err.scan("has uncommitted changes; held back").size, err
+      assert_equal 1, err.scan("held-back sessions keep their storage").size, err
+      assert_match(/shotgun:   to look at it:/, err)
     end
 
     def test_poisoned_clone_is_held_back_while_the_clean_session_delivers
@@ -565,6 +591,18 @@ module Shotgun
 
     # The indented peek lines under each held-back session are covered by
     # test_a_held_back_session_gets_a_safe_peek_hint; other tests ignore them.
+    # one dirty session (held back) and one whose volume is gone (empty: its
+    # record gets rewritten); returns their ids
+    def held_and_empty_sessions
+      dirty = "20260927-084215-aaaa"
+      gone = "20260927-084216-bbbb"
+      session(dirty, subjects: ["work"])
+      File.write(File.join(clone(dirty), "wip.txt"), "x")
+      session(gone, subjects: [])
+      File.delete(File.join(@shim, "volumes", record(gone)["volume"]))
+      [dirty, gone]
+    end
+
     def without_peek(err) = err.lines.grep_v(/\Ashotgun:   /).join
 
     def clone(id)

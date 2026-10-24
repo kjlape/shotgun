@@ -249,7 +249,6 @@ module Shotgun
             return 0
           end
 
-          Shotgun::Deliver.held_back_lines(held).each { |line| warn line }
           return 2
         end
 
@@ -277,14 +276,17 @@ module Shotgun
         raise Shotgun::Deliver::Failed, failures unless failures.empty?
 
         puts Shotgun::Deliver.footer(created, repo)
-        Shotgun::Deliver.held_back_lines(held).each { |line| warn line }
         held.empty? ? 0 : 2
       rescue Shotgun::Error => e
         puts Shotgun::Deliver.footer(created, repo) if created.positive?
         failures = e.is_a?(Shotgun::Deliver::Failed) ? e.failures : [e.message]
         Shotgun::Deliver.failure_lines(failures).each { |line| warn line }
-        Shotgun::Deliver.held_back_lines(held).each { |line| warn line }
         2
+      ensure
+        # the one place held-back sessions are reported: after the footer and
+        # any failure lines, and even when an unexpected error escapes, so
+        # their peek hints are never lost
+        Shotgun::Deliver.held_back_lines(held).each { |line| warn line }
       end
     end
 
