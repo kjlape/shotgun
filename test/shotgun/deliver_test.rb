@@ -73,19 +73,22 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_empty tmp_refs
   end
 
-  def test_prepare_failure_leaves_no_trace
+  def test_prepare_holds_back_a_poisoned_clone_and_delivers_the_clean_one
     good = session("20260927-110000-aaaa", commits: 1)
     bad = session("20260927-100000-bbbb", commits: 1)
     File.write(File.join(bad[:clone], ".git", "commondir"), File.join(@host, ".git"))
 
-    err = assert_raises(Shotgun::Deliver::Blocked) { prepare([good[:record], bad[:record]]) }
-    assert_equal [[bad[:record], :inspection_error]], err.problems.map { |p| [p.record, p.kind] }
-    assert_match(/commondir/, err.problems.first.detail)
-    assert_empty tmp_refs
-    assert_empty shotgun_branches
+    held = []
+    items, empty = Shotgun::Deliver.prepare(@host, [good[:record], bad[:record]],
+                                            mountpoint: ->(v) { @volumes[v] }, wrap: [], held: held)
+    assert_equal [good[:record]], items.map(&:record)
+    assert_empty empty
+    assert_equal [[bad[:record], :inspection_error]], held.map { |p| [p.record, p.kind] }
+    assert_match(/commondir/, held.first.detail)
+    assert_equal items.map(&:tmp_ref), tmp_refs, "only the clean session was fetched"
   end
 
-  def test_prepare_refuses_a_dirty_batch_before_fetching
+  def test_prepare_holds_back_dirty_sessions_and_fetches_only_clean_ones
     clean = session("20260927-130000-aaaa", commits: 1)
     dirty = session("20260927-120000-bbbb", commits: 2)
     File.write(File.join(dirty[:clone], "unfinished.txt"), "x")
@@ -100,23 +103,24 @@ class Shotgun::DeliverTest < Minitest::Test
     lookups = Hash.new(0)
     mountpoint = ->(v) { lookups[v] += 1; @volumes[v] }
 
-    fetches = 0
-    err = Shotgun::Deliver.stub(:fetch, ->(*) { fetches += 1 }) do
-      assert_raises(Shotgun::Deliver::Blocked) do
-        Shotgun::Deliver.prepare(@host, records, mountpoint: mountpoint, wrap: [])
-      end
+    fetched = []
+    real = Shotgun::Deliver.method(:fetch)
+    held = []
+    items, empties = Shotgun::Deliver.stub(:fetch, ->(repo, clone, tmp, wrap) { fetched << clone; real.call(repo, clone, tmp, wrap) }) do
+      Shotgun::Deliver.prepare(@host, records, mountpoint: mountpoint, wrap: [], held: held)
     end
+    assert_equal [clean[:record]], items.map(&:record)
+    assert_equal [empty[:record], gone[:record]], empties
     assert_equal [[dirty[:record], :dirty, nil], [dirty_none[:record], :dirty, nil]],
-                 err.problems.map { |p| [p.record, p.kind, p.detail] }
-    assert_equal "delivery blocked; no sessions were delivered", err.message
-    assert_equal 0, fetches, "nothing is fetched while any session is dirty"
+                 held.map { |p| [p.record, p.kind, p.detail] }
+    assert_equal [clean[:clone], empty[:clone]], fetched, "dirty clones are never fetched"
     assert_equal [1] * 5, records.map { |r| lookups[r["volume"]] }, "each volume is looked up once"
     assert_equal before, records, "no record is changed"
-    assert_empty tmp_refs
+    assert_equal items.map(&:tmp_ref), tmp_refs
     assert_empty shotgun_branches
   end
 
-  def test_prepare_collects_every_independent_problem
+  def test_prepare_reports_every_independent_problem_in_record_order
     unsafe = session("20260927-140000-aaaa", commits: 1)
     File.write(File.join(unsafe[:clone], ".git", "commondir"), File.join(@host, ".git"))
     File.write(File.join(unsafe[:clone], "dirty-too.txt"), "x") # never inspected
@@ -134,61 +138,76 @@ class Shotgun::DeliverTest < Minitest::Test
 
     inspected = []
     real = Shotgun::WorkspaceStatus.method(:dirty?)
-    err = Shotgun::WorkspaceStatus.stub(:dirty?, ->(c, **kw) { inspected << c; real.call(c, **kw) }) do
-      assert_raises(Shotgun::Deliver::Blocked) do
-        Shotgun::Deliver.prepare(@host, [unsafe, corrupt, lookup, dirty, clean].map { |s| s[:record] },
-                                 mountpoint: mountpoint, wrap: [])
-      end
+    held = []
+    items, = Shotgun::WorkspaceStatus.stub(:dirty?, ->(c, **kw) { inspected << c; real.call(c, **kw) }) do
+      Shotgun::Deliver.prepare(@host, [unsafe, corrupt, lookup, dirty, clean].map { |s| s[:record] },
+                               mountpoint: mountpoint, wrap: [], held: held)
     end
+    assert_equal [clean[:record]], items.map(&:record)
     assert_equal [[unsafe, :inspection_error], [corrupt, :inspection_error], [lookup, :inspection_error], [dirty, :dirty]]
                    .map { |s, kind| [s[:record], kind] },
-                 err.problems.map { |p| [p.record, p.kind] }
-    details = err.problems.map(&:detail)
+                 held.map { |p| [p.record, p.kind] }
+    details = held.map(&:detail)
     assert_match(/commondir redirect/, details[0])
     assert_match(/cannot check the workspace for uncommitted changes/, details[1])
     assert_match(/boom/, details[2])
     assert_nil details[3]
     details.compact.each { |d| refute_match(/session 2026/, d, "the session id is added once, when rendered") }
     assert_equal [corrupt, dirty, clean].map { |s| s[:clone] }, inspected, "an unsafe clone is never inspected"
+    assert_equal items.map(&:tmp_ref), tmp_refs
+  end
+
+  def test_prepare_without_a_held_collector_raises_instead_of_dropping_a_session
+    dirty = session("20260927-110000-aaaa", commits: 1)
+    File.write(File.join(dirty[:clone], "a.txt"), "x")
+    err = assert_raises(Shotgun::Error) { prepare([dirty[:record]]) }
+    assert_match(/session 20260927-110000-aaaa: has uncommitted changes; held back/, err.message)
     assert_empty tmp_refs
   end
 
-  def test_prepare_refuses_an_existing_mountpoint_without_a_clone
+  def test_prepare_holds_back_an_existing_mountpoint_without_a_clone
     s = session("20260927-110000-aaaa", commits: 1)
     FileUtils.rm_rf(File.join(s[:clone], ".git"))
-    err = assert_raises(Shotgun::Deliver::Blocked) { prepare([s[:record]]) }
-    assert_equal [:inspection_error], err.problems.map(&:kind)
-    assert_match(/is missing/, err.problems.first.detail)
+    held = []
+    items, empty = Shotgun::Deliver.prepare(@host, [s[:record]], mountpoint: ->(v) { @volumes[v] }, wrap: [], held: held)
+    assert_empty items
+    assert_empty empty
+    assert_equal [:inspection_error], held.map(&:kind)
+    assert_match(/is missing/, held.first.detail)
   end
 
-  def test_blocked_lines
+  def test_held_back_lines
     rec = ->(id) { { "id" => id } }
     dirty = Shotgun::Deliver::Problem.new(record: rec["a1"], kind: :dirty)
     dirty2 = Shotgun::Deliver::Problem.new(record: rec["b2"], kind: :dirty)
     error = Shotgun::Deliver::Problem.new(record: rec["c\e[2J3"], kind: :inspection_error,
                                           detail: "git status failed: \e]0;pwned\a bad\nindex\n")
-    summary = [
-      "shotgun: delivery blocked; no sessions were delivered. Existing session storage has been kept.",
-      "shotgun: keep the session storage to preserve any remaining work; do not remove it yet."
-    ]
-    dirty_hint = "shotgun: resolve the uncommitted work in the affected session workspaces, then rerun shotgun deliver."
-    error_hint = "shotgun: resolve the workspace inspection errors before retrying delivery."
+    summary = "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
 
+    assert_empty Shotgun::Deliver.held_back_lines([])
     assert_equal [
-      "shotgun: warning: session a1 has uncommitted changes; its work remains undelivered.",
-      "shotgun: warning: session b2 has uncommitted changes; its work remains undelivered.",
-      *summary, dirty_hint
-    ], Shotgun::Deliver.blocked_lines(Shotgun::Deliver::Blocked.new([dirty, dirty2]))
+      "shotgun: warning: session a1 has uncommitted changes; held back, not delivered.",
+      "shotgun: warning: session b2 has uncommitted changes; held back, not delivered.",
+      summary
+    ], Shotgun::Deliver.held_back_lines([dirty, dirty2])
 
-    lines = Shotgun::Deliver.blocked_lines(Shotgun::Deliver::Blocked.new([error]))
-    assert_equal ["shotgun: session c?[2J3: cannot inspect workspace: git status failed: ?]0;pwned? bad?index", *summary, error_hint], lines
+    lines = Shotgun::Deliver.held_back_lines([error])
+    assert_equal ["shotgun: session c?[2J3: cannot inspect workspace: git status failed: ?]0;pwned? bad?index; held back, not delivered.",
+                  summary], lines
     lines.each { |l| refute_match(/[[:cntrl:]]/, l) }
     refute(lines.any? { |l| l.include?("warning") }, "an inspection failure is not a finding of uncommitted work")
 
-    mixed = Shotgun::Deliver.blocked_lines(Shotgun::Deliver::Blocked.new([error, dirty]))
-    assert_equal [lines.first, Shotgun::Deliver.blocked_lines(Shotgun::Deliver::Blocked.new([dirty])).first,
-                  *summary, dirty_hint, error_hint], mixed
-    assert_equal 1, mixed.count { |l| l.include?("delivery blocked") }
+    mixed = Shotgun::Deliver.held_back_lines([error, dirty])
+    assert_equal [lines.first, Shotgun::Deliver.held_back_lines([dirty]).first, summary], mixed
+  end
+
+  def test_a_held_back_record_classifies_as_undelivered
+    dirty = session("20260927-110000-aaaa", commits: 1)
+    File.write(File.join(dirty[:clone], "a.txt"), "x")
+    held = []
+    Shotgun::Deliver.prepare(@host, [dirty[:record]], mountpoint: ->(v) { @volumes[v] }, wrap: [], held: held)
+    buckets = Shotgun::Clean.classify(held.map(&:record), running: [], exists: ->(_) { true })
+    assert_equal [dirty[:record]], buckets["undelivered"]
   end
 
   def test_prepare_delivers_a_session_with_only_ignored_output
