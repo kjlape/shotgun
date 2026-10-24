@@ -231,16 +231,23 @@ module Shotgun
       repo = File.expand_path(argv.first || ".")
       created = 0
       unmarked = [] # branches that landed but whose record write failed
+      failures = [] # per-session prepare failures: those stay pending, the rest land
+      # one failure report for every arm: footer for what landed, then the
+      # prepare failures, the cause, and the landed-but-unmarked branches
+      report = lambda do |cause|
+        puts Shotgun::Deliver.footer(created, repo) if created.positive?
+        Shotgun::Deliver.failure_lines([*failures, *cause, *unmarked]).each { |line| warn line }
+        2
+      end
       begin
         Shotgun::Paths.validate_repo(repo)
         dir = Shotgun::Session.dir(repo)
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
         pending = undelivered.empty? ? [] : Shotgun::Session.pending(undelivered, running: Shotgun::Session.running_ids)
-        failures = [] # per-session prepare failures: those stay pending, the rest land
         items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures)
         empty.each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
         if items.empty?
-          raise Shotgun::Deliver::Failed, failures unless failures.empty?
+          return report.call([]) unless failures.empty?
 
           puts "nothing to deliver"
           return 0
@@ -248,26 +255,18 @@ module Shotgun
 
         puts Shotgun::Deliver.header(items.size)
         width = Shotgun::Deliver.width(items)
-        begin
-          Shotgun::Deliver.create_branches(repo, items) do |item|
-            created += 1
-            # the branch already landed: a failed mark must not abort the
-            # remaining sessions or pose as a failed delivery
-            begin
-              Shotgun::Session.write(dir, item.record.merge("delivered" => true))
-            rescue StandardError => e
-              unmarked << "#{item.branch} landed, but its session record could not be marked delivered: #{e.message}"
-            end
-            puts Shotgun::Deliver.line(item, width)
+        Shotgun::Deliver.create_branches(repo, items) do |item|
+          created += 1
+          # the branch already landed: a failed mark must not abort the
+          # remaining sessions or pose as a failed delivery
+          begin
+            Shotgun::Session.write(dir, item.record.merge("delivered" => true))
+          rescue StandardError => e
+            unmarked << "#{item.branch} landed, but its session record could not be marked delivered: #{e.message}"
           end
-        rescue Shotgun::Deliver::Failed => e
-          raise Shotgun::Deliver::Failed, [*failures, *e.failures, *unmarked]
-        rescue Shotgun::Error => e
-          raise Shotgun::Deliver::Failed, [*failures, e.message, *unmarked]
+          puts Shotgun::Deliver.line(item, width)
         end
-        # the rescue below prints the footer, then every failure line
-        failures.concat(unmarked)
-        raise Shotgun::Deliver::Failed, failures unless failures.empty?
+        return report.call([]) unless failures.empty? && unmarked.empty?
 
         puts Shotgun::Deliver.footer(created, repo)
         0
@@ -276,10 +275,12 @@ module Shotgun
         Shotgun::Deliver.blocked_lines(e).each { |line| warn line }
         2
       rescue Shotgun::Error => e
-        puts Shotgun::Deliver.footer(created, repo) if created.positive?
-        failures = e.is_a?(Shotgun::Deliver::Failed) ? e.failures : [e.message]
-        Shotgun::Deliver.failure_lines(failures).each { |line| warn line }
-        2
+        report.call(e.respond_to?(:failures) ? e.failures : [e.message])
+      rescue StandardError
+        # an unexpected error (a closed stdout, say) still must not hide
+        # branches that landed without their record being marked
+        Shotgun::Deliver.failure_lines(unmarked).each { |line| warn line }
+        raise
       end
     end
 
