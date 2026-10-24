@@ -70,7 +70,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 
 | File | Responsibility | Edit when… |
 |---|---|---|
-| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `--help`, default launch, `--yolo`, exit codes (2 usage/refusal/failed delivery, 3 launch failure) | adding flags or subcommands |
+| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `--help`, default launch, `--yolo`, `--headless`, exit codes (2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
 | `lib/shotgun.rb` | require list | adding a module |
 | `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
@@ -115,6 +115,10 @@ Tests pin argv shape, so check flag ordering when you change these.
 - `.pi-sandbox` lives in the writable workspace, so it's untrusted. Anything beyond detection goes through `Approval`.
 - Every path, including forwarded config and symlink targets, is checked with `Paths.home_exposure` and `Paths.protected_hit`.
 - UID 65535 has to match in three places: `Launch::AGENT_UID`, `ComposeLaunch::DEV_UID`, and the Containerfile — derived via `Images::UID`/`Images::GID` (which the scaffold also builds from). The comment block in `compose_launch.rb` explains why.
+- Headless launch (`--headless`) only ever aborts: `Approval.check(headless: true)` raises `ApprovalRequired` (exit 75, JSON reason on stderr) for anything that would prompt, never asks, and rejects `--yolo`.
+- Narrow-only remote control: anything a supervisor can ask of a running sandbox only reduces capability (stop, kill, drop to a less capable profile). No supported input adds paths, pins a more capable profile, enables git mode, or turns off approvals. Widening stays a local `[y/N]` on the host.
+- `.pi-sandbox` stays request-only: the agent can edit it, never grant. `deliver` stays human-initiated: no headless variant lands work on the host repo.
+- Anything a supervisor ships through the read-only config forward (hooks, extensions, skills) is not agent-editable but still advisory, since it runs inside the jail. Never forward credentials or host sockets this way.
 - Errors are raised as `Shotgun::Error` (`lib/shotgun/error.rb`). The CLI prints them as `shotgun: <msg>`.
 
 ## Other docs

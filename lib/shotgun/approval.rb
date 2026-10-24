@@ -182,6 +182,11 @@ class Shotgun::Approval
   # Approves request and change before launch: a saved approval for this
   # exact request, --yolo, or a y/N prompt on input (saved on yes). Never
   # prompts without a TTY.
+  # headless: never asks, TTY or not, and never defaults to yes. Whatever
+  # would have prompted raises ApprovalRequired; only a request already saved
+  # in the store (or nothing to approve) proceeds. Silent recordings (a first
+  # launch, a narrowing change) behave as usual — they grant nothing. --yolo
+  # is unavailable headless: the combination raises instead of approving.
   # An approved request (saved or answered here) covers the profile it
   # resolves to — its record holds that profile, and a profile change under
   # it already asks again — so a widening change is shown inside the request
@@ -193,24 +198,38 @@ class Shotgun::Approval
   # @param input [IO] where the answer is read; its tty? decides whether to ask
   # @param output [IO] where the request and prompt are written
   # @param store [String] approval store path
-  # @raise [Shotgun::Error] if the request or change is declined or cannot be asked about
-  def self.check(request, change: nil, yolo: false, input: $stdin, output: $stderr, store: store_path)
+  # @param headless [Boolean] abort instead of asking
+  # @raise [Shotgun::ApprovalRequired] headless and approval is needed
+  # @raise [Shotgun::Error] if the request or change is declined or cannot be asked about,
+  #   or yolo is combined with headless
+  def self.check(request, change: nil, yolo: false, headless: false, input: $stdin, output: $stderr, store: store_path)
+    raise Shotgun::Error, "--yolo cannot be combined with --headless" if yolo && headless
     return if yolo
 
     if request
       unless approved?(request, store)
         output.puts "shotgun: #{File.join(request.repo, Shotgun::Override::FILENAME)} asks for more than the detected default:"
         lines = [*(change.lines("profile since the last launch") if change&.wider?), *request.lines]
+        headless_abort(request.repo, "request_not_approved", lines) if headless
         ask(lines, "this request is not approved", "request not approved", input: input, output: output)
         save(request, store)
       end
     elsif change&.wider?
+      headless_abort(change.repo, "profile_change_not_approved", change.lines) if headless
       output.puts "shotgun: #{change.repo}: the detected profile widened since the last launch:"
       ask(change.lines, "this profile change is not approved", "profile change not approved",
           input: input, output: output)
     end
     record_profile(change.repo, change.to, store) if change
   end
+
+  # @raise [Shotgun::ApprovalRequired] always
+  def self.headless_abort(repo, reason, lines)
+    raise Shotgun::ApprovalRequired.new("not launching: approval required and running headless " \
+                                        "(approve it once interactively, then launch again)",
+                                        reason: reason, repo: repo, lines: lines)
+  end
+  private_class_method :headless_abort
 
   # Shows lines and reads a y/N answer.
   # @raise [Shotgun::Error] without a TTY, or on anything but yes

@@ -7,69 +7,86 @@ require_relative "../lib/shotgun"
 module Shotgun
   module CLI
     def self.dispatch(argv)
-      yolo = take_yolo(argv)
+      yolo, headless = take_flags(argv)
       command = argv.shift
       case command
       when "detect" then detect(argv)
-      when "run" then run_cmd(argv, yolo: yolo)
+      when "run" then run_cmd(argv, yolo: yolo, headless: headless)
       when "deliver" then deliver(argv)
       when "clean" then clean(argv)
       when "scaffold" then scaffold(argv)
       when "--help", "-h", "help" then help(argv)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
-        default_launch([command] + argv, yolo: yolo)
+        default_launch([command] + argv, yolo: yolo, headless: headless)
       end
     end
 
-    # Drops leading --yolo flags (approve .pi-sandbox requests and profile
-    # changes without asking).
+    # Drops leading --yolo (approve .pi-sandbox requests and profile changes
+    # without asking) and --headless (never ask: abort with exit 75 and a JSON
+    # reason when approval is needed) flags, in any order.
     # Flags go before the repo; everything after it belongs to the command.
-    def self.take_yolo(argv)
-      yolo = false
-      while argv.first == "--yolo"
-        argv.shift
-        yolo = true
+    # @return [Array(Boolean, Boolean)] yolo, headless
+    def self.take_flags(argv)
+      yolo = headless = false
+      while %w[--yolo --headless].include?(argv.first)
+        (argv.shift == "--yolo") ? yolo = true : headless = true
       end
-      yolo
+      [yolo, headless]
     end
 
     # [--yolo] <repo> [--] [args…]: everything after the repo is the command,
     # verbatim; an optional leading "--" is dropped (later ones belong to the command)
     def self.split_args(argv)
-      yolo = take_yolo(argv)
+      yolo, headless = take_flags(argv)
       repo_dir, *inner = argv
       inner.shift if inner.first == "--"
-      [repo_dir, inner, yolo]
+      [repo_dir, inner, yolo, headless]
     end
 
-    def self.default_launch(argv, yolo: false)
-      repo_dir, args, flag = split_args(argv)
-      repo_dir or return usage_error("shotgun requires a repo directory")
-      plan = plan_for(repo_dir, args) or return 2
-      approve(plan, yolo: yolo || flag) or return 2
-      plan.summary.each { |line| puts line }
-      launch_plan(plan)
+    def self.default_launch(argv, yolo: false, headless: false)
+      launch_command(argv, "shotgun", yolo: yolo, headless: headless)
     end
 
-    def self.run_cmd(argv, yolo: false)
-      repo_dir, args, flag = split_args(argv)
-      repo_dir or return usage_error("run requires a repo directory")
+    def self.run_cmd(argv, yolo: false, headless: false)
+      launch_command(argv, "run", yolo: yolo, headless: headless)
+    end
+
+    # Shared body of the default launch and `run`. --yolo with --headless is a
+    # usage error before anything is planned: headless means no one is there to
+    # have chosen to skip approval.
+    # @return [Integer] the exit status
+    def self.launch_command(argv, name, yolo:, headless:)
+      repo_dir, args, flag, headless_flag = split_args(argv)
+      yolo ||= flag
+      headless ||= headless_flag
+      return usage_error("--yolo cannot be combined with --headless") if yolo && headless
+
+      repo_dir or return usage_error("#{name} requires a repo directory")
       plan = plan_for(repo_dir, args) or return 2
-      approve(plan, yolo: yolo || flag) or return 2
+      code = approve(plan, yolo: yolo, headless: headless) and return code
       plan.summary.each { |line| puts line }
       launch_plan(plan)
     end
 
     # Asks the user to approve what .pi-sandbox requests and a widened
-    # detected profile (see Approval.check).
-    # @return [Boolean] false (after saying why) when the launch must not go ahead
-    def self.approve(plan, yolo:)
-      Shotgun::Approval.check(plan.request, change: plan.profile_change, yolo: yolo)
-      true
+    # detected profile (see Approval.check). Headless never asks: it prints the
+    # request, then one JSON line (see ApprovalRequired#to_json_line), and
+    # returns the dedicated exit code.
+    # @return [Integer, nil] nil to go ahead; otherwise the exit status (after
+    #   saying why): 75 headless-needs-approval, 2 declined or unaskable
+    def self.approve(plan, yolo:, headless: false)
+      Shotgun::Approval.check(plan.request, change: plan.profile_change, yolo: yolo, headless: headless)
+      nil
+    rescue Shotgun::ApprovalRequired => e
+      warn "shotgun: #{e.repo}: approval required:"
+      e.lines.each { |line| warn "  #{line}" }
+      warn "shotgun: #{e.message}"
+      warn e.to_json_line
+      Shotgun::ApprovalRequired::EXIT_CODE
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"
-      false
+      2
     end
 
     def self.detect(argv)
@@ -374,8 +391,8 @@ module Shotgun
 
     # One usage line, shared by --help and every usage error, so the two can
     # never drift apart.
-    USAGE = "shotgun [--yolo] <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
-            "shotgun run [--yolo] <repo> [--] [args…] | shotgun deliver [<repo>] | " \
+    USAGE = "shotgun [--yolo|--headless] <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
+            "shotgun run [--yolo|--headless] <repo> [--] [args…] | shotgun deliver [<repo>] | " \
             "shotgun clean [<repo>] [--all] | shotgun scaffold [--file <path>]"
 
     # --help/-h/help: prints the usage line (every subcommand with its

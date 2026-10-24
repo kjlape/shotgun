@@ -371,4 +371,35 @@ class Shotgun::ApprovalTest < Minitest::Test
     check_change("compose", input: tty("y\n"))
     assert_equal({"profile" => "repo", "paths" => [], "launched_profile" => "compose"}, stored)
   end
+
+  def headless(req, change: nil, yolo: false, input: StringIO.new("y\n"))
+    @output = StringIO.new
+    Shotgun::Approval.check(req, change: change, yolo: yolo, headless: true, input: input,
+                                 output: @output, store: @store)
+  end
+
+  def test_headless_aborts_an_unapproved_request_even_with_a_yes_waiting_on_a_tty
+    error = assert_raises(Shotgun::ApprovalRequired) { headless(request, input: tty("y\n")) }
+    assert_equal "request_not_approved", error.reason
+    assert_equal @repo, error.repo
+    assert_includes error.lines.join("\n"), "~/.bundle"
+    refute File.exist?(@store)
+  end
+
+  def test_headless_proceeds_on_a_saved_approval_and_on_no_request
+    Shotgun::Approval.save(request, @store)
+    headless(request)
+    headless(nil)
+  end
+
+  def test_headless_aborts_a_widened_profile_without_recording_it
+    launched("repo")
+    error = assert_raises(Shotgun::ApprovalRequired) { headless(nil, change: change("compose")) }
+    assert_equal "profile_change_not_approved", error.reason
+    assert_equal "repo", stored["launched_profile"]
+  end
+
+  def test_headless_rejects_yolo
+    assert_raises(Shotgun::Error) { headless(request, yolo: true) }
+  end
 end
