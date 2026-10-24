@@ -43,7 +43,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 ## In-progress cycle
 
 - `concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): landed on `master` 2026-10-23 (`92aba6a`). `deliver` lands each session independently, so one conflicting or failing branch no longer blocks the rest (unexpected errors and failed delivered-mark writes are reported per session), with N=4 concurrency tests. Dirty-session batch blocking is unchanged (deliberate).
-- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): in progress since 2026-10-23, 3 slices in [slices/recoverable-session-delivery/](slices/recoverable-session-delivery/) (hold back dirty sessions per session, safe peek hint, clean warning wording). Builds on the concurrent-sessions cycle, now landed.
+- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): all 3 slices built, reviewed (3 adverse-free review rounds) and merged on `cycle/recoverable-session-delivery`, awaiting human review and landing; the pitch stays in progress until then. Deferred review notes: launch notice still says "awaiting delivery" for held-back sessions; a dirty no-commit session can only be cleared by committing in its volume or `clean --all`; `prepare`/`preflight` cleanups.
 
 ---
 
