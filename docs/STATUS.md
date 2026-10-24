@@ -43,6 +43,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 ## In-progress cycle
 
 - `cycle/concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): Builder branch `cycle/concurrent-sessions-verify-and-fix` is built and verified, awaiting merge into the cycle branch and human review. It makes `deliver` land each session independently, so one conflicting branch no longer blocks the rest, and adds N=4 concurrency tests. Dirty-session batch blocking is unchanged (deliberate).
+- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): in progress since 2026-10-23, 3 slices in [slices/recoverable-session-delivery/](slices/recoverable-session-delivery/) (hold back dirty sessions per session, safe peek hint, clean warning wording). Builds on the concurrent-sessions cycle landing first.
 
 ---
 
@@ -54,7 +55,7 @@ None open. Fixed bugs are in `bugs/archive/`.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): recover a session's work when delivery goes wrong (pitched 2026-10-23)
+None awaiting betting (recoverable-session-delivery moved to in progress).
 
 ---
 

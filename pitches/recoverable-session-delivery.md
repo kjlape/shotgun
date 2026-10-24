@@ -1,109 +1,120 @@
 ---
-status: draft
-pitched: ~
-started: ~
+status: in_progress
+pitched: 2026-10-23
+started: 2026-10-23
 completed: ~
 audited: ~
-slices: ~
+slices: slices/recoverable-session-delivery/
 ---
 
 # Recoverable session delivery
 
-Sibling pitch: [recover-other-session-branches](recover-other-session-branches.md) covers work left on branches other than the one a session ended on. It builds on this one.
+Sibling pitch: [recover-other-session-branches](recover-other-session-branches.md) covers work left on branches other than the one a session ended on. It was written to build on a checkpoint-based version of this pitch and must be re-read against this smaller one before it is betted.
+
+## Executive Summary
+
+**Decision requested:** approve a quick, bounded change to `shotgun deliver`.
+**Expected outcome:** one session with stray uncommitted edits no longer holds back every finished, clean session, and the held-back one comes with a clear reason and a safe way to look at it.
+**Appetite:** a quickie, well under a cycle.
+**Principal risk:** this does nothing to make dirty work easier to *save*; if work is lost because agents leave it uncommitted, that is a separate, later bet.
 
 ## Problem
 
-When an agent finishes, I want its work to come back to my repo whether or not it remembered to commit. Today only commits on the branch the agent left checked out are delivered, and uncommitted edits are not.
+When several agent sessions end, I want the finished ones delivered to my repo in one `shotgun deliver`. Today, if any one session has uncommitted edits, delivery refuses the whole batch and delivers nothing. The refusal protects the dirty work from silent loss, which is right, but it also blocks every clean session beside it, and the message gives me no real way to see what the dirty session holds: its workspace is sealed session storage I cannot easily open from my machine.
 
-Delivery already refuses to proceed when a session has uncommitted edits (see the archived warning pitch). That stops silent loss, but it is a dead end. The warning tells me to "resolve the uncommitted work in the affected workspace", but the workspace is sealed session storage that I cannot easily open from my machine. So I have three bad choices: dig into storage by hand, leave the session pending forever, or discard it. Because a dirty session blocks the whole batch, one session with a stray edit also holds back every finished, clean session beside it.
+## Business Outcome and Evidence
 
-A session can also end half-done, in the middle of a merge, rebase or similar operation, and that state is easy to lose track of.
+The outcome is usable capacity: finished agent work reaches my repo without me hand-sorting which sessions are safe.
 
-The cleanup command can then remove an undelivered session's storage on request, which makes that missed work permanent.
+Chain: clean sessions deliver independently → one dirty session stops costing me the whole batch → I stop babysitting batches.
 
-The job: after a session ends, one `shotgun deliver` should preserve the work in its checked-out branch and workspace as a reviewable branch I can inspect, merge or throw away. It should not depend on agent cooperation, and I should be able to retry safely if it stops partway.
+| Claim | Status | Source and limits |
+|---|---|---|
+| A dirty or uninspectable session refuses the whole batch today. | Supported | Current delivery behavior and `docs/STATUS.md`. |
+| The workspace is hard to look at from the host. | Inferred | The pitch author's report and the current warning text; not measured. |
+| How often sessions end dirty, and whether work was ever lost. | Unknown | No count exists. The tool is new; accepted as unknown because the change is small and reversible. |
 
 ## Appetite
 
-One cycle. Scope is limited to the delivery flow for git-mode sessions: preserving uncommitted changes as a labeled checkpoint, reporting sessions that ended mid-operation, no longer letting a dirty session block the batch, making delivery retryable, and having the cleanup warning name uncommitted work. No new commands for browsing or restoring sessions beyond the branch delivery creates.
+A quickie: well under a cycle. Scope is limited to the delivery flow for git-mode sessions and the cleanup warning. No capture of uncommitted work, no new commands.
 
 ## Solution
 
-`shotgun deliver` keeps its role as the explicit, non-interactive way to collect ended sessions. Its promise changes from "collect the agent's commits" to "preserve the session's work". The same command still works unattended and needs no new flags for the common case.
+`shotgun deliver` keeps its role as the explicit, non-interactive way to collect ended sessions. One change: a session that cannot be delivered safely no longer stops the others.
 
-### What a delivered session contains
+### Clean sessions deliver; the rest are held back whole
 
-For each ended session, delivery creates the review branch it creates today, holding the agent's commit history as the agent wrote it. On top of that:
-
-- **Uncommitted changes become a checkpoint.** Staged and unstaged edits, deletions, and new files that are not ignored are captured as one extra commit at the tip of the review branch. Its message says plainly that it is an automatic checkpoint of unfinished work: not reviewed, not tested, not declared complete. It carries my own Git identity, unsigned; my signature is what will later mark work I have reviewed and approved, so an unsigned commit is by definition unreviewed. The agent's own commits stay untouched beneath it, so I can drop the checkpoint and keep the rest.
-- **Interrupted Git operations are reported, not hidden.** If the session ended in the middle of a merge, rebase or similar, delivery preserves what it can as part of the checkpoint and says that the work was left mid-operation. It does not try to finish the operation.
-
-Delivery never changes my checked-out branch, never moves a branch that already exists, and never pushes.
-
-### Output
-
-A session that carried more than commits says so, so I know what I am looking at:
+A session that has uncommitted work, or whose workspace cannot be inspected reliably, is held back. Nothing of it is delivered: no branch is made, and its storage stays untouched and pending. Every other session delivers exactly as today. The held-back state is per session, never a silent "clean" result.
 
 ```text
 $ shotgun deliver
 → delivering agent work from 3 completed sessions:
-    shotgun/20261022-084215-k3f9  3 commits                      "Add slugs to route helpers"
-    shotgun/20261022-114002-a81c  1 commit + checkpoint          "Fix flaky asset test"
-    shotgun/20261022-131500-7be2  checkpoint only                "shotgun checkpoint: unfinished work"
-  delivered 3 branches to ~/dev/client-rails
+    shotgun/20261022-084215-k3f9  3 commits   "Add slugs to route helpers"
+    shotgun/20261022-131500-7be2  1 commit    "Fix flaky asset test"
+  delivered 2 branches to ~/dev/client-rails
+
+shotgun: warning: session 20261022-114002-a81c has uncommitted changes; held back, not delivered.
+shotgun:   to look at it: <safe way to view the files, see below>
+shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them.
+$ echo $?
+2
 ```
 
-Sessions with nothing to preserve finish silently, as they do today. A session whose only content is a checkpoint still succeeds like any other; the "checkpoint only" label is the signal.
+Exit status is non-zero whenever any session was held back, even if others delivered, so a script or I notice. A session held back for an inspection problem is reported separately from one held back for uncommitted work, each with its reason.
 
-### A dirty session no longer blocks the rest
+### The warning tells me how to peek
 
-Because uncommitted work is now preserved rather than refused, it stops being a reason to hold back a batch. What still blocks is a session that cannot be inspected or captured reliably. That stays a clear, per-session error, never a silent "clean" result, and it keeps the session pending and its storage untouched.
+For each held-back session, the message says where its workspace is and how to look at the files in it without running anything the agent wrote. The hint must not suggest running Git inside the session workspace on the host, because the agent controls that repository's configuration and hooks.
 
-### Delivery is retryable
+### Retry
 
-If delivery stops partway (a failure, an interrupt, a branch name collision), nothing is lost and nothing is half-marked. Running it again picks up where it left off and never creates duplicates. A session counts as delivered only when its checked-out branch and workspace have been preserved or deliberately left out under the rules above. The final summary line says what "delivered" meant for each session.
+Rerunning `shotgun deliver` re-evaluates held-back sessions. Once a session is resolved (its work committed or deliberately discarded), it delivers like any other. Nothing is half-marked: a held-back session is not recorded as delivered.
 
-### Cleanup respects preservation
+### Cleanup respects held-back work
 
-Cleanup treats a session as disposable only when its work has been preserved, or when I explicitly choose to discard it. Discarding stays a flag on the existing cleanup command. The warning I get before discarding an undelivered session names what would be lost (uncommitted work), not just that something is undelivered.
+Cleanup treats a held-back session as undelivered. The existing warning before discarding an undelivered session now names uncommitted work as what would be lost. Discarding stays a flag on the existing cleanup command, with no stronger confirmation.
 
-### What is deliberately not captured
+## Success Signals and Stop Conditions
 
-Ignored files (build output, caches, dependencies) are not part of the checkpoint, matching the earlier warning behavior. Delivery says so, with a count, rather than implying everything on disk was saved.
+- **Baseline:** none. The tool is new and there are no counts. Collecting one is not part of this bet.
+- **Success:** a batch containing one dirty and one clean session delivers the clean one, reports the dirty one with a reason and a safe way to look, and exits non-zero. Beyond that, the author judges it good enough ("because I said so"); that is the agreed signal, not a measured one.
+- **Evaluation:** the author, on first real use.
+- **Failure or stop:** if no safe way to look can be offered, ship the held-back message without a command and say so. If a held-back session ever ends up marked delivered, stop and fix before anything else.
+- **Reconsidering the checkpoint:** no trigger is agreed. A checkpoint of uncommitted work is a possible future bet, not a promise.
+
+## Key Assumptions and Risks
+
+- Unknown how often sessions end dirty or whether work has been lost. Accepted: the change is small and does not make anything worse.
+- This does not help the work itself get saved; held-back work still needs hand-recovery. Accepted for now.
+- Delivering some sessions while holding others changes the earlier "refuse the whole batch" behavior; the exit status and the summary are what keep that from looking like a full success.
 
 ## Rabbit Holes
 
+- **Don't capture uncommitted work.** A checkpoint commit, a worktree, an identity or signing rule, mid-merge handling and an ignored-file count are all deferred together.
+- **Don't deliver a dirty session's commits while keeping its storage.** That creates a half-delivered state, and cleanup could then discard the uncommitted part.
+- **Don't weaken the sandbox boundary to read the session.** The inspection and the peek hint must never run agent-written hooks, configuration or helpers on the host.
+- **Don't expand into a session browser or restore tool.** The hint points at the files; it is not a new command.
 - **Don't make agent prompting the fix.** Telling agents to commit is worthwhile but cannot be what delivery's reliability rests on.
-- **Don't mistake a checkpoint for a finished result.** Preserved unfinished work must be labeled as such everywhere it appears, so nobody merges it believing it is tested.
-- **Don't try to resume or finish interrupted Git operations.** Reconstructing a half-done rebase or merge is a separate problem; report the state and preserve what is visible.
-- **Don't expand into a session browser or restore tool.** Listing, diffing, or reopening session storage beyond the branch that delivery creates is adjacent work.
-- **Don't chase ignored files.** Deciding which ignored files matter (a local config the agent generated, versus a dependency tree) needs a policy of its own.
-- **Don't promise recovery of work deleted before capture.** History the agent rewrote or files it removed before the session ended are outside what delivery can preserve.
-- **Don't weaken the sandbox boundary to read the session.** Capturing agent work must never run agent-written hooks, configuration or helpers on the host; a gain in recovery is not worth a new escape route.
-- **Don't re-litigate the earlier delivery and warning pitches.** This revisits their exclusion of uncommitted files and of recovery, and nothing else in them.
-- **Don't absorb the other-branch problem.** Work on branches the agent switched away from is the sibling pitch; this one stays with the checked-out branch.
+- **Don't re-litigate the earlier delivery and warning pitches.** This revisits their whole-batch refusal and nothing else.
+- **Don't absorb the other-branch problem.** That is the sibling pitch.
 
 ## No Gos
 
 - Does not change the user's checked-out branch or overwrite or move any existing branch.
 - Does not push work to any remote.
 - Does not let the sandbox write the host repo, and does not run agent-written hooks, configuration or helpers on the host.
-- Does not capture ignored files or claim that every file in a session was saved.
-- Does not finish, abort or repair interrupted Git operations.
-- Does not mark preserved unfinished work as complete or tested.
-- Does not sign the checkpoint.
-- Does not keep branches other than the one the session ended on (see the sibling pitch).
+- Does not commit, copy or otherwise preserve uncommitted work.
+- Does not mark a held-back session as delivered, or let cleanup treat it as safe to remove without an explicit discard.
 - Does not add commands for browsing, restoring or reopening session storage.
-- Does not recover work lost before capture or from storage that has already been removed.
 - Does not deliver sessions that are still running.
 
 ## Decisions
 
-Settled 2026-10-23; the pitch stays `draft` until it is stress-tested and moved to `pitched`.
+Settled 2026-10-23.
 
-1. **Checkpoint placement.** On top of the review branch, one branch per session.
-2. **Ignored files.** Never captured, but reported with a count.
-3. **Successful delivery.** A checkpoint-only session exits 0; the summary line says "checkpoint only". No machine-readable flag for now.
-4. **Cleanup.** Discarding stays a flag on the existing cleanup command. Its warning names what would be lost; no stronger confirmation.
-5. **Identity.** The checkpoint carries the human's own Git identity, unsigned. Signing is reserved for work the human has reviewed and approved.
-6. **Split.** Other-branch recovery is its own pitch, betted only after this one has landed.
+1. **Smaller first cut.** Hold back dirty and uninspectable sessions; deliver the rest. The checkpoint and all its machinery are deferred, not promised.
+2. **Hold-back is whole-session.** Confirmed with the betting approval.
+3. **Exit status.** Non-zero when anything is held back.
+4. **Cleanup.** Discarding stays a flag; its warning names uncommitted work.
+5. **Peek hint.** Yes, safe-only; if no safe way exists, omit the command and say so.
+6. **Split.** Other-branch recovery is its own pitch, betted only after this one has landed, and must be re-read against this version.
