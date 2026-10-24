@@ -109,11 +109,23 @@ module Shotgun
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus
       assert_match(%r{shotgun/20260927-084216-aaaa  1 commit  "good"}, out)
-      assert_match(/\Ashotgun: session 20260927-084215-bbbb: cannot inspect workspace: .*commondir redirect.*; held back, not delivered\.\nshotgun: held-back sessions keep/, err)
+      assert_match(/\Ashotgun: session 20260927-084215-bbbb: cannot inspect workspace: .*commondir redirect.*; held back, not delivered\.\n(shotgun:   .*\n)*shotgun: held-back sessions keep/, err)
       assert_nil ref(@repo, "refs/heads/shotgun/20260927-084215-bbbb")
       assert_equal [true, false], %w[20260927-084216-aaaa 20260927-084215-bbbb].map { |id| record(id)["delivered"] }
       assert_equal bad, File.binread(record_path("20260927-084215-bbbb"))
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+    end
+
+    def test_a_held_back_session_gets_a_safe_peek_hint
+      id = "20260927-084215-k3f9"
+      session(id, subjects: ["committed part"])
+      File.write(File.join(clone(id), "unfinished.rb"), "x")
+
+      _out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus
+      path = clone(id)
+      assert_includes err, "shotgun:   to look at it: podman unshare ls -lAb -- #{Shellwords.escape(path)}\n"
+      refute_match(/\bgit\b/, err.lines.grep(/\Ashotgun:   /).join)
     end
 
     def test_an_all_dirty_batch_prints_no_header_exits_2_and_creates_nothing
@@ -125,7 +137,7 @@ module Shotgun
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus
       assert_equal "", out
-      assert_equal <<~ERR, err
+      assert_equal <<~ERR, without_peek(err)
         shotgun: warning: session #{id} has uncommitted changes; held back, not delivered.
         shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them.
       ERR
@@ -158,7 +170,7 @@ module Shotgun
             shotgun/#{clean}  1 commit  "clean work"
           delivered 1 branch to #{@repo}
       OUT
-      assert_equal <<~ERR, err
+      assert_equal <<~ERR, without_peek(err)
         shotgun: warning: session #{dirty} has uncommitted changes; held back, not delivered.
         shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them.
       ERR
@@ -185,7 +197,7 @@ module Shotgun
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus
       assert_match(/delivered 1 branch to/, out)
-      lines = err.lines(chomp: true)
+      lines = without_peek(err).lines(chomp: true)
       assert_match(/\Ashotgun: session #{planted}: .* already exists/, lines[0])
       assert_equal "shotgun: warning: session #{dirty} has uncommitted changes; held back, not delivered.", lines[1]
       assert_equal 3, lines.size
@@ -216,7 +228,7 @@ module Shotgun
       2.times do |run|
         out, err, status = deliver(@repo)
         assert_equal 2, status.exitstatus
-        assert_equal <<~ERR, err
+        assert_equal <<~ERR, without_peek(err)
           shotgun: warning: session #{dirty} has uncommitted changes; held back, not delivered.
           shotgun: warning: session #{dirty_none} has uncommitted changes; held back, not delivered.
           shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them.
@@ -306,7 +318,7 @@ module Shotgun
       assert_equal 2, status.exitstatus
       assert_match(/delivered 1 branch to/, out)
       assert_match(%r{shotgun/#{clean}  1 commit}, out)
-      lines = err.lines(chomp: true)
+      lines = without_peek(err).lines(chomp: true)
       assert_match(/\Ashotgun: session #{missing}: cannot inspect workspace: .*\.git is missing/, lines[0])
       assert_match(/\Ashotgun: session #{corrupt}: cannot inspect workspace: cannot check the workspace/, lines[1])
       assert_match(/\Ashotgun: session #{broken}: cannot inspect workspace: podman volume inspect .* storage is on fire/, lines[2])
@@ -472,6 +484,10 @@ module Shotgun
       File.write(File.join(@shim, "volumes", rec["volume"]), dir)
       Shotgun::Session.write(@dir, rec)
     end
+
+    # The indented peek lines under each held-back session are covered by
+    # test_a_held_back_session_gets_a_safe_peek_hint; other tests ignore them.
+    def without_peek(err) = err.lines.grep_v(/\Ashotgun:   /).join
 
     def clone(id)
       File.join(@tmp, "vol-#{id}")
