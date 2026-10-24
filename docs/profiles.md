@@ -121,8 +121,9 @@ and never touches a running session. Delivery:
   a warning, and each one that couldn't be checked gets its own error, so a
   failed check is never mistaken for uncommitted work or for a clean
   workspace. Each held-back session's warning also shows its workspace path
-  and a read-only way to look at it (`podman unshare ls -lAb -- <path>`, and
-  `podman unshare cat -- <path>/<file>` for contents). Shotgun never suggests
+  and a read-only way to look at it (a `podman unshare ls -lAb -- <path>` listing; it suggests no way to
+  print file contents, since that could emit agent-written terminal escapes
+  or follow symlinks). Shotgun never suggests
   running Git on the host inside a workspace, because that would run
   agent-written config and hooks. Held-back sessions keep showing up in the pending sessions
   notice and are treated as undelivered by cleanup. Resolve the work inside

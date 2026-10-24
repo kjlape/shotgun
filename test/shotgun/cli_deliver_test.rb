@@ -126,6 +126,25 @@ module Shotgun
       path = clone(id)
       assert_includes err, "shotgun:   to look at it: podman unshare ls -lAb -- #{Shellwords.escape(path)}\n"
       refute_match(/\bgit\b/, err.lines.grep(/\Ashotgun:   /).join)
+      refute_match(/\bcat\b/, err)
+    end
+
+    def test_one_podman_failure_for_every_session_is_reported_once
+      ids = %w[20260927-084216-aaaa 20260927-084215-bbbb]
+      ids.each do |id|
+        session(id, subjects: ["work"])
+        File.write(File.join(@shim, "broken"), "#{Shotgun::Session.volume(@repo, id)}\n", mode: "a")
+      end
+      records = snapshot(ids)
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus
+      assert_empty out
+      lines = err.lines(chomp: true)
+      assert_equal 2, lines.size, err
+      assert_match(/\Ashotgun: cannot inspect 2 sessions \(#{ids.join(", ")}\): podman volume inspect <volume> failed: .*storage is on fire.*; held back, not delivered\.\z/, lines[0])
+      assert_equal records, snapshot(ids)
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/heads/shotgun"], &:read)
     end
 
     def test_an_all_dirty_batch_prints_no_header_exits_2_and_creates_nothing
