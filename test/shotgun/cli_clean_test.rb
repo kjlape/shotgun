@@ -184,7 +184,7 @@ module Shotgun
 
       out, _err, status = pty_clean("n\n", "--all")
       assert_equal 0, status.exitstatus
-      assert_match(/may lose uncommitted work and undelivered commits\)? \[y\/N\]/, out)
+      assert_match(/may lose uncommitted work and undelivered commits\)\? \[y\/N\]/, out)
       assert_match(/kept 1 volume/, out)
     end
 
