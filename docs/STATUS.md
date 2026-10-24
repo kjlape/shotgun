@@ -23,6 +23,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [herdr interface spike](pitches/archive/herdr-interface-spike.md) | ✅ completed 2026-10-23 (spike only, nothing shipped) | [slices/archive/herdr-interface-spike/](slices/archive/herdr-interface-spike/) |
 | [recoverable session delivery](pitches/archive/recoverable-session-delivery.md) | ✅ completed 2026-10-23 | [slices/archive/recoverable-session-delivery/](slices/archive/recoverable-session-delivery/) |
 | [concurrent sessions on one repo](enhancements/archive/concurrent-sessions-on-one-repo.md) (enhancement) | ✅ completed 2026-10-23 | `deliver` lands each session independently; failures, unexpected errors and failed delivered-mark writes are reported per session |
+| [session id collision resistance](enhancements/archive/session-id-collision-resistance.md) (enhancement) | ✅ completed 2026-10-24 | session records are created exclusively; a clashing id is redrawn (format unchanged) |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
@@ -71,7 +72,6 @@ None awaiting betting.
 ## Open enhancements (tracked in `enhancements/`)
 
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
-- [session-id-collision-resistance](enhancements/session-id-collision-resistance.md): P1, same-second launches can collide on session id (about 1 in 10,000 for four)
 - [headless-launch-mode](enhancements/headless-launch-mode.md): P1, abort with a distinct exit code instead of prompting
 - [machine-readable-session-lifecycle](enhancements/machine-readable-session-lifecycle.md): P1, JSON launch output, session list/stop, stable exit codes
 - [session-volume-cleanup](enhancements/session-volume-cleanup.md): P2, prune ended sessions' volumes

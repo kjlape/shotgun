@@ -18,4 +18,4 @@
 
 Landed on `master` 2026-10-23 (cycle `concurrent-sessions`). `deliver` lands each session independently; prepare failures, unexpected errors and failed delivered-mark writes are reported per session with session-prefixed lines, and N=4 concurrency tests cover it. Dirty or uninspectable sessions are held back per session (recoverable-session-delivery), not blocked as a batch.
 
-Follow-ups: [session-id-collision-resistance](../session-id-collision-resistance.md) (same-second id collisions). The reviewer's duplicate-temp-ref case (same id and pid) was judged unlikely and not addressed.
+Follow-ups: [session-id-collision-resistance](session-id-collision-resistance.md) (same-second id collisions). The reviewer's duplicate-temp-ref case (same id and pid) was judged unlikely and not addressed.
