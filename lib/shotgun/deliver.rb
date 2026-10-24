@@ -205,8 +205,12 @@ class Shotgun::Deliver
 
       check_clone(clone, wrap: wrap)
       problems << Problem.new(record: record, kind: :dirty, mountpoint: clone) if Shotgun::WorkspaceStatus.dirty?(clone, wrap: wrap)
-    rescue Shotgun::Error => e
-      problems << Problem.new(record: record, kind: :inspection_error, detail: e.message, mountpoint: clone)
+    rescue StandardError => e
+      # not only Shotgun::Error: an Errno from Open3 (missing wrapper) or a
+      # KeyError from a corrupt record is about this one session, which is
+      # held back like any uninspectable one; the rest still deliver
+      detail = e.is_a?(Shotgun::Error) ? e.message : "#{e.class}: #{e.message}"
+      problems << Problem.new(record: record, kind: :inspection_error, detail: detail, mountpoint: clone)
     end
     sources.reject! { |record, _| problems.any? { |p| p.record.equal?(record) } }
     [sources, problems]
@@ -224,7 +228,7 @@ class Shotgun::Deliver
 
     shared = shared_lookup_failure(problems)
     lines = problems.flat_map do |problem|
-      next [] if shared && shared[:members].include?(problem) && !problem.equal?(shared[:members].first)
+      next [] if shared && shared[:members].any? { |m| m.equal?(problem) } && !problem.equal?(shared[:members].first)
       next [shared[:line]] if shared && problem.equal?(shared[:members].first)
 
       id = printable(problem.record["id"].to_s)
@@ -246,12 +250,20 @@ class Shotgun::Deliver
   # @return [Hash, nil] :members (the problems) and :line, or nil
   def self.shared_lookup_failure(problems)
     failed = problems.select { |p| p.kind == :inspection_error && p.mountpoint.nil? }
-    detail = ->(p) { p.detail.to_s.strip.gsub(p.record["volume"].to_s.then { |v| v.empty? ? /(?!)/ : v }, "<volume>") }
+    detail = ->(p) { normalise_volume(p.detail.to_s.strip, p.record["volume"].to_s) }
     return nil if failed.size < 2 || failed.map(&detail).uniq.size > 1
 
     ids = failed.map { |p| printable(p.record["id"].to_s) }.join(", ")
     { members: failed,
       line: "shotgun: cannot inspect #{failed.size} sessions (#{ids}): #{printable(detail.call(failed.first))}; held back, not delivered." }
+  end
+
+  # Replaces the session's own volume name with "<volume>", only where it is
+  # a whole token (not inside a longer name or word).
+  def self.normalise_volume(text, volume)
+    return text if volume.empty?
+
+    text.gsub(/(?<![\w.-])#{Regexp.escape(volume)}(?![\w.-])/, "<volume>")
   end
 
   # Read-only way to look at a held-back workspace: only a listing, run under
@@ -374,5 +386,5 @@ class Shotgun::Deliver
     out
   end
 
-  private_class_method :preflight, :commit_label, :shared_lookup_failure, :printable, :fetch, :ref_sha, :delete_ref, :git
+  private_class_method :preflight, :commit_label, :shared_lookup_failure, :normalise_volume, :printable, :fetch, :ref_sha, :delete_ref, :git
 end
