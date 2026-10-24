@@ -19,3 +19,5 @@
 - Share its exit code table with [machine-readable-session-lifecycle.md](machine-readable-session-lifecycle.md), which owns the stable codes.
 
 **Related repros to write first:** headless abort; no widening path from any unattended input; no path to supervisor state (roadmap, "Bug-first repros").
+
+**Decision (2026-10-24):** shipped as an explicit `--headless` flag on `shotgun` and `shotgun run` (no TTY inference). A request needing approval aborts with exit 75 and one JSON line on stderr; `--yolo` with `--headless` is a usage error (exit 2); only requests already in `approvals.json` proceed. Exit code 75 and the JSON line are to be folded into the stable exit-code table owned by [machine-readable-session-lifecycle.md](../machine-readable-session-lifecycle.md). The "no path to supervisor state" repro was split out into `bugs/supervisor-state-unreachable-repro.md`.

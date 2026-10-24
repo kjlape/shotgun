@@ -7,7 +7,7 @@
 **Proposal:**
 - JSON output on launch: session id, container id, volume name, branch name, profile, mounts, exit status.
 - List sessions with their state; stop/kill by session id.
-- Stable exit codes: approval needed, validation refused, podman failure, agent exited. The approval-needed code is shared with [headless-launch-mode.md](headless-launch-mode.md).
+- Stable exit codes: approval needed, validation refused, podman failure, agent exited. The approval-needed code is shared with [headless-launch-mode.md](archive/headless-launch-mode.md).
 - The caller may supply the session id, so a supervisor can correlate sessions with its own records.
 
 **Tests:** JSON shape and exit codes under `cli_*_test.rb`; a caller-supplied id appears in the volume name, branch name and listing; a duplicate id is refused.

@@ -88,6 +88,55 @@ class Shotgun::Session
     raise Shotgun::Error, "cannot write session record in #{dir}: #{e.message}"
   end
 
+  CLAIM_ATTEMPTS = 8
+
+  # Creates the record exclusively, so two launches that drew the same id
+  # (same second, same 16 random bits) can't share a record, a volume or a
+  # branch name. On a clash it redraws the random suffix and tries again; the
+  # id format is unchanged. The record is written to a tmp file and hard-linked
+  # into place: link(2) fails with EEXIST atomically and a reader never sees a
+  # half-written record.
+  # @param dir [String] from Session.dir  @param record [Hash] from new_record
+  # @param suffix [#call] 4 hex chars per call; injectable for tests
+  # @param attempts [Integer] total tries before giving up
+  # @return [Hash] the record as written: record itself, or a copy under the
+  #   redrawn id (id, volume and branch change; callers must use these)
+  # @raise [Shotgun::Error] when attempts ids in a row are taken, or the
+  #   record can't be written
+  def self.claim(dir, record, suffix: -> { SecureRandom.hex(2) }, attempts: CLAIM_ATTEMPTS)
+    FileUtils.mkdir_p(dir, mode: 0o700)
+    attempts.times do
+      path = File.join(dir, "#{record.fetch("id")}.json")
+      tmp = "#{path}.#{Process.pid}.tmp"
+      begin
+        File.write(tmp, JSON.pretty_generate(record) + "\n", perm: 0o600)
+        File.link(tmp, path)
+        return record
+      rescue Errno::EEXIST
+        record = reid(record, record["id"].sub(/-[^-]*\z/, "-#{suffix.call}"))
+      ensure
+        FileUtils.rm_f(tmp)
+      end
+    end
+    raise Shotgun::Error, "could not find an unused session id in #{dir} after #{attempts} tries"
+  rescue SystemCallError => e
+    raise Shotgun::Error, "cannot write session record in #{dir}: #{e.message}"
+  end
+
+  # @param record [Hash]  @param id [String]
+  # @return [Hash] record renamed to id, with volume and branch re-derived
+  def self.reid(record, id)
+    record.merge("id" => id, "volume" => volume(record.fetch("repo"), id), "branch" => branch(id))
+  end
+
+  # The launch argv and setup script carry the id planned before approval;
+  # after claim redraws it they must name the new one.
+  # @param strings [Array<String>]  @param old [String]  @param new [String]
+  # @return [Array<String>]
+  def self.swap_id(strings, old, new)
+    strings.map { |s| s.gsub(old, new) }
+  end
+
   # @param dir [String] from Session.dir
   # @return [Array<Hash>] every parseable record in dir, newest "started" first;
   #   malformed files and records missing a key are skipped; [] when dir is absent
