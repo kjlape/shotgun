@@ -25,8 +25,8 @@ GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
   (git = true: GitDir.mount under /host, read-only; no guards;
    Session id/record, GitDir.head/identity, Session.setup_command)
 → Launch / ComposeLaunch / GUILaunch  build argv for the profile
-→ summary lines           (+ Session.pending_count notice: ended, undelivered
-                            sessions; silent when podman can't be asked)
+→ summary lines           (+ Session.pending_counts notice: ended, undelivered
+                            sessions, held-back ones listed apart; silent when podman can't be asked)
 ```
 
 The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt — for the `.pi-sandbox` request and for a detected profile wider than the one the repo last launched with, `Plan#profile_change`), prints the summary, and — unless `SHOTGUN_NO_LAUNCH` — pulls a named `image` (`Images.ensure_pulled`) or builds the granted `containerfile` (`Images.build`: it rechecks the approved bytes immediately before podman runs and feeds podman a private 0600 copy of them, so bytes approved are bytes built, then verifies the built image's user, uid/gid, workdir and entrypoint by its immutable ID — `Images.verify` — and the launch argv runs that ID in place of the tag), writes git mode's session record, and calls `Runner.run(argv)`. Outside git mode it takes a `GitTopology.snapshot` of the workspace's git metadata right before `Runner.run` and, once the session ends, prints `GitTopology.warning_lines` for anything new, changed or redirected (`GitTopology.review`). A built tag is never pulled; the dry run (`SHOTGUN_NO_LAUNCH=1`) skips the pull/build entirely while keeping the approval check. `shotgun --help`/`-h`/`help` prints the usage line and exits 0; there is no `--plan` flag.
@@ -53,8 +53,9 @@ Deliver.prepare          phase 1, no branches:
                          still prepare); without one the first error removes
                          every temp ref and raises
   held back              CLI prints Deliver.held_back_lines after the footer
-                         and exits 2; their records are never written, so
-                         they stay pending
+                         and exits 2; they stay pending, and only a
+                         `held_back` hint is added to their record (the
+                         launch notice words them apart)
 empty sessions           marked delivered silently
 Deliver.create_branches  phase 2: update-ref shotgun/<id> <sha> "" (must not
                          exist); mark each record delivered as it lands; a

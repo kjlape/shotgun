@@ -116,7 +116,7 @@ and never touches a running session. Delivery:
   files that aren't ignored. A session that has some, or whose existing
   workspace can't be checked reliably, is held back whole: it is not
   fetched, no branch is created for it, it is not marked delivered, its
-  storage and record are left exactly as they were, and `shotgun deliver`
+  storage is left exactly as it was (its record gains only a held-back note), and `shotgun deliver`
   exits 2. The other sessions still deliver. Each dirty session is named in
   a warning, and each one that couldn't be checked gets its own error, so a
   failed check is never mistaken for uncommitted work or for a clean
@@ -125,8 +125,9 @@ and never touches a running session. Delivery:
   print file contents, since that could emit agent-written terminal escapes
   or follow symlinks). Shotgun never suggests
   running Git on the host inside a workspace, because that would run
-  agent-written config and hooks. Held-back sessions keep showing up in the pending sessions
-  notice and are treated as undelivered by cleanup. Resolve the work inside
+  agent-written config and hooks. Held-back sessions are noted in their record as held back, and the launch
+  notice then lists them apart from sessions awaiting delivery (it never
+  inspects a workspace itself); cleanup treats them as undelivered. Resolve the work inside
   the session workspaces, keep their storage, and run `shotgun deliver`
   again. Ignored untracked files (build output, caches) don't hold a session
   back; tracked files count even if they match an ignore rule. The check

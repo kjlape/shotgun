@@ -266,7 +266,8 @@ module Shotgun
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
         pending = undelivered.empty? ? [] : Shotgun::Session.pending(undelivered, running: Shotgun::Session.running_ids)
         items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures, held: held)
-        empty.each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
+        mark_held(dir, pending, held)
+        empty.each { |r| Shotgun::Session.write(dir, Shotgun::Session.mark_delivered(r)) }
         if items.empty?
           return report.call([]) unless failures.empty?
 
@@ -286,7 +287,7 @@ module Shotgun
           # the branch already landed: a failed mark must not abort the
           # remaining sessions or pose as a failed delivery
           begin
-            Shotgun::Session.write(dir, item.record.merge("delivered" => true))
+            Shotgun::Session.write(dir, Shotgun::Session.mark_delivered(item.record))
           rescue StandardError => e
             unmarked << Shotgun::Deliver.unmarked_line(item, e.message)
           end
@@ -310,6 +311,24 @@ module Shotgun
         Shotgun::Deliver.held_back_lines(held).each { |line| warn line }
       end
     end
+
+    # Records which pending sessions this run held back so the launch notice
+    # can word them apart, and drops a stale marker from ones that no longer
+    # are. Best effort: the marker is only a hint, so a failed write never
+    # changes deliver's outcome.
+    def self.mark_held(dir, pending, held)
+      held_ids = held.map { |p| p.record["id"] }
+      pending.each do |record|
+        is_held = held_ids.include?(record["id"])
+        next if is_held == (record[Shotgun::Session::HELD_KEY] ? true : false)
+
+        updated = is_held ? Shotgun::Session.mark_held(record) : record.reject { |k, _| k == Shotgun::Session::HELD_KEY }
+        Shotgun::Session.write(dir, updated)
+      rescue StandardError
+        nil
+      end
+    end
+    private_class_method :mark_held
 
     # clean [<repo>] [--all]: show which of the repo's git-mode session volumes
     # exist and which are safe to delete, and remove the confirmed ones.
