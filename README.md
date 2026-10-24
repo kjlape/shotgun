@@ -317,13 +317,13 @@ Host-side command that collects **ended** sessions and creates `shotgun/<id>` br
 
 - Creates branches **only** — never moves an existing one
 - Never touches the branch you're currently on
-- **Refuses the whole batch while any session has uncommitted work** (staged, unstaged, deleted, conflicted, or untracked files that aren't ignored) — exits 2, delivers nothing, marks nothing delivered
+- **Holds back any session with uncommitted work** (staged, unstaged, deleted, conflicted, or untracked files that aren't ignored) whole, with a reason, while clean sessions still deliver. Held-back records stay undelivered and keep their storage; exits 2 whenever anything is held back or failed
 - Checks workspaces through a disposable git dir of its own, so the clone's hooks, fsmonitor, filters and includes never run
 - Runs `git fetch` only as the host user (no hooks, no fsmonitor)
 - Validates clones: refuses symlinks, redirects, temp refs
 - Fetched objects are fsck-checked
 - Clean empty sessions or gone volumes → delivered silently
-- **All or nothing** until branches start landing
+- `shotgun clean --all` warns that discarding sessions loses any uncommitted work still in them
 
 ```bash
 # Deliver all pending sessions
@@ -333,18 +333,18 @@ bundle exec exe/shotgun deliver
 bundle exec exe/shotgun deliver path/to/repo
 ```
 
-When sessions still hold uncommitted work, nothing is delivered and each one is named:
+When a session still holds uncommitted work, it is held back whole while the clean sessions deliver. Each held-back session is named with a reason, followed by a hint for looking at its workspace (a read-only listing command, described here rather than quoted):
 
 ```text
 $ shotgun deliver
-shotgun: warning: session 20260927-084216-a1b2 has uncommitted changes; its work remains undelivered.
-shotgun: warning: session 20260927-084215-d4e5 has uncommitted changes; its work remains undelivered.
-shotgun: delivery blocked; no sessions were delivered. Existing session storage has been kept.
-shotgun: keep the session storage to preserve any remaining work; do not remove it yet.
-shotgun: resolve the uncommitted work in the affected session workspaces, then rerun shotgun deliver.
+→ delivering agent work from 1 completed session:
+    shotgun/20260927-084219-aaaa  1 commit  "clean work"
+  delivered 1 branch to /path/to/repo
+shotgun: warning: session 20260927-084218-bbbb has uncommitted changes; held back, not delivered.
+shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them.
 ```
 
-Commit or discard that work **inside the session workspaces** (not in your own checkout, whose changes never block delivery), and don't remove their session volumes while work remains in them; then run `shotgun deliver` again. Ignored files such as build output don't block delivery. A workspace that can't be checked reliably is reported as `shotgun: session <id>: cannot inspect workspace: …` and blocks the batch the same way.
+The exit status is 2. Commit or discard that work **inside the session workspaces** (not in your own checkout, whose changes never block delivery), and don't remove their session volumes while work remains in them; then run `shotgun deliver` again. Ignored files such as build output don't block delivery. A workspace that can't be checked reliably is reported as `shotgun: session <id>: cannot inspect workspace: …; held back, not delivered.` and is held back the same way.
 
 ---
 
