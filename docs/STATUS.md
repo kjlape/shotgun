@@ -31,7 +31,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 - One-time approvals for capabilities beyond detection
 - `shotgun detect`, `shotgun run`, `shotgun deliver` CLI commands
 - Nested Podman in compose mode (no host socket)
-- `shotgun deliver` refuses the whole batch (exit 2) when any session has uncommitted changes
+- `shotgun deliver` holds back sessions with uncommitted changes or that can't be inspected while clean sessions deliver (exit 2 whenever anything is held back)
 - `.pi-sandbox` `image` key: run a named image instead of the default (pulled if missing, shown in the pre-launch summary)
 - `.pi-sandbox` `containerfile` key: build a per-repo image from a repo Containerfile, behind a per-repo approval that re-prompts (with a changed-instructions diff) when the file changes
 - `image` and `containerfile` are mutually exclusive; omitting both keeps the default image
