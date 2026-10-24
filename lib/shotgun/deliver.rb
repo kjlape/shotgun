@@ -222,7 +222,11 @@ class Shotgun::Deliver
   def self.held_back_lines(problems)
     return [] if problems.empty?
 
+    shared = shared_lookup_failure(problems)
     lines = problems.flat_map do |problem|
+      next [] if shared && shared[:members].include?(problem) && !problem.equal?(shared[:members].first)
+      next [shared[:line]] if shared && problem.equal?(shared[:members].first)
+
       id = printable(problem.record["id"].to_s)
       head =
         if problem.kind == :dirty
@@ -235,21 +239,37 @@ class Shotgun::Deliver
     lines << "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
   end
 
-  # Read-only way to look at a held-back workspace. `ls` and `cat` run under
-  # `podman unshare` because the files belong to the session's subuid; Git is
-  # deliberately never suggested, since running it in an agent-written
-  # workspace would run the agent's config and hooks on the host. The path is
-  # shell-quoted and stripped of control characters.
+  # When podman itself is missing or broken, the volume lookup fails the same
+  # way for every session; naming it once beats a wall of identical errors.
+  # Only when two or more sessions failed at the lookup (no mountpoint) with
+  # the same detail, ignoring their own volume name.
+  # @return [Hash, nil] :members (the problems) and :line, or nil
+  def self.shared_lookup_failure(problems)
+    failed = problems.select { |p| p.kind == :inspection_error && p.mountpoint.nil? }
+    detail = ->(p) { p.detail.to_s.strip.gsub(p.record["volume"].to_s.then { |v| v.empty? ? /(?!)/ : v }, "<volume>") }
+    return nil if failed.size < 2 || failed.map(&detail).uniq.size > 1
+
+    ids = failed.map { |p| printable(p.record["id"].to_s) }.join(", ")
+    { members: failed,
+      line: "shotgun: cannot inspect #{failed.size} sessions (#{ids}): #{printable(detail.call(failed.first))}; held back, not delivered." }
+  end
+
+  # Read-only way to look at a held-back workspace: only a listing, run under
+  # `podman unshare` because the files belong to the session's subuid, with
+  # `ls -b` escaping agent-chosen names. Reading file contents is deliberately
+  # not suggested: `cat` would print agent-written bytes (escape sequences)
+  # raw and follow symlinks. Git is never suggested either, since running it
+  # in an agent-written workspace would run the agent's config and hooks on
+  # the host. The path is shell-quoted and stripped of control characters.
   # @param mountpoint [String, nil] the workspace path, nil when unknown
   # @return [Array<String>] the "shotgun:   " detail lines for one session
   def self.peek_lines(mountpoint)
-    return ["shotgun:   no safe way to look at it from here is offered"] if mountpoint.nil? || mountpoint.empty?
+    return ["shotgun:   no way to look at it from here is available"] if mountpoint.nil? || mountpoint.empty?
 
     path = printable(mountpoint)
     [
       "shotgun:   workspace: #{path}",
-      "shotgun:   to look at it: #{Shellwords.join(['podman', 'unshare', 'ls', '-lAb', '--', path])}",
-      "shotgun:   read a file the same way: podman unshare cat -- #{Shellwords.escape(File.join(path, 'FILE'))}"
+      "shotgun:   to look at it: #{Shellwords.join(['podman', 'unshare', 'ls', '-lAb', '--', path])}"
     ]
   end
 
@@ -354,5 +374,5 @@ class Shotgun::Deliver
     out
   end
 
-  private_class_method :preflight, :commit_label, :printable, :fetch, :ref_sha, :delete_ref, :git
+  private_class_method :preflight, :commit_label, :shared_lookup_failure, :printable, :fetch, :ref_sha, :delete_ref, :git
 end

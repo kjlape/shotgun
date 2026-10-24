@@ -186,7 +186,7 @@ class Shotgun::DeliverTest < Minitest::Test
     summary = "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
 
     assert_empty Shotgun::Deliver.held_back_lines([])
-    fallback = "shotgun:   no safe way to look at it from here is offered"
+    fallback = "shotgun:   no way to look at it from here is available"
     assert_equal [
       "shotgun: warning: session a1 has uncommitted changes; held back, not delivered.",
       fallback,
@@ -211,11 +211,30 @@ class Shotgun::DeliverTest < Minitest::Test
     lines = Shotgun::Deliver.held_back_lines([problem])
     safe = "/vol/it's a \"dir\"/_data?[2J"
     assert_includes lines, "shotgun:   to look at it: podman unshare ls -lAb -- #{Shellwords.escape(safe)}"
-    assert(lines.any? { |l| l.include?("podman unshare cat -- ") })
+    refute(lines.any? { |l| l.include?("cat") }, "cat would print agent bytes raw and follow symlinks")
     lines.each { |l| refute_match(/[[:cntrl:]]|\bgit\b/, l) }
     assert_equal ["podman", "unshare", "ls", "-lAb", "--", safe],
                  Shellwords.split(lines.grep(/ls -lAb/).first.sub(/\A.*look at it: /, ""))
-    refute(lines.any? { |l| l.include?("no safe way") })
+    refute(lines.any? { |l| l.include?("no way to look") })
+  end
+
+  def test_the_same_lookup_failure_for_every_session_collapses_to_one_line
+    lookup = lambda { |id, vol, why|
+      Shotgun::Deliver::Problem.new(record: { "id" => id, "volume" => vol }, kind: :inspection_error, detail: why)
+    }
+    summary = "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
+    same = [lookup["a1", "vol-a", "podman is not installed"], lookup["b2", "vol-b", "podman is not installed"]]
+    assert_equal ["shotgun: cannot inspect 2 sessions (a1, b2): podman is not installed; held back, not delivered.", summary],
+                 Shotgun::Deliver.held_back_lines(same)
+
+    by_volume = [lookup["a1", "vol-a", "podman volume inspect vol-a failed: boom"],
+                 lookup["b2", "vol-b", "podman volume inspect vol-b failed: boom"]]
+    assert_equal ["shotgun: cannot inspect 2 sessions (a1, b2): podman volume inspect <volume> failed: boom; held back, not delivered.", summary],
+                 Shotgun::Deliver.held_back_lines(by_volume)
+
+    differ = [lookup["a1", "vol-a", "podman is not installed"], lookup["b2", "vol-b", "other"]]
+    assert_equal 5, Shotgun::Deliver.held_back_lines(differ).size
+    assert_equal 3, Shotgun::Deliver.held_back_lines([same.first]).size
   end
 
   def test_a_held_back_record_classifies_as_undelivered
