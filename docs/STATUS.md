@@ -42,8 +42,8 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 
 ## In-progress cycle
 
-- `cycle/concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): Builder branch `cycle/concurrent-sessions-verify-and-fix` is built and verified, awaiting merge into the cycle branch and human review. It makes `deliver` land each session independently, so one conflicting branch no longer blocks the rest, and adds N=4 concurrency tests. Dirty-session batch blocking is unchanged (deliberate).
-- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): in progress since 2026-10-23, 3 slices in [slices/recoverable-session-delivery/](slices/recoverable-session-delivery/) (hold back dirty sessions per session, safe peek hint, clean warning wording). Builds on the concurrent-sessions cycle landing first.
+- `concurrent-sessions` (enhancement [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md)): landed on `master` 2026-10-23 (`92aba6a`). `deliver` lands each session independently, so one conflicting or failing branch no longer blocks the rest (unexpected errors and failed delivered-mark writes are reported per session), with N=4 concurrency tests. Dirty-session batch blocking is unchanged (deliberate).
+- [recoverable-session-delivery](pitches/recoverable-session-delivery.md): in progress since 2026-10-23, 3 slices in [slices/recoverable-session-delivery/](slices/recoverable-session-delivery/) (hold back dirty sessions per session, safe peek hint, clean warning wording). Builds on the concurrent-sessions cycle, now landed.
 
 ---
 
@@ -70,7 +70,7 @@ None awaiting betting (recoverable-session-delivery moved to in progress).
 ## Open enhancements (tracked in `enhancements/`)
 
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
-- [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md): P1, verify and fix several sessions on one repo (built on `cycle/concurrent-sessions`, awaiting merge)
+- [concurrent-sessions-on-one-repo](enhancements/concurrent-sessions-on-one-repo.md): P1, verify and fix several sessions on one repo (landed on `master` 2026-10-23)
 - [session-id-collision-resistance](enhancements/session-id-collision-resistance.md): P1, same-second launches can collide on session id (about 1 in 10,000 for four)
 - [headless-launch-mode](enhancements/headless-launch-mode.md): P1, abort with a distinct exit code instead of prompting
 - [machine-readable-session-lifecycle](enhancements/machine-readable-session-lifecycle.md): P1, JSON launch output, session list/stop, stable exit codes
