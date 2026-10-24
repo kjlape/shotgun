@@ -21,6 +21,59 @@ class Shotgun::SessionTest < Minitest::Test
     refute_equal Shotgun::Session.id(time, "0001"), Shotgun::Session.id(time, "0002")
   end
 
+  def test_claim_never_overwrites_an_existing_record_or_shares_its_volume
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    time = Time.new(2026, 9, 27, 8, 42, 15)
+    id = Shotgun::Session.id(time, "k3f9")
+    first = Shotgun::Session.claim(dir, Shotgun::Session.new_record(@repo, id: id, base: "a" * 40, started: time))
+    before = File.read(File.join(dir, "#{id}.json"))
+
+    suffixes = %w[k3f9 beef].each
+    second = Shotgun::Session.claim(dir, Shotgun::Session.new_record(@repo, id: id, base: "b" * 40, started: time),
+                                    suffix: -> { suffixes.next })
+
+    assert_equal "20260927-084215-k3f9", first["id"]
+    assert_equal "20260927-084215-beef", second["id"]
+    assert_equal before, File.read(File.join(dir, "#{id}.json"))
+    assert_equal "b" * 40, JSON.parse(File.read(File.join(dir, "#{second["id"]}.json")))["base"]
+    refute_equal first["volume"], second["volume"]
+    assert_equal Shotgun::Session.volume(@repo, second["id"]), second["volume"]
+    assert_equal "shotgun/#{second["id"]}", second["branch"]
+    assert_equal 2, Shotgun::Session.all(dir).size
+  end
+
+  def test_claim_is_loud_when_every_retry_clashes
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    time = Time.new(2026, 9, 27, 8, 42, 15)
+    id = Shotgun::Session.id(time, "k3f9")
+    Shotgun::Session.claim(dir, Shotgun::Session.new_record(@repo, id: id, base: "a" * 40, started: time))
+    err = assert_raises(Shotgun::Error) do
+      Shotgun::Session.claim(dir, Shotgun::Session.new_record(@repo, id: id, base: "b" * 40, started: time),
+                             suffix: -> { "k3f9" })
+    end
+    assert_match(/could not find an unused session id/, err.message)
+    assert_equal "a" * 40, JSON.parse(File.read(File.join(dir, "#{id}.json")))["base"]
+    assert_empty Dir.glob(File.join(dir, "*.tmp"))
+  end
+
+  def test_many_same_second_claims_get_distinct_ids
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    time = Time.new(2026, 9, 27, 8, 42, 15)
+    # a 4-char suffix space shared by 300 launches: clashes are likely, silent reuse is not
+    ids = Array.new(300) do
+      id = Shotgun::Session.id(time)
+      Shotgun::Session.claim(dir, Shotgun::Session.new_record(@repo, id: id, base: "a" * 40, started: time))["id"]
+    end
+    assert_equal 300, ids.uniq.size
+    assert_equal 300, Shotgun::Session.all(dir).size
+    assert_equal 300, Shotgun::Session.all(dir).map { |r| r["volume"] }.uniq.size
+  end
+
+  def test_swap_id_rewrites_every_occurrence
+    argv = ["run", "-v", "vol-OLD:/workspace", "--label", "shotgun.session=OLD", "sh", "-c", "switch -c shotgun/OLD"]
+    assert_equal argv.map { |a| a.gsub("OLD", "NEW") }, Shotgun::Session.swap_id(argv, "OLD", "NEW")
+  end
+
   def test_names_derive_from_the_id_and_the_repo
     id = "20260927-084215-abcd"
     assert_equal "shotgun/#{id}", Shotgun::Session.branch(id)

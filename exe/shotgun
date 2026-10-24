@@ -120,7 +120,10 @@ module Shotgun
     def self.launch_plan(plan)
       argv = resolve_image(plan)
       if (record = plan.session)
-        Shotgun::Session.write(Shotgun::Session.dir(record["repo"]), record)
+        # claim creates the record exclusively; a clashing id is redrawn, and
+        # the argv planned under the old one follows it
+        claimed = Shotgun::Session.claim(Shotgun::Session.dir(record["repo"]), record)
+        argv = Shotgun::Session.swap_id(argv, record["id"], claimed["id"]) unless claimed["id"] == record["id"]
       end
       run_with_topology_review(plan, argv)
     rescue Shotgun::Error => e
