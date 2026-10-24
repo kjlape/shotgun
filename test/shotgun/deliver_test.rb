@@ -1,3 +1,4 @@
+require "shellwords"
 require_relative "../test_helper"
 require "minitest/mock"
 require "fileutils"
@@ -185,20 +186,36 @@ class Shotgun::DeliverTest < Minitest::Test
     summary = "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
 
     assert_empty Shotgun::Deliver.held_back_lines([])
+    fallback = "shotgun:   no safe way to look at it from here is offered"
     assert_equal [
       "shotgun: warning: session a1 has uncommitted changes; held back, not delivered.",
+      fallback,
       "shotgun: warning: session b2 has uncommitted changes; held back, not delivered.",
+      fallback,
       summary
     ], Shotgun::Deliver.held_back_lines([dirty, dirty2])
 
     lines = Shotgun::Deliver.held_back_lines([error])
     assert_equal ["shotgun: session c?[2J3: cannot inspect workspace: git status failed: ?]0;pwned? bad?index; held back, not delivered.",
-                  summary], lines
+                  fallback, summary], lines
     lines.each { |l| refute_match(/[[:cntrl:]]/, l) }
     refute(lines.any? { |l| l.include?("warning") }, "an inspection failure is not a finding of uncommitted work")
 
     mixed = Shotgun::Deliver.held_back_lines([error, dirty])
-    assert_equal [lines.first, Shotgun::Deliver.held_back_lines([dirty]).first, summary], mixed
+    assert_equal [lines.first, fallback, Shotgun::Deliver.held_back_lines([dirty]).first, fallback, summary], mixed
+  end
+
+  def test_held_back_lines_offer_a_quoted_unshare_peek_and_never_git
+    mp = "/vol/it's a \"dir\"/_data\e[2J"
+    problem = Shotgun::Deliver::Problem.new(record: { "id" => "a1" }, kind: :dirty, mountpoint: mp)
+    lines = Shotgun::Deliver.held_back_lines([problem])
+    safe = "/vol/it's a \"dir\"/_data?[2J"
+    assert_includes lines, "shotgun:   to look at it: podman unshare ls -lAb -- #{Shellwords.escape(safe)}"
+    assert(lines.any? { |l| l.include?("podman unshare cat -- ") })
+    lines.each { |l| refute_match(/[[:cntrl:]]|\bgit\b/, l) }
+    assert_equal ["podman", "unshare", "ls", "-lAb", "--", safe],
+                 Shellwords.split(lines.grep(/ls -lAb/).first.sub(/\A.*look at it: /, ""))
+    refute(lines.any? { |l| l.include?("no safe way") })
   end
 
   def test_a_held_back_record_classifies_as_undelivered

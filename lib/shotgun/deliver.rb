@@ -34,7 +34,7 @@ class Shotgun::Deliver
   # uncommitted work; detail is nil) or :inspection_error (it couldn't be
   # checked reliably; detail says why). An inspection error is never a
   # finding of uncommitted work, and never a clean result either.
-  Problem = Struct.new(:record, :kind, :detail, keyword_init: true)
+  Problem = Struct.new(:record, :kind, :detail, :mountpoint, keyword_init: true)
 
   # Raised when some sessions couldn't be delivered while others may have
   # been: each failure is one already-sanitized, single-line string naming
@@ -193,14 +193,15 @@ class Shotgun::Deliver
     sources = []
     problems = []
     records.each do |record|
+      clone = nil
       clone = mountpoint.call(record.fetch("volume"))
       sources << [record, clone]
       next unless clone # positively gone: nothing left to deliver
 
       check_clone(clone, wrap: wrap)
-      problems << Problem.new(record: record, kind: :dirty) if Shotgun::WorkspaceStatus.dirty?(clone, wrap: wrap)
+      problems << Problem.new(record: record, kind: :dirty, mountpoint: clone) if Shotgun::WorkspaceStatus.dirty?(clone, wrap: wrap)
     rescue Shotgun::Error => e
-      problems << Problem.new(record: record, kind: :inspection_error, detail: e.message)
+      problems << Problem.new(record: record, kind: :inspection_error, detail: e.message, mountpoint: clone)
     end
     sources.reject! { |record, _| problems.any? { |p| p.record.equal?(record) } }
     [sources, problems]
@@ -216,15 +217,35 @@ class Shotgun::Deliver
   def self.held_back_lines(problems)
     return [] if problems.empty?
 
-    lines = problems.map do |problem|
+    lines = problems.flat_map do |problem|
       id = printable(problem.record["id"].to_s)
-      if problem.kind == :dirty
-        "shotgun: warning: session #{id} has uncommitted changes; held back, not delivered."
-      else
-        "shotgun: session #{id}: cannot inspect workspace: #{printable(problem.detail.to_s.strip)}; held back, not delivered."
-      end
+      head =
+        if problem.kind == :dirty
+          "shotgun: warning: session #{id} has uncommitted changes; held back, not delivered."
+        else
+          "shotgun: session #{id}: cannot inspect workspace: #{printable(problem.detail.to_s.strip)}; held back, not delivered."
+        end
+      [head, *peek_lines(problem.mountpoint)]
     end
     lines << "shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them."
+  end
+
+  # Read-only way to look at a held-back workspace. `ls` and `cat` run under
+  # `podman unshare` because the files belong to the session's subuid; Git is
+  # deliberately never suggested, since running it in an agent-written
+  # workspace would run the agent's config and hooks on the host. The path is
+  # shell-quoted and stripped of control characters.
+  # @param mountpoint [String, nil] the workspace path, nil when unknown
+  # @return [Array<String>] the "shotgun:   " detail lines for one session
+  def self.peek_lines(mountpoint)
+    return ["shotgun:   no safe way to look at it from here is offered"] if mountpoint.nil? || mountpoint.empty?
+
+    path = printable(mountpoint)
+    [
+      "shotgun:   workspace: #{path}",
+      "shotgun:   to look at it: #{Shellwords.join(['podman', 'unshare', 'ls', '-lAb', '--', path])}",
+      "shotgun:   read a file the same way: podman unshare cat -- #{Shellwords.escape(File.join(path, 'FILE'))}"
+    ]
   end
 
   # Phase 2. Per item: `git update-ref refs/heads/shotgun/<id> <sha> ""`,
