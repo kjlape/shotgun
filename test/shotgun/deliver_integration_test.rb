@@ -149,7 +149,8 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       assert_match(/unfinished\.txt|\.pi-sandbox/, peek_out)
       after = snapshot(dir)
       held = [dirty, dirty_none].map { |r| File.join(dir, "#{r["id"]}.json") }
-      assert_equal records.slice(*held), after.slice(*held), "held-back records are untouched"
+      assert(held.all? { |h| after[h].include?('"held_back": true') }, "held-back records carry the hint")
+      assert_equal records.slice(*held), unmarked(after.slice(*held)), "held-back records are untouched"
       refute system("git", "-C", repo, "rev-parse", "--verify", "-q", dirty["branch"], out: File::NULL)
       [clean, dirty, dirty_none].each { |r| assert volume?(r), "#{r["id"]}'s volume is kept" }
 
@@ -213,7 +214,8 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
       refute_match(/warning|#{hooked["id"]}/, err, "an ignored redirect is neither dirty nor an error")
       refute File.exist?(canary), "inspection ran the clone's config or hooks"
       filtered_path = File.join(dir, "#{filtered["id"]}.json")
-      assert_equal records.slice(filtered_path), snapshot(dir).slice(filtered_path), "the held-back record is untouched"
+      assert_includes snapshot(dir)[filtered_path], '"held_back": true'
+      assert_equal records.slice(filtered_path), unmarked(snapshot(dir).slice(filtered_path)), "the held-back record is untouched"
       assert_equal bytes, metadata(hooked) + metadata(filtered), "inspection changed the clone's metadata"
 
       # the user drops the unsupported settings inside the session volume
@@ -319,6 +321,11 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
     added = Shotgun::Session.all(dir).reject { |r| before.include?(r["id"]) }
     assert_equal 1, added.size
     added.first
+  end
+
+  # snapshot bytes without the "held_back" hint deliver adds to held-back records
+  def unmarked(snap)
+    snap.transform_values { |b| b.sub(",\n  \"held_back\": true", "") }
   end
 
   def snapshot(dir)

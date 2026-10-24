@@ -85,6 +85,23 @@ class Shotgun::SessionTest < Minitest::Test
     assert_equal 0, Shotgun::Session.pending_count(dir, running: -> { flunk "all delivered, no podman" })
   end
 
+  def test_pending_counts_separates_held_back_sessions
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    assert_equal [0, 0], Shotgun::Session.pending_counts(dir, running: -> { flunk "no records" })
+    rec = ->(id) { Shotgun::Session.new_record(@repo, id: id, base: "a" * 40) }
+    Shotgun::Session.write(dir, rec.call("fresh"))
+    Shotgun::Session.write(dir, Shotgun::Session.mark_held(rec.call("held")))
+    Shotgun::Session.write(dir, Shotgun::Session.mark_held(rec.call("live")))
+    Shotgun::Session.write(dir, Shotgun::Session.mark_delivered(Shotgun::Session.mark_held(rec.call("done"))))
+
+    assert_equal [1, 1], Shotgun::Session.pending_counts(dir, running: -> { %w[live] })
+    assert_equal 1, Shotgun::Session.pending_count(dir, running: -> { %w[live] })
+    assert_equal [0, 0], Shotgun::Session.pending_counts(dir, running: -> { raise Shotgun::Error, "x" })
+    done = Shotgun::Session.all(dir).find { |r| r["id"] == "done" }
+    assert_equal true, done["delivered"]
+    refute done.key?("held_back")
+  end
+
   # A batch refused for a dirty session writes nothing, so the launch
   # reminder keeps counting every blocked session, clean ones included.
   def test_pending_after_a_refused_delivery

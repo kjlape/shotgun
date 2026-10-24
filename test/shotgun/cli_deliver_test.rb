@@ -77,6 +77,30 @@ module Shotgun
       assert_match(/delivered 1 branch to #{Regexp.escape(@repo)}$/, out)
     end
 
+    def test_a_held_back_session_is_marked_and_the_launch_notice_words_it_apart
+      dirty = "20260927-084215-aaaa"
+      session(dirty, subjects: ["work"])
+      File.write(File.join(clone(dirty), "wip.txt"), "x")
+
+      _out, _err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus
+      assert_equal true, record(dirty)["held_back"]
+      assert_equal false, record(dirty)["delivered"]
+
+      out, err, status = Open3.capture3(env.merge("SHOTGUN_NO_LAUNCH" => "1"), exe, @repo, "sh", stdin_data: "y\n")
+      text = out + err
+      assert_includes text, "1 session held back by `shotgun deliver`"
+      refute_match(/awaiting delivery/, text)
+
+      # resolved: the next deliver lands it and drops the marker
+      File.delete(File.join(clone(dirty), "wip.txt"))
+      system(*GIT, "-C", clone(dirty), "commit", "-q", "--allow-empty", "-m", "done", exception: true)
+      _out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal true, record(dirty)["delivered"]
+      refute record(dirty).key?("held_back")
+    end
+
     def test_running_session_is_left_pending
       id = "20260927-084215-k3f9"
       session(id, subjects: ["one"])
@@ -130,7 +154,7 @@ module Shotgun
       session("20260927-084216-aaaa", subjects: ["good"])
       session("20260927-084215-bbbb", subjects: ["bad"])
       File.write(File.join(clone("20260927-084215-bbbb"), ".git", "commondir"), File.join(@repo, ".git"))
-      bad = File.binread(record_path("20260927-084215-bbbb"))
+      bad = unmarked(record_path("20260927-084215-bbbb"))
 
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus
@@ -138,7 +162,7 @@ module Shotgun
       assert_match(/\Ashotgun: session 20260927-084215-bbbb: cannot inspect workspace: .*commondir redirect.*; held back, not delivered\.\n(shotgun:   .*\n)*shotgun: held-back sessions keep/, err)
       assert_nil ref(@repo, "refs/heads/shotgun/20260927-084215-bbbb")
       assert_equal [true, false], %w[20260927-084216-aaaa 20260927-084215-bbbb].map { |id| record(id)["delivered"] }
-      assert_equal bad, File.binread(record_path("20260927-084215-bbbb"))
+      assert_equal bad, unmarked(record_path("20260927-084215-bbbb"))
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
     end
 
@@ -177,7 +201,7 @@ module Shotgun
       id = "20260927-084215-k3f9"
       session(id, subjects: ["committed part"])
       File.write(File.join(clone(id), "unfinished.rb"), "x")
-      json = File.binread(record_path(id))
+      json = unmarked(record_path(id))
 
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus
@@ -186,7 +210,7 @@ module Shotgun
         shotgun: warning: session #{id} has uncommitted changes; held back, not delivered.
         shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them.
       ERR
-      assert_equal json, File.binread(record_path(id)), "the record is untouched"
+      assert_equal json, unmarked(record_path(id)), "the record is untouched"
       assert_nil ref(@repo, "refs/heads/shotgun/#{id}")
       assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
       assert File.exist?(File.join(clone(id), "unfinished.rb")), "the session's work is left in place"
@@ -206,7 +230,7 @@ module Shotgun
       session(clean, subjects: ["clean work"])
       session(dirty, subjects: ["dirty work"])
       File.write(File.join(clone(dirty), "unfinished.rb"), "x")
-      dirty_json = File.binread(record_path(dirty))
+      dirty_json = unmarked(record_path(dirty))
 
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus
@@ -222,7 +246,7 @@ module Shotgun
       assert_equal rev(clone(clean), "HEAD"), rev(@repo, "shotgun/#{clean}")
       assert_equal true, record(clean)["delivered"]
       assert_equal false, record(dirty)["delivered"]
-      assert_equal dirty_json, File.binread(record_path(dirty)), "the held-back record is byte-identical"
+      assert_equal dirty_json, unmarked(record_path(dirty)), "the held-back record is byte-identical"
       assert_nil ref(@repo, "refs/heads/shotgun/#{dirty}")
       assert File.exist?(File.join(clone(dirty), "unfinished.rb"))
 
@@ -639,10 +663,15 @@ module Shotgun
       JSON.parse(File.read(record_path(id)))
     end
 
-    # every record file's bytes, so a refusal provably wrote nothing
+    # every record file's bytes, so a refusal provably wrote nothing but the
+    # "held_back" hint (stripped here; the tests for the hint assert it)
     def snapshot(ids)
       assert_equal ids.map { |id| "#{id}.json" }.sort, Dir.children(@dir).sort
-      ids.to_h { |id| [id, File.binread(record_path(id))] }
+      ids.to_h { |id| [id, unmarked(record_path(id))] }
+    end
+
+    def unmarked(path)
+      File.binread(path).sub(",\n  \"held_back\": true", "")
     end
 
     def record_path(id)

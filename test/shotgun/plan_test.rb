@@ -252,6 +252,12 @@ class Shotgun::PlanTest < Minitest::Test
         assert_equal "detected profile: repo", summary[0]
         assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", summary[1]
 
+        # a session deliver held back is worded apart and promises no delivery
+        Shotgun::Session.write(dir, Shotgun::Session.mark_held(Shotgun::Session.new_record(repo, id: "three", base: "a" * 40)))
+        summary = Shotgun::Plan.for(repo, [], running: -> { [] }).summary
+        assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", summary[1]
+        assert_match(/\A1 session held back by `shotgun deliver` .*resolve/, summary[2])
+
         # still running → not awaiting delivery
         refute(Shotgun::Plan.for(repo, [], running: -> { %w[one two] }).summary.any? { |l| l.match?(notice) })
       end
