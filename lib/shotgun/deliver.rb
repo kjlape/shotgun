@@ -257,24 +257,42 @@ class Shotgun::Deliver
   #   failed, each naming its branch
   def self.create_branches(repo_dir, items)
     failures = []
-    cleaned = 0
     items.each do |item|
-      ref = "refs/heads/#{item.branch}"
-      _out, err, status = Open3.capture3("git", "-C", repo_dir, "update-ref", ref, item.sha, "")
-      current = status.success? ? item.sha : ref_sha(repo_dir, ref)
-      landed = current == item.sha
-      unless landed
-        failures << (current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{printable(err.strip)}")
+      landed = false
+      begin
+        ref = "refs/heads/#{item.branch}"
+        _out, err, status = Open3.capture3("git", "-C", repo_dir, "update-ref", ref, item.sha, "")
+        current = status.success? ? item.sha : ref_sha(repo_dir, ref)
+        landed = current == item.sha
+        unless landed
+          why = current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{printable(err.strip)}"
+          failures << session_line(item.record["id"], why)
+        end
+      ensure
+        # per item, so any exception (a non-Shotgun error from the ref write)
+        # still removes this item's temp ref, whatever the order
+        delete_ref(repo_dir, item.tmp_ref)
       end
-      delete_ref(repo_dir, item.tmp_ref)
-      cleaned += 1
       yield item if landed && block_given?
     end
     raise Failed, failures unless failures.empty?
   ensure
-    # any exception (a raising caller block such as the record write, or a
-    # non-Shotgun error) aborts the rest; leave no temp refs behind
-    items.drop(cleaned).each { |i| delete_ref(repo_dir, i.tmp_ref) }
+    # a raising caller block aborts the rest; their temp refs must not leak.
+    # delete_ref is idempotent, so refs already removed are harmless.
+    items.each { |i| delete_ref(repo_dir, i.tmp_ref) }
+  end
+
+  # One failure line for a session, in the single format every deliver
+  # failure shares: "session <id>: <what happened>". Untouched sessions
+  # (prepare failures, refused or failed branch creation) say what blocked
+  # them; a session whose branch landed but whose record is still pending
+  # says "landed, but ...".
+  # @param id [String]  @param message [String]  @return [String]
+  def self.session_line(id, message) = "session #{printable(id.to_s)}: #{message}"
+
+  # @param item [Item]  @param why [String]  @return [String]
+  def self.unmarked_line(item, why)
+    session_line(item.record["id"], "#{item.branch} landed, but its session record could not be marked delivered: #{why}")
   end
 
   # @param failures [Array<String>] from prepare and Failed
