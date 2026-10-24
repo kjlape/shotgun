@@ -126,27 +126,23 @@ class Shotgun::Deliver
   # left checked out.
   # A session whose fetch, count or branch check fails (or hits any other
   # StandardError, reported as "<Class>: <message>") is isolated: its temp
-  # ref is removed and, when the caller passes `failures`, one
-  # "session <id>: <why>" line is appended and the rest still prepare, so past
+  # ref is removed and one "session <id>: <why>" line is appended to `failures` and the rest still prepare, so past
   # preflight one bad session never strands the others. Preflight itself is
   # deliberately all or nothing: a dirty or uninspectable session blocks the
   # whole batch, because delivering the clean ones while one still holds work
   # that commits alone wouldn't carry would hide that work behind a "delivered"
-  # mark. Without `failures` the first such
-  # error removes every temp ref made so far and re-raises, so nothing is
-  # delivered.
+  # mark. Preflight errors of any kind (Errno from Open3 included) become
+  # inspection problems, so they block rather than crash.
   # @param repo_dir [String] host repo
   # @param records [Array<Hash>] pending session records
   # @param mountpoint [#call] volume name → path or nil (default: podman)
   # @param wrap [Array<String>] command prefix that can read a volume
-  # @param failures [Array<String>, nil] collects per-session failure lines
-  #   (the failed sessions stay pending); nil makes the first one raise
+  # @param failures [Array<String>] collects per-session failure lines
+  #   (the failed sessions stay pending)
   # @return [Array(Array<Item>, Array<Hash>)] [deliverable items, empty records]
   # @raise [Blocked] listing every dirty or uninspectable session; nothing
   #   was fetched
-  # @raise [Shotgun::Error] naming the session whose fetch or branch check
-  #   failed, only when failures is nil
-  def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE, failures: nil)
+  def self.prepare(repo_dir, records, mountpoint: method(:mountpoint), wrap: UNSHARE, failures:)
     items = []
     empty = []
     made = []
@@ -178,9 +174,6 @@ class Shotgun::Deliver
         # Open3 must not take the other sessions down with this one
         why = e.is_a?(Shotgun::Error) ? e.message : "#{e.class}: #{e.message}"
         line = "session #{printable(id.to_s)}: #{printable(why)}"
-        raise e unless failures || e.is_a?(Shotgun::Error)
-        raise Shotgun::Error, line unless failures
-
         failures << line
         delete_ref(repo_dir, made.delete(tmp)) if made.include?(tmp)
       end
@@ -188,8 +181,7 @@ class Shotgun::Deliver
     done = true
     [items, empty]
   ensure
-    # any exception (a Shotgun::Error with no `failures`, or Integer(),
-    # Errno from Open3, ...) leaves no temp refs behind; on success the
+    # an exception escaping the loop (e.g. from delete_ref) leaves no temp refs behind; on success the
     # items' refs stay for create_branches
     made.each { |ref| delete_ref(repo_dir, ref) } unless done
   end
@@ -213,8 +205,11 @@ class Shotgun::Deliver
 
       check_clone(clone, wrap: wrap)
       problems << Problem.new(record: record, kind: :dirty) if Shotgun::WorkspaceStatus.dirty?(clone, wrap: wrap)
-    rescue Shotgun::Error => e
-      problems << Problem.new(record: record, kind: :inspection_error, detail: e.message)
+    rescue StandardError => e
+      # Errno from Open3 (podman/sh not exec-able) or an inspector bug must
+      # block this session, not crash the whole run
+      detail = e.is_a?(Shotgun::Error) ? e.message : "#{e.class}: #{e.message}"
+      problems << Problem.new(record: record, kind: :inspection_error, detail: detail)
     end
     raise Blocked.new(problems) unless problems.empty?
 
