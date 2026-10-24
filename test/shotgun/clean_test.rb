@@ -104,7 +104,7 @@ class Shotgun::CleanTest < Minitest::Test
       "removable (delivered, not running):",
       "    20260928-080000-kkkk  4 hours ago",
       "",
-      "undelivered — kept unless you run clean --all (discarding loses any uncommitted work and undelivered commits in them):",
+      "undelivered — kept unless you run clean --all (discarding may lose uncommitted work and undelivered commits):",
       "    20260928-070000-uuuu  5 hours ago",
       "",
       "running — never removed:",
@@ -184,7 +184,7 @@ class Shotgun::CleanTest < Minitest::Test
   def test_confirm_names_lost_work_only_when_undelivered_sessions_are_at_stake
     out = StringIO.new
     assert_equal true, Shotgun::Clean.confirm(2, undelivered: 1, input: Tty.new("y\n"), output: out)
-    assert_match(/1 undelivered session: uncommitted work and undelivered commits .* lost/, out.string)
+    assert_match(/1 undelivered session: may lose uncommitted work and undelivered commits\)/, out.string)
     plain = StringIO.new
     Shotgun::Clean.confirm(2, input: Tty.new("n\n"), output: plain)
     assert_equal "Remove 2 volumes? [y/N] ", plain.string

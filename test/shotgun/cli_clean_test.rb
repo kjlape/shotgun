@@ -75,7 +75,7 @@ module Shotgun
         removable (delivered, not running):
             20260928-080000-kkkk  just now
 
-        undelivered — kept unless you run clean --all (discarding loses any uncommitted work and undelivered commits in them):
+        undelivered — kept unless you run clean --all (discarding may lose uncommitted work and undelivered commits):
             20260928-070000-uuuu  just now
 
         running — never removed:
@@ -174,7 +174,7 @@ module Shotgun
 
       out, err, status = clean(@repo, "--all")
       assert_equal 2, status.exitstatus, err
-      assert_match(/discarding loses any uncommitted work/, out)
+      assert_match(/discarding may lose uncommitted work/, out)
       assert_match(/nothing removed: no terminal/, err)
       assert File.exist?(File.join(@shim, "volumes", volume("20260928-070000-uuuu"))), "nothing was deleted"
     end
@@ -184,7 +184,7 @@ module Shotgun
 
       out, _err, status = pty_clean("n\n", "--all")
       assert_equal 0, status.exitstatus
-      assert_match(/uncommitted work and undelivered commits in them will be lost\)\? \[y\/N\]/, out)
+      assert_match(/may lose uncommitted work and undelivered commits\)\? \[y\/N\]/, out)
       assert_match(/kept 1 volume/, out)
     end
 
