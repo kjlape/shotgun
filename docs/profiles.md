@@ -110,23 +110,24 @@ ended and hasn't been delivered yet, and creates `shotgun/<session id>` in
 your repo at the commit the agent's clone had checked out. It never prompts
 and never touches a running session. Delivery:
 
-- **refuses the whole batch while any session holds uncommitted work.**
+- **holds back any session that holds uncommitted work.**
   Before fetching anything, it checks every collected session's workspace
   for staged or unstaged changes, deleted or conflicted files, and untracked
-  files that aren't ignored. If any session has some, or any existing
-  workspace can't be checked reliably, nothing is delivered: no branch is
-  created, no session (clean, empty or dirty) is marked delivered, session
-  storage is left as it is, and `shotgun deliver` exits 2. Each dirty
-  session is named in a warning, and each one that couldn't be checked gets
-  its own error, so a failed check is never mistaken for uncommitted work or
-  for a clean workspace. Refused sessions keep showing up in the pending
-  sessions notice. Resolve the work inside the session workspaces, keep
-  their storage, and run `shotgun deliver` again. Ignored untracked files
-  (build output, caches) don't block delivery; tracked files count even if
-  they match an ignore rule. The check covers the session's top-level
-  Git-visible workspace, not nested repositories, ignored files, other
-  branches or unreachable history, and your own checkout's uncommitted
-  changes never block it.
+  files that aren't ignored. A session that has some, or whose existing
+  workspace can't be checked reliably, is held back whole: it is not
+  fetched, no branch is created for it, it is not marked delivered, its
+  storage and record are left exactly as they were, and `shotgun deliver`
+  exits 2. The other sessions still deliver. Each dirty session is named in
+  a warning, and each one that couldn't be checked gets its own error, so a
+  failed check is never mistaken for uncommitted work or for a clean
+  workspace. Held-back sessions keep showing up in the pending sessions
+  notice and are treated as undelivered by cleanup. Resolve the work inside
+  the session workspaces, keep their storage, and run `shotgun deliver`
+  again. Ignored untracked files (build output, caches) don't hold a session
+  back; tracked files count even if they match an ignore rule. The check
+  covers the session's top-level Git-visible workspace, not nested
+  repositories, ignored files, other branches or unreachable history, and
+  your own checkout's uncommitted changes never hold anything back.
 - **creates branches only.** It never moves an existing branch (a
   `shotgun/<id>` that already exists elsewhere is refused, not
   fast-forwarded), and never touches or checks out the branch you're on.
@@ -143,11 +144,10 @@ and never touches a running session. Delivery:
   clone's hooks, fsmonitor or upload-pack hook, and every fetched object is
   fsck-checked.
 - **fetches nothing from remotes** (submodule recursion is off).
-- **is all or nothing until the checks pass, then per session.** If any
-  session is dirty or can't be read, nothing is delivered. Once the checks
-  pass, a session whose fetch or branch creation fails is skipped and stays
-  pending while the others still land; every failure is listed together and
-  `shotgun deliver` exits 2.
+- **works per session.** A dirty or unreadable session is held back and the
+  rest are delivered. A session whose fetch or branch creation fails is
+  skipped and stays pending while the others still land; every failure and
+  every held-back session is listed together and `shotgun deliver` exits 2.
 
 A session whose workspace is clean and that has no commits of its own is
 marked delivered without a word, as is one whose volume is gone. Delivery

@@ -220,27 +220,35 @@ module Shotgun
     # deliver [<repo>]: lands every ended, undelivered git-mode session of the
     # repo as a shotgun/<id> branch (see Deliver). Never prompts, so --yolo
     # means nothing here and is dropped.
-    # @return [Integer] 0, or 2 when nothing (or only part) could be delivered,
-    #   including a batch refused because a session is dirty or uninspectable
+    # @return [Integer] 0, or 2 when anything was held back (a session that is
+    #   dirty or uninspectable stays pending, its record untouched, while the
+    #   clean ones deliver) or failed
     def self.deliver(argv)
       argv = argv.reject { |a| a == "--yolo" }
       return usage_error("deliver takes at most one repo directory") if argv.size > 1
 
       repo = File.expand_path(argv.first || ".")
       created = 0
+      held = [] # dirty or uninspectable sessions: left pending, record untouched
       begin
         Shotgun::Paths.validate_repo(repo)
         dir = Shotgun::Session.dir(repo)
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
         pending = undelivered.empty? ? [] : Shotgun::Session.pending(undelivered, running: Shotgun::Session.running_ids)
         failures = [] # per-session prepare failures: those stay pending, the rest land
-        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures)
+        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures, held: held)
         empty.each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
         if items.empty?
           raise Shotgun::Deliver::Failed, failures unless failures.empty?
 
-          puts "nothing to deliver"
-          return 0
+          # held-back sessions are reported (and exit 2)
+          if held.empty?
+            puts "nothing to deliver"
+            return 0
+          end
+
+          Shotgun::Deliver.held_back_lines(held).each { |line| warn line }
+          return 2
         end
 
         puts Shotgun::Deliver.header(items.size)
@@ -260,15 +268,13 @@ module Shotgun
         raise Shotgun::Deliver::Failed, failures unless failures.empty?
 
         puts Shotgun::Deliver.footer(created, repo)
-        0
-      rescue Shotgun::Deliver::Blocked => e
-        # raised by prepare, before any record write or branch: no footer
-        Shotgun::Deliver.blocked_lines(e).each { |line| warn line }
-        2
+        Shotgun::Deliver.held_back_lines(held).each { |line| warn line }
+        held.empty? ? 0 : 2
       rescue Shotgun::Error => e
         puts Shotgun::Deliver.footer(created, repo) if created.positive?
         failures = e.is_a?(Shotgun::Deliver::Failed) ? e.failures : [e.message]
         Shotgun::Deliver.failure_lines(failures).each { |line| warn line }
+        Shotgun::Deliver.held_back_lines(held).each { |line| warn line }
         2
       end
     end
