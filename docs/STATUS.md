@@ -61,7 +61,7 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-None awaiting betting.
+- [herdr-state-broker](pitches/herdr-state-broker.md): in-band agent state for herdr via a one-way, per-pane reporting channel (never the raw socket); outcome of the herdr interface spike
 
 ---
 
