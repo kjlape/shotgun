@@ -82,4 +82,17 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/never approved by a headless launch/, doc)
     assert_match(/\*\*An allowed host that accepts data is still a channel\*\*/, doc)
   end
+
+  # The agents section must say what goes over (read-only, only the chosen
+  # agent's), that the agent's home is session-only, that permission prompts
+  # stay, and the token-refresh limit.
+  def test_agents_section_states_forwarding_home_and_limits
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    assert_match(/^## Agents$/, doc)
+    assert_match(/\*\*Only the chosen agent's files go over, read-only\.\*\*/, doc)
+    assert_match(/\*\*discarded when it\s+ends\*\*/, doc)
+    assert_match(/\*\*its permission prompts are untouched\*\*/, doc)
+    assert_match(/\*\*A read-only token can't be refreshed and saved by the agent\.\*\*/, doc)
+    assert_match(/\*\*The forwarded credential is readable by everything in the sandbox\.\*\*/, doc)
+  end
 end

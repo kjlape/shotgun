@@ -26,8 +26,23 @@ class Shotgun::Agent
 
   BUILTIN = {
     "pi" => Spec.new(name: "pi", command: nil, binary: nil, home: nil, env: {}, hosts: [], setup: nil),
-    "claude" => Spec.new(name: "claude", command: ["claude"], binary: "claude", home: nil, env: {},
-                         hosts: [], setup: nil),
+    # Claude Code. Its config dir is the session-only home (CLAUDE_CONFIG_DIR
+    # also moves .claude.json in there). Updater, telemetry and claude.ai
+    # connectors (the account's mail, drives, …) are off. The setup seeds a
+    # minimal .claude.json so it starts without onboarding and without the
+    # trust dialog for /workspace (the sandbox is the boundary; its
+    # permission prompts are untouched), and uses the image's rg when there
+    # is one (the bundled one needs glibc).
+    "claude" => Spec.new(
+      name: "claude", command: ["claude"], binary: "claude", home: "/home/dev/.claude",
+      env: {"CLAUDE_CONFIG_DIR" => "/home/dev/.claude", "DISABLE_AUTOUPDATER" => "1",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" => "1", "ENABLE_CLAUDEAI_MCP_SERVERS" => "false"},
+      hosts: [],
+      setup: <<~SH
+        [ -e /home/dev/.claude/.claude.json ] || printf '%s\n' '{"hasCompletedOnboarding":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}}' > /home/dev/.claude/.claude.json
+        if command -v rg >/dev/null 2>&1; then export USE_BUILTIN_RIPGREP=0; fi
+      SH
+    ),
     "codex" => Spec.new(name: "codex", command: ["codex"], binary: "codex", home: nil, env: {},
                         hosts: [], setup: nil)
   }.freeze

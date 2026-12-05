@@ -135,6 +135,16 @@ class Shotgun::PathsTest < Minitest::Test
     refused("~/.local", /protected path/)
   end
 
+  # Claude Code's and Codex's host state: only Harness's vetted files from
+  # them reach a sandbox, read-only; no .pi-sandbox path may mount them
+  def test_rejects_claude_code_and_codex_state
+    refused("~/.claude", /protected path/)
+    refused("~/.claude/projects", /protected path/)
+    refused("~/.claude.json", /protected path/)
+    refused("~/.codex", /protected path/)
+    refused("~/.codex/sessions", /protected path/)
+  end
+
   def test_rejects_the_approval_store
     refused("~/.config/shotgun", /protected path/)
     refused("~/.config/shotgun/approvals.json", /protected path/)

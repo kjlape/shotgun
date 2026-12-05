@@ -16,6 +16,31 @@ module Shotgun
       end
     end
 
+    def test_claude_forwards_its_files_read_only_into_a_session_only_home
+      with_repo do |repo, home|
+        dir = File.join(home, ".claude")
+        FileUtils.mkdir_p(File.join(dir, "projects"))
+        File.write(File.join(dir, ".credentials.json"), "{}")
+        File.write(File.join(dir, "settings.json"), "{}")
+        out, err, status = Open3.capture3(env(home), exe, "--headless", "--agent", "claude", repo)
+        assert_equal 0, status.exitstatus, err
+        lines = out.lines(chomp: true)
+        assert_includes lines, "forwarding (read-only): ~/.claude/.credentials.json, ~/.claude/settings.json"
+        assert_includes lines, "agent home: /home/dev/.claude (writable, this session only)"
+        assert_includes err, " -v #{dir}/.credentials.json:/home/dev/.claude/.credentials.json:ro "
+        assert_includes err, " --tmpfs /home/dev/.claude:rw,exec,nosuid,nodev,mode\\=0700,U "
+        refute_includes err, "#{dir}/projects"
+      end
+    end
+
+    def test_a_pi_sandbox_path_cannot_reach_claudes_state
+      with_repo(%(paths = ["~/.claude"]\n)) do |repo, home|
+        _, err, status = Open3.capture3(env(home), exe, "--agent", "claude", repo)
+        assert_equal 2, status.exitstatus
+        assert_match(%r{reaches ~/.claude\)}, err)
+      end
+    end
+
     def test_flag_takes_the_equals_form_any_order_and_run
       with_repo do |repo, home|
         out, err, status = Open3.capture3(env(home), exe, "run", "--agent=codex", "--egress", repo, "--", "codex", "exec", "hi")

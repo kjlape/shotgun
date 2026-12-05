@@ -30,6 +30,33 @@ require_relative "paths"
 #     trust.json           host repo paths; meaningless inside the sandbox
 #     models-store.json    discovery cache that also caches refreshed Radius
 #                          gateway tokens; regenerable, so it stays behind
+#
+# Claude Code ("claude"; audit of ~/.claude and ~/.claude.json, 2026-12-05,
+# Claude Code 2.1.337). Its writable home is a session-only tmpfs at
+# /home/dev/.claude (Agent), CLAUDE_CONFIG_DIR points there, and these sit
+# inside it:
+#   forwarded, read-only:
+#     .credentials.json  the claude.ai OAuth tokens — the practicality
+#                        concession, like pi's auth.json. It also holds the
+#                        user's MCP server sign-ins (mcpOAuth); the file is
+#                        forwarded whole or not at all. Read-only: a refresh
+#                        the agent makes can't be saved (docs/profiles.md)
+#     settings.json      model, permissions, env; hooks and statusLine
+#                        commands in it name host paths that aren't there, so
+#                        they fail inside the jail
+#     CLAUDE.md          user instructions
+#     skills/ agents/ commands/  user resources (per entry, like pi's skills)
+#   deliberately NOT forwarded:
+#     ~/.claude.json       account state, every project's history and trust
+#                          decisions, MCP server definitions with their env
+#                          secrets; the sandbox gets a minimal session-local
+#                          one instead (onboarding done, /workspace trusted)
+#     projects/ sessions/ history.jsonl file-history/ todos/ shell-snapshots/
+#     session-env/ paste-cache/ debug/ backups/
+#                          transcripts and history: the sandbox keeps its own,
+#                          discarded at exit
+#     plugins/ hooks/      executable code and its caches
+#     cache/ statsig/ telemetry/ state/ daemon/ jobs/  caches and runtime state
 class Shotgun::Harness
   # host_rel: under the host's $HOME  container_abs: where it lands in the sandbox
   Entry = Struct.new(:host_rel, :container_abs, keyword_init: true)
@@ -44,7 +71,10 @@ class Shotgun::Harness
       Entry.new(host_rel: ".pi/agent/themes", container_abs: "/home/dev/.pi/agent/themes"),
       Entry.new(host_rel: ".pi/agent/extensions", container_abs: "/home/dev/.pi/agent/extensions"),
       Entry.new(host_rel: ".pi/agent/prompts", container_abs: "/home/dev/.pi/agent/prompts")
-    ].freeze
+    ].freeze,
+    "claude" => %w[.credentials.json settings.json CLAUDE.md skills agents commands].map do |name|
+      Entry.new(host_rel: ".claude/#{name}", container_abs: "/home/dev/.claude/#{name}")
+    end.freeze
   }.freeze
 
   # mounts:    [[host, container, "ro"], ...] — feeds RepoLaunch#extra_mounts

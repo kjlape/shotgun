@@ -56,7 +56,10 @@ class Shotgun::Paths
 
   # Paths under $HOME that no whitelist may reach, nor any ancestor of one
   # (so "~/.config" is refused because of "~/.config/gh"): credential stores,
-  # the host agent's own state (~/.pi, which also shadows the state volume),
+  # the host agents' own state (~/.pi, which also shadows the state volume;
+  # Claude Code's ~/.claude and ~/.claude.json, which hold its credentials,
+  # every project's transcripts and MCP server secrets; Codex's ~/.codex —
+  # only Harness's vetted files from them ever reach a sandbox, read-only),
   # host podman storage (which also shadows the nested engine's), and
   # shotgun's own approvals (Approval::STORE), which the sandbox must not forge,
   # and herdr's config/state dirs, which hold its control sockets (a holder can
@@ -64,7 +67,7 @@ class Shotgun::Paths
   PROTECTED_DIRS = %w[
     .ssh .gnupg .aws .azure .kube .docker .password-store .netrc .git-credentials
     .config/gh .config/containers .local/share/keyrings
-    .pi .local/share/containers
+    .pi .claude .claude.json .codex .local/share/containers
     .config/shotgun
     .config/herdr .local/state/herdr
   ].freeze

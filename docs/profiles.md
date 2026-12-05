@@ -463,6 +463,78 @@ Stow-style symlinked skill entries are resolved and mounted individually
 (dangling entries are skipped), and every symlink is checked: a link that
 resolves to `$HOME`, its ancestors, or a protected path refuses the launch.
 
+## Agents
+
+Pi is the default agent and launches exactly as it always has. Claude Code
+(`claude`) and Codex (`codex`) are built in too; pick one per launch:
+
+```sh
+shotgun --agent claude <repo>                        # interactive Claude Code
+shotgun --headless --agent claude <repo> -- claude -p "fix the failing spec" --permission-mode acceptEdits
+shotgun --agent codex <repo> -- codex exec --sandbox workspace-write "…"
+```
+
+`--agent` is the host's own choice: it needs no approval and works with
+`--headless`. With no command after the repo the sandbox runs the agent
+itself; with one, that command runs as given, with the agent's
+configuration in place (`shotgun --agent claude <repo> sh` is a shell in
+which `claude` is signed in). Git mode works the same way. The summary shows
+`agent: <name> (--agent)`, what is forwarded and the agent's home.
+
+**Only the chosen agent's files go over, read-only.** Choosing Claude Code
+forwards none of pi's configuration, and the other way round. Each agent's
+list is the vetted one in `lib/shotgun/harness.rb`:
+
+- **Claude Code:** `~/.claude/.credentials.json`, `~/.claude/settings.json`,
+  `~/.claude/CLAUDE.md`, and the entries of `~/.claude/skills`,
+  `~/.claude/agents`, `~/.claude/commands`.
+
+Never forwarded: transcripts, history, sessions, logs, caches, plugins, hook
+scripts, and Claude Code's account file `~/.claude.json` (every project's
+history and its MCP servers' secrets). `~/.claude`, `~/.claude.json` and
+`~/.codex` are protected paths, like `~/.pi`: no `.pi-sandbox` path can
+mount them, and a forwarded symlink that resolves into one refuses the
+launch.
+
+**A session-only home.** Claude Code writes to its config directory
+constantly, so it gets a fresh, empty, writable directory at
+`/home/dev/.claude` that is private to the session and **discarded when it
+ends** (a tmpfs owned by the sandbox user; nothing of it is on the host).
+The read-only files sit inside it; writing to them fails (`Read-only file
+system`). Nothing carries over between launches: no resuming an earlier
+conversation. Shotgun seeds a minimal account file there so Claude Code
+starts without its onboarding screens and without the "trust this folder?"
+dialog for `/workspace`; **its permission prompts are untouched**. Pass its
+own flags (`--permission-mode`, `--allowedTools`, …) in the command when an
+unattended run needs fewer prompts. Its auto-updater, telemetry and the
+claude.ai connectors (the account's mail, calendar and drives) are switched
+off in the sandbox.
+
+**Missing agent.** Every agent but pi runs behind a small check: if the
+image has no `claude` (or `codex`) on `PATH`, the sandbox prints
+`shotgun: the claude agent needs claude on PATH and this image has none; …`
+and exits 127 before anything else runs. The check happens in the sandbox,
+not before it starts: shotgun never probes a named image.
+
+**Limits.**
+
+- **A read-only token can't be refreshed and saved by the agent.** The
+  forwarded access token is used until it expires. Then the agent tries to
+  refresh it: it may hold the new token in memory for the rest of the
+  session, or fail and ask you to sign in, which you can't do usefully in
+  the sandbox. With a provider that rotates refresh tokens, a refresh inside
+  the sandbox can also leave the host's copy unusable, signing the host's
+  agent out. Before a long unattended run, start the agent on the host once
+  so its token is fresh. A proxy that holds the key outside the sandbox is
+  the later option; it is not built.
+- **The forwarded credential is readable by everything in the sandbox.**
+  Whatever the agent runs can read it and send it to any host it can reach;
+  the egress allowlist bounds where, not what. Claude Code's credentials
+  file also holds your MCP servers' sign-ins; it goes over whole or not at
+  all.
+- Hooks, status lines and plugins named in a forwarded `settings.json` point
+  at host files that aren't in the sandbox; they fail there.
+
 ## `compose`
 
 `repo` plus a container engine *inside* the sandbox. The agent's container

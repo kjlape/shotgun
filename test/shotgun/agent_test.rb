@@ -1,5 +1,6 @@
 require_relative "../test_helper"
 require "fileutils"
+require "json"
 require "open3"
 require "tmpdir"
 
@@ -63,5 +64,26 @@ class Shotgun::AgentTest < Minitest::Test
   def run_wrapper(agent, bin, command)
     argv = Shotgun::Agent.command(Shotgun::Agent.fetch(agent), command)
     Open3.capture3({"PATH" => bin}, "/bin/sh", *argv[1..])
+  end
+
+  # the session-only home: a tmpfs owned by the image's user, plus env; the
+  # setup seeds a minimal account file (onboarding done, /workspace trusted)
+  def test_claude_gets_a_session_only_home_env_and_a_seed
+    claude = Shotgun::Agent.fetch("claude")
+    args = Shotgun::Agent.args(claude)
+    assert_equal ["--tmpfs", "/home/dev/.claude:rw,exec,nosuid,nodev,mode=0700,U"], args.first(2)
+    env = args.each_slice(2).select { |flag, _| flag == "-e" }.map(&:last)
+    assert_includes env, "CLAUDE_CONFIG_DIR=/home/dev/.claude"
+    assert_includes env, "DISABLE_AUTOUPDATER=1"
+    assert_includes env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+    assert_includes env, "ENABLE_CLAUDEAI_MCP_SERVERS=false"
+    refute(env.any? { |e| e.match?(/TOKEN|KEY|SECRET/) }, "no credential in the environment")
+
+    seed = claude.setup[/'(\{.*\})'/, 1]
+    assert_equal({"hasCompletedOnboarding" => true,
+                  "projects" => {"/workspace" => {"hasTrustDialogAccepted" => true,
+                                                  "hasCompletedProjectOnboarding" => true}}}, JSON.parse(seed))
+    assert_match(%r{\[ -e /home/dev/.claude/.claude.json \] \|\|}, claude.setup, "never overwrites an existing one")
+    refute_match(/dangerously|bypassPermissions|permission-mode/, claude.setup + claude.command.join(" "))
   end
 end

@@ -185,6 +185,7 @@ class Shotgun::Plan
       *skipped.map { |entry| "skipping #{entry}: does not exist on the host" },
       *Shotgun::Mask.summary_lines(masks),
       *forward.summary_lines,
+      *(["agent home: #{spec.home} (writable, this session only)"] if spec.home),
       *Shotgun::Egress.summary_lines(policy),
       "agent state: #{launch.state_volume}",
       "approvals: off",
