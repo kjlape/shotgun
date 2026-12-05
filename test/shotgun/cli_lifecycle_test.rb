@@ -166,7 +166,7 @@ module Shotgun
              "nothing is written before approval"
     end
 
-    def test_a_caller_id_names_the_git_session_volume_and_branch
+    def test_a_caller_id_names_the_git_session_volume_branch_and_listing
       git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
       system(*git, "init", "-q", "-b", "main", @repo, exception: true)
       system(*git, "-C", @repo, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
@@ -182,6 +182,116 @@ module Shotgun
       assert_equal "shotgun/job-7", launch["branch"]
       assert_equal "dry_run", events.last["reason"]
 
+      out, err, status = Open3.capture3(env, exe, "sessions", @repo, "--json")
+      assert_equal 0, status.exitstatus, err
+      listed = JSON.parse(out)
+      assert_equal ["job-7"], listed.map { |s| s["id"] }
+      assert_equal volume, listed.first["volume"]
+      assert_equal "shotgun/job-7", listed.first["branch"]
+      assert_equal "ended", listed.first["state"]
+      assert_equal "dry_run", listed.first["exit"]["reason"]
+    end
+
+    def test_sessions_lists_states_for_one_repo_or_all
+      dir = Shotgun::Session.dir(@repo, home: @home)
+      claim = ->(id, **extra) { Shotgun::Session.claim(dir, Shotgun::Session.workspace_record(@repo, id: id).merge(extra)) }
+      claim.call("live", "pid" => dead_pid, "profile" => "repo", "agent" => "pi")
+      claim.call("done", "pid" => dead_pid)
+      Shotgun::Lifecycle.write_exit(dir, "done", Shotgun::Lifecycle.exit_record(code: 0, reason: "agent_exited", agent_status: 0))
+      claim.call("booting", "pid" => Process.pid)
+      claim.call("lost", "pid" => dead_pid)
+      other = File.join(@tmp, "other")
+      Shotgun::Session.claim(Shotgun::Session.dir(other, home: @home), Shotgun::Session.workspace_record(other, id: "elsewhere"))
+      File.write(File.join(@fake, "running"), "live\n")
+
+      out, err, status = Open3.capture3(env, exe, "sessions", @repo, "--json")
+      assert_equal 0, status.exitstatus, err
+      states = JSON.parse(out).to_h { |s| [s["id"], s["state"]] }
+      assert_equal({"live" => "running", "done" => "ended", "booting" => "starting", "lost" => "ended"}, states)
+      assert_equal "agent_exited", JSON.parse(out).find { |s| s["id"] == "done" }["exit"]["reason"]
+
+      out, err, status = Open3.capture3(env, exe, "sessions")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/\AID +STATE +MODE +PROFILE +AGENT +EXIT +STARTED +REPO$/, out)
+      assert_match(/^live +running +- +repo +pi /, out)
+      assert_match(/^done +ended .* agent_exited 0 /, out)
+      assert_match(/^elsewhere .*#{Regexp.escape(other)}$/, out)
+
+      assert_equal "no sessions\n", Open3.capture3(env, exe, "sessions", File.join(@tmp, "none"))[0]
+      assert_equal 2, Open3.capture3(env, exe, "sessions", "a", "b")[2].exitstatus
+    end
+
+    def test_stop_ends_a_session_whose_launcher_is_gone_and_cleans_up_after_it
+      %w[stop kill].each do |mode|
+        id = "orphan-#{mode}"
+        dir = Shotgun::Session.dir(@repo, home: @home)
+        network = "shotgun-egress-#{mode}"
+        Shotgun::Session.claim(dir, Shotgun::Session.workspace_record(@repo, id: id)
+                                                    .merge("pid" => dead_pid, "egress" => {"network" => network}))
+        File.write(File.join(@fake, "running"), "#{id}\n")
+        out, err, status = Open3.capture3(env, exe, mode, id)
+        assert_equal 0, status.exitstatus, err
+        assert_equal "#{mode == "kill" ? "killed" : "stopped"} session #{id}\n", out
+        signal = mode == "kill" ? "kill --signal KILL c0ffee00c0ffee00" : "stop --time 5 c0ffee00c0ffee00"
+        assert_includes log, signal
+        assert_includes log, "rm -f --time 0 #{network}"
+        assert_includes log, "network rm -f #{network}"
+        exit = Shotgun::Lifecycle.read_exit(dir, id)
+        assert_equal(mode == "kill" ? "killed" : "stopped", exit["reason"])
+        assert_nil exit["exit_code"]
+
+        out, _err, status = Open3.capture3(env, exe, mode, id)
+        assert_equal 0, status.exitstatus
+        assert_equal "session #{id} already ended\n", out
+      end
+    end
+
+    def test_stop_refuses_unknown_and_malformed_ids
+      _out, err, status = Open3.capture3(env, exe, "stop", "nope")
+      assert_equal 2, status.exitstatus
+      assert_match(/no session nope/, err)
+      _out, err, status = Open3.capture3(env, exe, "kill", "../x")
+      assert_equal 2, status.exitstatus
+      assert_match(/invalid session id/, err)
+      assert_equal 2, Open3.capture3(env, exe, "stop")[2].exitstatus
+    end
+
+    # Another shotgun process stops a live launch: the launcher reports
+    # "stopped" with the agent's status and cleans up as on any exit.
+    def test_stop_a_session_running_under_another_launcher
+      launcher = spawn_launch(env("FAKE_BLOCK" => "1"), "--session-id", "live-1", "--events", @events, @repo)
+      assert wait_for { File.exist?(File.join(@fake, "started")) }, "the fake container never started"
+      File.write(File.join(@fake, "running"), "live-1\n")
+      assert wait_for { events.any? { |e| e["event"] == "started" } }
+
+      out, err, status = Open3.capture3(env, exe, "stop", "live-1")
+      assert_equal 0, status.exitstatus, err
+      assert_equal "stopped session live-1\n", out
+      _, launched = Process.wait2(launcher)
+      assert_equal 143, launched.exitstatus
+      ended = events.last
+      assert_equal "exit", ended["event"]
+      assert_equal "stopped", ended["reason"]
+      assert_equal 143, ended["agent_exit_status"]
+    end
+
+    # A stop that arrives while the launcher is still bringing up egress: the
+    # container is never started, and the launcher still removes the proxy.
+    def test_stop_before_the_container_starts
+      launcher = spawn_launch(env, "--egress", "--session-id", "early", "--events", @events, @repo)
+      assert wait_for { log.any? { |l| l.start_with?("network create") } }
+      stopper = spawn_cli(env, "stop", "early")
+      dir = Shotgun::Session.dir(@repo, home: @home)
+      assert wait_for { File.exist?(File.join(dir, "early.stop")) }
+      FileUtils.touch(File.join(@fake, "go"))
+      _, launched = Process.wait2(launcher)
+      _, stopped = Process.wait2(stopper)
+      assert_equal 0, stopped.exitstatus
+      assert_equal 143, launched.exitstatus
+      refute(log.any? { |l| l.start_with?("run --name") }, "the container never started")
+      assert(log.any? { |l| l.start_with?("network rm -f shotgun-egress-") })
+      assert_equal "stopped", events.last["reason"]
+      assert_nil events.last["agent_exit_status"]
     end
 
     private

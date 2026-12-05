@@ -16,6 +16,8 @@ module Shotgun
       when "deliver" then deliver(argv)
       when "clean" then clean(argv)
       when "scaffold" then scaffold(argv)
+      when "sessions" then sessions(argv)
+      when "stop", "kill" then stop(argv, command)
       when "--help", "-h", "help" then help(argv)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
@@ -542,6 +544,134 @@ module Shotgun
       usage_error(e.message)
     end
 
+    # sessions [<repo>] [--json]: every session of the repo (of every repo
+    # without one), newest first, with its state (Lifecycle.state: running,
+    # starting, ended, delivered, unknown) and exit record. --json prints one
+    # JSON array of the records as stored, plus "state" and "exit". Read-only;
+    # podman is asked once, and when it can't be, states without an exit
+    # record read "unknown" (exit 0 still: the listing itself worked).
+    # @return [Integer] 0, or 2 on a usage error
+    def self.sessions(argv)
+      json = argv.delete("--json") ? true : false
+      return usage_error("sessions takes at most one repo directory and --json") if argv.size > 1 || argv.first&.start_with?("-")
+
+      records =
+        if argv.first
+          Shotgun::Session.records(Shotgun::Session.dir(File.expand_path(argv.first)))
+        else
+          Shotgun::Session.records_everywhere
+        end
+      running = nil
+      unless records.empty?
+        begin
+          running = Shotgun::Session.running_ids
+        rescue Shotgun::Error => e
+          warn "shotgun: #{e.message}; showing states from records only"
+        end
+      end
+      entries = records.map do |record|
+        Shotgun::Lifecycle.listing_entry(record, dir: Shotgun::Session.dir(record["repo"]), running: running)
+      end
+      if json
+        puts JSON.generate(entries)
+      elsif entries.empty?
+        puts "no sessions"
+      else
+        rows = entries.map do |e|
+          ending = e["exit"] && [e["exit"]["reason"], e["exit"]["exit_code"]].compact.join(" ")
+          [e["id"], e["state"], e["git"] == false ? "-" : "git", e["profile"] || "-", e["agent"] || "-",
+           ending || "-", e["started"], e["repo"]]
+        end
+        rows.unshift(%w[ID STATE MODE PROFILE AGENT EXIT STARTED REPO])
+        widths = rows.transpose.map { |col| col.map { |c| c.to_s.size }.max }
+        rows.each { |row| puts row.each_with_index.map { |c, i| i == row.size - 1 ? c : c.to_s.ljust(widths[i]) }.join("  ") }
+      end
+      0
+    end
+
+    # stop <id> / kill <id>: ends a session, whichever shotgun process
+    # started it. Narrow-only: nothing but ending the session is reachable.
+    # The request is recorded first (<id>.stop), so a launcher that has not
+    # started its container yet won't, and reports "stopped"/"killed". Then
+    # the container (found by its label) gets podman stop (SIGTERM, then
+    # SIGKILL after Runner::STOP_TIMEOUT) or podman kill. A live launcher
+    # cleans up as on any exit (egress proxy and network, exit record); when
+    # it is gone (SIGKILLed), or doesn't within Lifecycle::LAUNCHER_WAIT,
+    # stop removes the egress proxy and network itself and writes the exit
+    # record. The session volume stays, as after any exit, for deliver.
+    # @return [Integer] 0 (stopped, or already ended), 2 unknown or invalid
+    #   id, 3 podman failure
+    def self.stop(argv, mode)
+      return usage_error("#{mode} takes one session id") unless argv.size == 1
+
+      id = argv.first
+      begin
+        Shotgun::Session.validate_id!(id)
+      rescue Shotgun::Error => e
+        return usage_error(e.message)
+      end
+      dir, record = Shotgun::Session.find(id)
+      unless record
+        warn "shotgun: no session #{id}"
+        return Shotgun::Lifecycle::EXIT_REFUSED
+      end
+      lc = Shotgun::Lifecycle
+      containers = lc.containers(id)
+      if containers.empty? && lc.read_exit(dir, id)
+        puts "session #{id} already ended"
+        return 0
+      end
+
+      lc.request_stop(dir, id, mode)
+      launcher = record["pid"].is_a?(Integer) && lc.alive?(record["pid"])
+      if containers.empty? && launcher
+        # a launcher still starting may be about to create the container;
+        # an exit record ([], truthy) ends the wait too
+        containers = wait_for(lc::LAUNCHER_WAIT) do
+          found = lc.containers(id)
+          found unless found.empty? && !lc.read_exit(dir, id)
+        end || []
+      end
+      lc.signal(id, containers, mode)
+      ended = wait_for(lc::LAUNCHER_WAIT) { lc.read_exit(dir, id) } if launcher
+      if !ended && launcher && lc.alive?(record["pid"]) && containers.empty?
+        puts "#{mode} requested: session #{id} is still starting and will not launch"
+        return 0
+      end
+      unless ended
+        cleanup_session(record)
+        lc.write_exit(dir, id, lc.exit_record(code: nil, reason: mode == "kill" ? "killed" : "stopped",
+                                              message: "ended by shotgun #{mode}; the launcher was gone"))
+      end
+      puts "#{mode == "kill" ? "killed" : "stopped"} session #{id}"
+      0
+    rescue Shotgun::Error => e
+      warn "shotgun: #{e.message}"
+      Shotgun::Lifecycle::EXIT_LAUNCH_FAILED
+    end
+
+    # What a launcher's exit removes, for when the launcher is gone: the
+    # egress proxy and network (the container ran with --rm).
+    def self.cleanup_session(record)
+      network = record.dig("egress", "network")
+      return unless network
+
+      proxy = Shotgun::Egress::Proxy.new(network: network, container: network)
+      Shotgun::Egress.stop(proxy).each { |line| warn line }
+    end
+
+    # Polls the block every 0.1s for up to seconds.
+    # @return the block's first truthy value, or nil
+    def self.wait_for(seconds)
+      (seconds * 10).times do
+        value = yield
+        return value if value
+
+        sleep 0.1
+      end
+      nil
+    end
+
     # Refusal: volumes were offered for deletion but nothing was deleted.
     # @param count [Integer]  @param why [String]  @return [Integer] always 2
     def self.refused(count, why)
@@ -554,7 +684,8 @@ module Shotgun
     LAUNCH_FLAGS = "[--yolo|--headless] [--egress] [--agent <name>] [--session-id <id>] [--events <path>]"
     USAGE = "shotgun #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
             "shotgun run #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun deliver [<repo>] | " \
-            "shotgun clean [<repo>] [--all] | shotgun scaffold [--file <path>]"
+            "shotgun clean [<repo>] [--all] | shotgun scaffold [--file <path>] | " \
+            "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id>"
 
     # --help/-h/help: prints the usage line (every subcommand with its
     # syntax, scaffold included) plus a hint on scaffold. Pure output, exit 0;
@@ -568,6 +699,8 @@ module Shotgun
       puts "  --agent <name>            run #{Shotgun::Agent::BUILTIN.keys.join(", ")} (default: #{Shotgun::Agent::DEFAULT}); forwards only that agent's vetted config"
       puts "  --session-id <id>         name the session (letters, digits, - and _; refused if taken)"
       puts "  --events <path>           append JSON lines about the session (launch, started, exit) to path"
+      puts "  sessions [<repo>] [--json]  list sessions and their state"
+      puts "  stop|kill <id>            end a session started by any shotgun process"
       puts "  exit status: the agent's own; 2 refused, 3 launch failed, 75 headless approval needed (--events tells them apart)"
       puts "  scaffold [--file <path>]  write a starting Containerfile into the current repo and set the containerfile key"
       0
