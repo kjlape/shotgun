@@ -4,6 +4,10 @@ require_relative "paths"
 
 class Shotgun::GitDir
   WORKSPACE = "/workspace"
+  # Sandbox paths shotgun mounts something of its own on: the workspace, git
+  # mode's read-only /host, and the state volume. A common dir may sit next to
+  # them but not on, in or above them.
+  RESERVED = [WORKSPACE, "/host", "#{Shotgun::Paths::SANDBOX_HOME}/.pi"].freeze
 
   # A linked worktree's (or submodule's) .git is a file pointing at a git dir
   # outside the repo, usually <main checkout>/.git/worktrees/<name>. Git inside
@@ -15,8 +19,13 @@ class Shotgun::GitDir
   #   /host in git mode; a relative gitdir: line is translated against it
   # @return [Array(String, String), nil] [host, container] bind, or nil when
   #   .git is a directory, absent, or points inside the repo
-  # @raise [Shotgun::Error] on a malformed .git file or a git dir that would
-  #   expose $HOME or a protected path
+  # A relative gitdir: line (git worktree add --relative-paths) is translated
+  # against root with .. clamped at /, so where it lands depends on the host
+  # layout: a main checkout named "workspace" next to the worktree would land
+  # on /workspace/.git and break the launch. Such a path is refused.
+  # @raise [Shotgun::Error] on a malformed .git file, a git dir that would
+  #   expose $HOME or a protected path, or one that would land on a path the
+  #   sandbox reserves (RESERVED)
   def self.mount(repo_dir, root: WORKSPACE)
     dotgit = File.join(repo_dir, ".git")
     return nil unless File.file?(dotgit)
@@ -34,8 +43,20 @@ class Shotgun::GitDir
     hit = Shotgun::Paths.protected_hit(real, home)
     raise Shotgun::Error, "#{dotgit}: refusing to mount #{real}: it is #{reason}" if reason
     raise Shotgun::Error, "#{dotgit}: refusing to mount #{real}: it reaches ~/#{hit}" if hit
+    if (clash = sandbox_clash(container))
+      raise Shotgun::Error, "#{dotgit}: the git dir #{real} lands on #{container} in the sandbox, which " \
+                            "overlaps #{clash}; move the worktree or recreate it with absolute paths"
+    end
 
     [real, container]
+  end
+
+  # @param container [String] absolute sandbox path
+  # @return [String, nil] the RESERVED path container is, sits in or contains
+  def self.sandbox_clash(container)
+    RESERVED.find do |reserved|
+      Shotgun::Paths.relative_to(container, reserved) || Shotgun::Paths.relative_to(reserved, container)
+    end
   end
 
   # Host git runs code the git dir names: hooks, and config keys such as

@@ -22,3 +22,7 @@ Outside git mode the same layout binds the common dir at `/workspace/.git`, the 
 **Impact:** the launch fails (git mode: the clone can't be made; outside git mode: two binds on one path) with a confusing message. No escape: the mount is the same read-only or already-mounted common dir, never a new host path.
 
 **Fix direction:** refuse, with a clear message, a translated common-dir path that is, sits inside, or contains a path the sandbox reserves (`/workspace`, `/host`, the state volume at `/home/dev/.pi`, and `/home/dev` itself as an ancestor). Moving the worktree, or recreating it with absolute paths, avoids it. Found 2026-12-05 while exercising D5 of the unattended app readiness roadmap.
+
+## Decision
+
+Fixed 2026-12-05 on `cycle/unattended-app-readiness`. `GitDir.mount` now refuses a translated common-dir path that is, sits in, or contains a path in `GitDir::RESERVED` (`/workspace`, `/host`, `/home/dev/.pi`), with a message naming the clash and the way out (move the worktree or recreate it with absolute paths). Refusing only narrows: no new host path is mounted. Tests: `git_dir_test.rb` (`test_relative_worktree_path_that_lands_on_a_sandbox_path_is_refused`, `test_sandbox_path_check_covers_ancestors_and_the_state_volume`). Verified by hand: the repro now exits 2 with that message before launch, and a relative-path worktree whose common dir lands elsewhere (`/dev/main/.git`) still launches, commits and delivers.
