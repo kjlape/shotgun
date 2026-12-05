@@ -84,9 +84,15 @@ Fixed bugs are in `bugs/archive/`.
 
 ---
 
+## In-progress cycle: agent commit signing
+
+- [agent-commit-signing](pitches/agent-commit-signing.md): in progress since 2026-12-05 on `cycle/agent-commit-signing`, 7 slices in [slices/agent-commit-signing/](slices/agent-commit-signing/) (wave 1: create and show the agent key; wave 2 in parallel: remove the key, opt a repo in behind approval with refusals for a missing or expired key, hand the key over as a per-session Podman secret, report signatures on delivery, sign in the session clone; wave 3: wire the launch end to end and document it). The user's binding decisions D1–D19 are in [decisions.md](slices/agent-commit-signing/decisions.md); the stress-test review was skipped by the user's decision, who approved the bet. Five open questions for the human are listed at the end of [00-overview.md](slices/agent-commit-signing/00-overview.md).
+
+---
+
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- [agent-commit-signing](pitches/agent-commit-signing.md): agent commits signed with a dedicated, Shotgun-managed SSH key (git mode only, no passphrase, no host paths or sockets)
+- None. ([agent-commit-signing](pitches/agent-commit-signing.md) is in progress.)
 
 ---
 

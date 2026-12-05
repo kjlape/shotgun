@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: in_progress
 pitched: 2026-12-05
-started: ~
+started: 2026-12-05
 completed: ~
 audited: ~
-slices: ~
+slices: slices/agent-commit-signing/
 ---
 
 # Signed agent commits with a dedicated agent key — pitch
