@@ -51,9 +51,11 @@ class Shotgun::Plan
   # ordering is request → approve → build → launch — the CLI approves the
   # request (Approval.check) and only then builds, rechecking the bytes
   # against the snapshot immediately before podman runs (Images.build).
-  # Secret files in the mounted tree (Mask.resolve: .env and friends) are
-  # covered with empty read-only overlays in every profile and in git mode
-  # (under /host there); each one is listed in the summary. The empty file
+  # Secret files in the mounted tree (Mask.resolve: .env and friends, plus
+  # .pi-sandbox `mask` patterns) are covered with empty read-only overlays in
+  # every profile and in git mode (under /host there); each one is listed in
+  # the summary. `unmask` patterns expose default matches and ride on the
+  # approval request: masking narrows, exposing a secret is a grant. The empty file
   # they bind is created and vetted here (Paths.mask_source), like
   # GitDir.guards creates missing hooks dirs, so a dry run shows real argv.
   # Ended, undelivered session records add a notice right after the profile
@@ -76,9 +78,12 @@ class Shotgun::Plan
     abs = File.expand_path(repo_dir)
     Shotgun::GitTopology.verify!(abs)
     containerfile = override.containerfile && Shotgun::Images.snapshot(abs, override.containerfile)
+    # secrets in the mounted tree (the working tree, or /host in git mode)
+    masks = Shotgun::Mask.resolve(abs, mask: override.mask || [], unmask: override.unmask || [])
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
                                                   hosts: extra_paths, git: override.git,
-                                                  containerfile: containerfile)
+                                                  containerfile: containerfile,
+                                                  unmask: override.unmask || [], exposed: masks.exposed)
     profile_change = Shotgun::Approval.profile_change(repo_dir, profile: profile, facts: facts)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     forward = Shotgun::Harness.forwarding(Shotgun::Harness::AGENT)
@@ -103,8 +108,6 @@ class Shotgun::Plan
     # before any build happens
     built_image = containerfile && Shotgun::Images.repo_image(abs)
 
-    # secrets in the mounted tree (the working tree, or /host in git mode)
-    masks = Shotgun::Mask.resolve(abs)
     mask_source = Shotgun::Paths.mask_source if masks.masked.any? { |entry| !entry.dir }
 
     launch = RepoLaunch.new(

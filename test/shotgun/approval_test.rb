@@ -73,6 +73,31 @@ class Shotgun::ApprovalTest < Minitest::Test
     assert request(profile: "compose", detected: "repo", raw: [])
   end
 
+  # exposing a secret is a grant; the patterns are what is approved, and
+  # what they match now is shown but never recorded
+  def test_unmask_is_a_request_recorded_by_pattern
+    req = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                    unmask: [".env.test"], exposed: [".env.test", "api/.env.test"])
+    assert_equal ["profile: repo (detected)", "expose masked secrets: .env.test",
+                  "exposed now: .env.test, api/.env.test"], req.lines
+    assert_equal({"profile" => "repo", "paths" => [], "unmask" => [".env.test"]}, req.to_record)
+
+    check(req, input: tty("y\n"))
+    same_pattern = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                             unmask: [".env.test"], exposed: [])
+    assert_equal "", check(same_pattern, input: StringIO.new), "approved patterns don't ask again"
+    wider = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                      unmask: [".env.*"], exposed: [])
+    assert_raises(Shotgun::Error) { check(wider, input: StringIO.new) }
+    assert_includes @output.string, "exposed now: nothing"
+  end
+
+  def test_no_unmask_keeps_the_record_unchanged
+    assert_nil Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                         unmask: [], exposed: [])
+    refute request.to_record.key?("unmask")
+  end
+
   def test_nothing_to_approve_passes_silently
     assert_equal "", check(nil, input: StringIO.new)
   end

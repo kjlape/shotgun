@@ -1,4 +1,5 @@
 require_relative "error"
+require_relative "mask"
 require "toml-rb"
 
 class Shotgun::Override
@@ -8,10 +9,13 @@ class Shotgun::Override
   #   behind an approval prompt (the Containerfile key is the gated one)
   # containerfile: a repo-relative Containerfile to build the image from
   #   (slice sandbox-image-config 02); parsed here, acted on there
-  Override = Struct.new(:profile, :paths, :git, :image, :containerfile, keyword_init: true)
+  # mask: extra secret patterns to cover (Mask.resolve); narrows, so no approval
+  # unmask: patterns exempted from Mask::DEFAULTS; exposes a secret, so it is
+  #   part of the approval request
+  Override = Struct.new(:profile, :paths, :git, :image, :containerfile, :mask, :unmask, keyword_init: true)
 
   FILENAME = ".pi-sandbox"
-  ALLOWED_KEYS = %w[profile paths git image containerfile].freeze
+  ALLOWED_KEYS = %w[profile paths git image containerfile mask unmask].freeze
   VALID_PROFILES = Shotgun::PROFILES
 
   # Parses ./.pi-sandbox. Missing file → Override.new(profile: nil, paths: [], git: false), no error.
@@ -21,7 +25,7 @@ class Shotgun::Override
   # @return [Shotgun::Override::Override]
   def self.load(repo_dir)
     path = File.join(repo_dir, FILENAME)
-    return Override.new(profile: nil, paths: [], git: false, image: nil, containerfile: nil) unless File.file?(path)
+    return Override.new(profile: nil, paths: [], git: false, image: nil, containerfile: nil, mask: [], unmask: []) unless File.file?(path)
 
     begin
       parsed = TomlRB.load_file(path, symbolize_keys: true)
@@ -55,7 +59,11 @@ class Shotgun::Override
       raise Shotgun::Error, "#{FILENAME}: image and containerfile are mutually exclusive; pick one"
     end
 
-    Override.new(profile: profile, paths: paths, git: git, image: image, containerfile: containerfile)
+    mask = Shotgun::Mask.validate!(parsed.fetch(:mask, []), "mask")
+    unmask = Shotgun::Mask.validate!(parsed.fetch(:unmask, []), "unmask")
+
+    Override.new(profile: profile, paths: paths, git: git, image: image, containerfile: containerfile,
+                 mask: mask, unmask: unmask)
   end
 
   # image/containerfile are strings; an empty string is treated as absent so

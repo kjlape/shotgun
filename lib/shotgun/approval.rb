@@ -29,8 +29,14 @@ class Shotgun::Approval
   #             or while the bytes still match. Display only: the request
   #             being approved is always `containerfile`, and a yes replaces
   #             the stored record (new digest, new text).
+  #   unmask    .pi-sandbox `unmask` patterns: secrets the built-in masks
+  #             would cover that the repo asks to expose. The patterns are
+  #             the grant (a new file matching an approved pattern is exposed
+  #             without asking again); [] when there are none.
+  #   exposed   repo-relative files those patterns expose at this launch.
+  #             Display only, never part of the record.
   Request = Struct.new(:repo, :profile, :detected, :paths, :git, :containerfile,
-                       :approved_containerfile, keyword_init: true) do
+                       :approved_containerfile, :unmask, :exposed, keyword_init: true) do
     # "git" and "containerfile" go in only when granted: approved? compares
     # records exactly, so adding a key to every record would expire approvals
     # saved before it existed and prompt every upgrading user again. The
@@ -41,6 +47,7 @@ class Shotgun::Approval
     def to_record
       base = {"profile" => profile, "paths" => paths}
       base = base.merge("git" => true) if git
+      base = base.merge("unmask" => unmask) if unmask&.any?
       if containerfile
         base = base.merge("containerfile" => {"path" => containerfile[:path],
                                               "digest" => containerfile[:digest],
@@ -54,10 +61,19 @@ class Shotgun::Approval
       pin = profile == detected ? "#{profile} (detected)" : "#{profile} (pinned; detected: #{detected})"
       [*containerfile_lines, "profile: #{pin}",
        *paths.map { |entry, host| "mount read/write: #{entry} → #{host}" },
-       *([GIT_LINE] if git)]
+       *([GIT_LINE] if git),
+       *unmask_lines]
     end
 
     private
+
+    # @return [Array<String>] one line per unmask pattern, then what it exposes now
+    def unmask_lines
+      return [] unless unmask&.any?
+
+      [*unmask.map { |pattern| "expose masked secrets: #{pattern}" },
+       "exposed now: #{exposed&.any? ? exposed.join(", ") : "nothing"}"]
+    end
 
     # The build grant's prompt lines, first so the strongest grant leads. Once
     # the approved bytes differ, the +/- diff against the persisted text
@@ -113,7 +129,8 @@ class Shotgun::Approval
 
   # Collects what .pi-sandbox asks for beyond detection: a profile pin that
   # differs from the detected profile, "~/..." paths (repo-relative paths
-  # are already under /workspace and add nothing), the git capability, and
+  # are already under /workspace and add nothing), the git capability,
+  # `unmask` patterns that expose a masked secret, and
   # the Containerfile build grant. A grant is never silent, so a containerfile
   # key alone already makes a request.
   # @param repo_dir [String]  @param detected [String]  @param profile [String] resolved
@@ -122,14 +139,17 @@ class Shotgun::Approval
   # @param git [Boolean] Override#git; a grant is never silent, so it always asks
   # @param containerfile [Hash, nil] {path:, digest:, text:} — Images.snapshot
   #   of the repo's Containerfile; nil without a containerfile key
+  # @param unmask [Array<String>] Override#unmask; exposing a secret is a grant
+  # @param exposed [Array<String>] Mask::Result#exposed, for the prompt
   # @return [Request, nil] nil when there is nothing beyond the default
-  def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false, containerfile: nil)
+  def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false, containerfile: nil,
+                   unmask: [], exposed: [])
     paths = raw.zip(hosts).select { |entry, _| entry.start_with?("~/") }
-    return nil if profile == detected && paths.empty? && !git && !containerfile
+    return nil if profile == detected && paths.empty? && !git && !containerfile && unmask.empty?
 
     repo = File.realpath(repo_dir)
     Request.new(repo: repo, profile: profile, detected: detected, paths: paths, git: git,
-                containerfile: containerfile,
+                containerfile: containerfile, unmask: unmask, exposed: exposed,
                 approved_containerfile: containerfile && previous_grant(repo, containerfile[:digest]))
   end
 

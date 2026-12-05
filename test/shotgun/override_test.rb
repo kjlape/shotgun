@@ -68,6 +68,27 @@ module Shotgun
       end
     end
 
+    def test_mask_and_unmask_keys_parse_and_default_to_empty
+      Dir.mktmpdir do |dir|
+        assert_equal [[], []], Override.load(dir).then { |o| [o.mask, o.unmask] }
+        File.write File.join(dir, ".pi-sandbox"), %(mask = ["secrets/", "*.jks"]\nunmask = [".env.test"]\n)
+        o = Override.load(dir)
+        assert_equal ["secrets/", "*.jks"], o.mask
+        assert_equal [".env.test"], o.unmask
+      end
+    end
+
+    def test_mask_and_unmask_refuse_bad_patterns
+      Dir.mktmpdir do |dir|
+        {%(mask = ".env") => /mask must be an array/, %(unmask = ["/etc/x"]) => /unmask: "\/etc\/x" must be repo-relative/,
+         %(mask = ["../x"]) => /may not contain/}.each do |toml, message|
+          File.write File.join(dir, ".pi-sandbox"), toml
+          error = assert_raises(Shotgun::Error, toml) { Override.load(dir) }
+          assert_match message, error.message
+        end
+      end
+    end
+
     def test_unknown_key_raises_and_names_the_key
       in_tmp_repo do |dir|
         File.write File.join(dir, ".pi-sandbox"), 'memory = "4g"'

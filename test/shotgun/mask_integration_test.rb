@@ -53,6 +53,23 @@ class Shotgun::MaskIntegrationTest < Minitest::Test
     end
   end
 
+  # a `mask` directory is an empty read-only tmpfs: none of the host
+  # directory's files show through, and nothing can be created in it
+  def test_masked_directory_is_empty_and_read_only
+    Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
+      FileUtils.mkdir_p(File.join(dir, "secrets"))
+      File.write(File.join(dir, "secrets", "token"), "tok-123\n")
+      File.write(File.join(dir, ".pi-sandbox"), %(mask = ["secrets/"]\n))
+      script = 'printf "<%s>" "$(ls -A /workspace/secrets)"; touch /workspace/secrets/x && echo TOUCH-OK; exit 0'
+      out, err, status = Open3.capture3(exe, "run", dir, "--", "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+      assert_includes out, "<>"
+      refute_match(/token|TOUCH-OK/, out.sub(/\A.*launching agent…\n/m, ""))
+      assert_equal %w[token], Dir.children(File.join(dir, "secrets"))
+    end
+  end
+
   # git mode's /host is the checkout itself: the secrets are masked there
   def test_git_mode_masks_secrets_under_host
     Dir.mktmpdir do |dir|
