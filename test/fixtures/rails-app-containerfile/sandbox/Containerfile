@@ -1,0 +1,89 @@
+# A Rails app's sandbox image, built from the recipe `shotgun scaffold` wrote
+# (the default agent image's) with the app's stack added: Ruby 3.3 with the
+# build deps of native gems (pg, nokogiri, psych), node 20 and yarn,
+# Chromium for system tests and PDFs, Postgres and Redis servers so the app
+# runs its services inside the sandbox on the `repo` profile
+# (docs/services.md), and Claude Code as the agent. The contract lines are
+# the scaffold's: user dev (uid/gid 65535), WORKDIR /workspace, and the
+# entrypoint.
+FROM docker.io/library/ruby:3.3-alpine
+
+# --- customize: apk packages — add or remove entries (keep --no-cache) -----
+RUN apk add --no-cache \
+      podman podman-docker podman-compose \
+      fuse3 shadow curl bash slirp4netns git iptables \
+      ripgrep fd libgcc libstdc++ \
+      build-base libpq-dev yaml-dev libxml2-dev libxslt-dev zlib-dev gcompat tzdata \
+      chromium font-noto \
+      postgresql16 postgresql16-client redis
+
+# node 20 (Alpine's own nodejs is newer), with its npm; yarn 1 from npm
+COPY --from=docker.io/library/node:20-alpine /usr/local/bin/node /usr/local/bin/node
+COPY --from=docker.io/library/node:20-alpine /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && npm install -g --ignore-scripts yarn@1.22.22 \
+ && npm cache clean --force
+
+# the agent: Claude Code, pinned as in the default image. Its package puts
+# its native binary in place in a postinstall script, which --ignore-scripts
+# skips, so install.cjs runs explicitly (docs/profiles.md, Agents). npm warns
+# that the package wants node 22; the binary it installs doesn't use node.
+ARG CLAUDE_CODE_VERSION=2.1.337
+RUN npm install -g --ignore-scripts @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
+ && node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs \
+ && npm cache clean --force
+
+# gems go into the repo (vendor/bundle, gitignored): the image's GEM_HOME is
+# root-owned, and the workspace is the only place that outlives a session
+ENV BUNDLE_PATH=/workspace/vendor/bundle
+
+# dev user; uid 65535 — must sit OUTSIDE the nested engine's id
+# range (1..65534) and match the launcher's dev uid. The own-uid slot maps
+# here so repo files keep dev ownership.
+RUN addgroup -g 65535 dev \
+ && adduser -D -u 65535 -G dev -h /home/dev dev \
+ && mkdir -p /home/dev/.local/share/containers /home/dev/.pi \
+ && mkdir -p /home/dev/.pi/agent/skills /home/dev/.pi/agent/themes /home/dev/.pi/agent/prompts \
+              /home/dev/.pi/agent/extensions /home/dev/.pi/agent/sessions /home/dev/.pi/agent/npm \
+ && chown -R dev:dev /home/dev
+
+# The named state volume is seeded from the image on first use. pi writes
+# sessions/ and npm/ inside .pi/agent, and the launcher bind-mounts ro config
+# over the resource dirs; podman creates any missing bind target's PARENTS as
+# root, which would leave a root-owned .pi/agent that pi (dev) cannot write
+# into. Pre-creating the skeleton makes the seeded volume dev-owned.
+
+# subuids/subgids for the *nested* rootless engine, expressed in the sandbox's
+# own namespace ids: the launcher maps sandbox ids 0..65534 to host ids, so
+# nested newuidmap writes 1..65534 -> sandbox 1..65534 — contiguous, since
+# newuidmap rejects ranges containing the user's own uid (65535)
+# and a hole would compress nested container ids below 65534.
+RUN echo "dev:1:65534" > /etc/subuid \
+ && echo "dev:1:65534" > /etc/subgid \
+ && chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap \
+ && mkdir -p /run/user/dev/containers/run/networks /run/user/dev/podman \
+ && chown -R dev:dev /run/user/dev \
+ && chmod 700 /run/user/dev
+# podman's rootless netns remounts /run and only carries XDG_RUNTIME_DIR across;
+# unset, netavark can't see the runroot (ipam.db / aardvark-dns dir ENOENT)
+ENV XDG_RUNTIME_DIR=/run/user/dev
+# nested engine: vfs (no overlay mount needed), storage under the agent home.
+# Networking: pasta (podman's rootless default) hangs inside a nested user
+# namespace, so the nested engine uses slirp4netns instead.
+
+# plumbing: the nested engine's storage/network config and the launcher's
+# entrypoint, embedded in the recipe because a scaffold is one self-contained
+# file (the default image ships the same bytes as files next to its recipe).
+# Not a customization point: decode, write, make executable, own.
+RUN mkdir -p /home/dev/.config/containers \
+ && echo 'IyBOZXN0ZWQtZW5naW5lIHN0b3JhZ2U6IHZmcyB3b3JrcyBpbnNpZGUgdGhlIHNhbmRib3ggd2l0aG91dCBvdmVybGF5IG1vdW50cy4KW3N0b3JhZ2VdCmRyaXZlciA9ICJ2ZnMiCnJ1bnJvb3QgPSAiL3J1bi91c2VyL2Rldi9jb250YWluZXJzL3J1biIKZ3JhcGhyb290ID0gIi9ob21lL2Rldi8ubG9jYWwvc2hhcmUvY29udGFpbmVycy9zdG9yYWdlIgoKW3N0b3JhZ2Uub3B0aW9uc10KIyBubyBvdmVybGF5IG9wdGlvbnMg4oCUIHZmcyBvbmx5Cg==' | base64 -d > /home/dev/.config/containers/storage.conf \
+ && echo 'IyBOZXN0ZWQtZW5naW5lIG5ldHdvcmtpbmc6IHBhc3RhIGhhbmdzIGluc2lkZSBhIG5lc3RlZCB1c2VybnM7IHVzZSBzbGlycDRuZXRucy4KW25ldHdvcmtdCmRlZmF1bHRfcm9vdGxlc3NfbmV0d29ya19jbWQgPSAic2xpcnA0bmV0bnMiCgpbY29udGFpbmVyc10KIyAvcHJvYyBtYXNraW5nIGlzIGRpc2FibGVkIGJ5IHRoZSBsYXVuY2hlciAoLS1zZWN1cml0eS1vcHQgdW5tYXNrPWFsbCksIHNvCiMgbmVzdGVkIGNvbnRhaW5lcnMgY2FuIG1vdW50IGZyZXNoIC9wcm9jIGluc3RhbmNlczsga2VlcCB0aGUgZGVmYXVsdCBzeXNjdGxzCiMgb2ZmIHNpbmNlIHNvbWUgYXJlIG5vdCBzZXR0YWJsZSBpbiB0aGUgc2FuZGJveCdzIHVzZXIgbmFtZXNwYWNlCmRlZmF1bHRfc3lzY3RscyA9IFtdCg==' | base64 -d > /home/dev/.config/containers/containers.conf \
+ && echo 'IyEvYmluL3NoCiMgQ29tcG9zZSBwcm9maWxlcyBzZXQgRE9DS0VSX0hPU1QgdG8gdGhlIGluLXNhbmRib3ggc29ja2V0LiBUaGUgcG9kbWFuIENMSQojIChhbmQgcG9kbWFuLWNvbXBvc2UpIG5lZWRzIG5vIGRhZW1vbiwgYnV0IHRvb2xzIHRoYXQgc3BlYWsgdGhlIERvY2tlciBBUEkKIyAoZG9ja2VyLWNvbXBvc2UgdjIsIHRlc3Rjb250YWluZXJzLCBEb2NrZXIgU0RLcykgY29ubmVjdCB0byBET0NLRVJfSE9TVCwgc28KIyBzZXJ2ZSB0aGUgbmVzdGVkIGVuZ2luZSdzIEFQSSB0aGVyZSBiZWZvcmUgaGFuZGluZyBvZmYgdG8gdGhlIGNvbW1hbmQuCmNhc2UgIiR7RE9DS0VSX0hPU1Q6LX0iIGluCiAgdW5peDoqKQogICAgc29jaz0iJHtET0NLRVJfSE9TVCN1bml4On0iCiAgICB3aGlsZSBbICIke3NvY2sjLy99IiAhPSAiJHNvY2siIF07IGRvIHNvY2s9IiR7c29jayMvfSI7IGRvbmUgIyB1bml4Oi8vL3gg4oaSIC94CiAgICBta2RpciAtcCAiJChkaXJuYW1lICIkc29jayIpIgogICAgcG9kbWFuIHN5c3RlbSBzZXJ2aWNlIC0tdGltZT0wICJ1bml4Oi8vJHNvY2siID4vdG1wL3BvZG1hbi1zZXJ2aWNlLmxvZyAyPiYxICYKICAgIGk9MAogICAgd2hpbGUgWyAhIC1TICIkc29jayIgXSAmJiBbICIkaSIgLWx0IDEwMCBdOyBkbyBzbGVlcCAwLjA1OyBpPSQoKGkgKyAxKSk7IGRvbmUKICAgIFsgLVMgIiRzb2NrIiBdIHx8IGVjaG8gInNob3RndW46IG5lc3RlZCBwb2RtYW4gc2VydmljZSBkaWQgbm90IHN0YXJ0IChzZWUgL3RtcC9wb2RtYW4tc2VydmljZS5sb2cpIiA+JjIKICAgIDs7CmVzYWMKZXhlYyAiJEAiCg==' | base64 -d > /usr/local/bin/shotgun-entrypoint \
+ && chmod 0755 /usr/local/bin/shotgun-entrypoint \
+ && chown -R dev:dev /home/dev/.config
+
+USER dev
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/shotgun-entrypoint"]
+CMD ["claude"]

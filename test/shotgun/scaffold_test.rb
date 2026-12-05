@@ -12,9 +12,8 @@ class Shotgun::ScaffoldTest < Minitest::Test
     report = Shotgun::Images.validate_contract(Shotgun::Scaffold::TEMPLATE, path: REL)
     assert_equal Shotgun::Images::USER, report[:user]
     assert_equal Shotgun::Images::WORKDIR, report[:workdir]
-    # the check accepts shell or JSON ENTRYPOINT form; the template uses JSON
-    assert_includes [Shotgun::Images::ENTRYPOINT, "[\"#{Shotgun::Images::ENTRYPOINT}\"]"],
-                    report[:entrypoint]
+    # exec form, the only one the check accepts
+    assert_equal "[\"#{Shotgun::Images::ENTRYPOINT}\"]", report[:entrypoint]
   end
 
   def test_template_is_frozen_and_reproducible
@@ -26,6 +25,8 @@ class Shotgun::ScaffoldTest < Minitest::Test
     text = Shotgun::Scaffold::TEMPLATE
     assert_match(/customize: apk packages/, text)
     assert_match(/customize: npm packages/, text)
+    assert_match(/customize: your app's stack/, text)
+    assert_match(/customize: other agents/, text)
     # contract values come from Images' constants — the single source — never
     # duplicated literals
     assert_includes text, "addgroup -g #{Shotgun::Images::GID} #{Shotgun::Images::USER}"
@@ -33,6 +34,18 @@ class Shotgun::ScaffoldTest < Minitest::Test
     assert_includes text, "USER #{Shotgun::Images::USER}"
     assert_includes text, "WORKDIR #{Shotgun::Images::WORKDIR}"
     assert_includes text, "ENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]"
+  end
+
+  # The other-agents hint is commented out (the scaffold builds pi only) and
+  # pins the same versions the default image installs.
+  def test_template_hints_the_default_image_s_pinned_agents
+    recipe = File.read(File.join(CONTAINER, "Containerfile"))
+    claude = recipe[/^ARG CLAUDE_CODE_VERSION=(\S+)$/, 1]
+    codex = recipe[/^ARG CODEX_VERSION=(\S+)$/, 1]
+    hint = Shotgun::Scaffold::TEMPLATE.lines.grep(/claude-code@/).first
+    assert_match(/\A# RUN npm install .*@anthropic-ai\/claude-code@#{Regexp.escape(claude)} @openai\/codex@#{Regexp.escape(codex)} /, hint)
+    refute(Shotgun::Images.instructions(Shotgun::Scaffold::TEMPLATE).any? { |i| i.include?("claude-code") },
+           "the hint must stay a comment")
   end
 
   # The embedded RUN blobs decode to the default image's companion files byte
