@@ -44,8 +44,15 @@ class Shotgun::Approval
   #   agent     the agent .pi-sandbox picks (not pi) when --agent doesn't: it
   #             forwards that agent's credentials, so it is a grant; nil
   #             when there is none
+  #   profile_flag  the host's --profile chose `profile` (it only narrows,
+  #             Profile.narrowing!), so the profile is not asked for
+  #   git_flag  the host's --git turned git mode on, so a .pi-sandbox
+  #             git = true is not asked for. `git` still says what
+  #             .pi-sandbox asks, so the record is the same with or without
+  #             the flag and one approval serves both launches.
   Request = Struct.new(:repo, :profile, :detected, :paths, :git, :containerfile,
-                       :approved_containerfile, :unmask, :exposed, :egress, :agent, keyword_init: true) do
+                       :approved_containerfile, :unmask, :exposed, :egress, :agent,
+                       :profile_flag, :git_flag, keyword_init: true) do
     # "git" and "containerfile" go in only when granted: approved? compares
     # records exactly, so adding a key to every record would expire approvals
     # saved before it existed and prompt every upgrading user again. The
@@ -69,10 +76,14 @@ class Shotgun::Approval
 
     # @return [Array<String>] the request, one privilege per line
     def lines
-      pin = profile == detected ? "#{profile} (detected)" : "#{profile} (pinned; detected: #{detected})"
+      pin =
+        if profile_flag then "#{profile} (#{Shotgun::Profile::FLAG}; detected: #{detected})"
+        elsif profile == detected then "#{profile} (detected)"
+        else "#{profile} (pinned; detected: #{detected})"
+        end
       [*containerfile_lines, "profile: #{pin}",
        *paths.map { |entry, host| "mount read/write: #{entry} → #{host}" },
-       *([GIT_LINE] if git),
+       *([GIT_LINE] if git && !git_flag),
        *unmask_lines,
        *(egress || []).map { |host| "egress allow beyond #{Shotgun::Egress::FLAG}: #{host}" },
        *(["agent: #{agent} (forwards read-only: #{Shotgun::Harness.vetted_labels(agent).join(", ")})"] if agent)]
@@ -141,7 +152,8 @@ class Shotgun::Approval
   STORE = File.join(".config", "shotgun", "approvals.json") # under $HOME; see Paths::PROTECTED_DIRS
 
   # Collects what .pi-sandbox asks for beyond detection: a profile pin that
-  # differs from the detected profile, "~/..." paths (repo-relative paths
+  # differs from the detected profile (unless the host's --profile decided),
+  # "~/..." paths (repo-relative paths
   # are already under /workspace and add nothing), the git capability,
   # `unmask` patterns that expose a masked secret, egress hosts that widen a
   # host-side --egress, and
@@ -159,16 +171,25 @@ class Shotgun::Approval
   #   .pi-sandbox adds beyond a host-side --egress
   # @param agent [String, nil] the agent .pi-sandbox picks, when it is not
   #   pi and no --agent flag overrides it
+  # @param profile_flag [Boolean] `profile` is the host's --profile, which
+  #   only narrows: it is never a reason to ask
+  # @param git_flag [Boolean] the host's --git is on: a .pi-sandbox
+  #   git = true asks for nothing more
+  # A supervisor whose flags cover everything .pi-sandbox asks for (git mode
+  # and a narrowing profile) gets nil, so a fresh worktree, whose realpath
+  # no approval names yet, launches headless.
   # @return [Request, nil] nil when there is nothing beyond the default
   def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false, containerfile: nil,
-                   unmask: [], exposed: [], egress: [], agent: nil)
+                   unmask: [], exposed: [], egress: [], agent: nil, profile_flag: false, git_flag: false)
     paths = raw.zip(hosts).select { |entry, _| entry.start_with?("~/") }
-    return nil if profile == detected && paths.empty? && !git && !containerfile && unmask.empty? &&
+    pinned = profile != detected && !profile_flag
+    return nil if !pinned && paths.empty? && !(git && !git_flag) && !containerfile && unmask.empty? &&
                   egress.empty? && agent.nil?
 
     repo = File.realpath(repo_dir)
     Request.new(repo: repo, profile: profile, detected: detected, paths: paths, git: git,
                 containerfile: containerfile, unmask: unmask, exposed: exposed, egress: egress, agent: agent,
+                profile_flag: profile_flag, git_flag: git_flag,
                 approved_containerfile: containerfile && previous_grant(repo, containerfile[:digest]))
   end
 
@@ -296,10 +317,23 @@ class Shotgun::Approval
   end
   private_class_method :ask
 
-  # @return [Boolean] whether store holds an approval of exactly this request
+  # Exactly this request, or (under --profile) exactly this request at a
+  # profile no narrower than the one asked for: the flag only narrows, and
+  # what was approved at a wider profile covers the same grants at a
+  # narrower one, so a supervisor's --profile repo doesn't void an approval
+  # a person gave for the detected compose.
+  # @return [Boolean] whether store holds an approval covering this request
   def self.approved?(request, store)
     stored = load_store(store)[request.repo]
-    stored.is_a?(Hash) && stored.except(LAUNCHED) == request.to_record
+    return false unless stored.is_a?(Hash)
+
+    stored = stored.except(LAUNCHED)
+    record = request.to_record
+    return true if stored == record
+    return false unless request.profile_flag && Shotgun::PROFILES.include?(stored["profile"])
+
+    !Shotgun::Profile.wider?(stored["profile"], request.profile) &&
+      stored.merge("profile" => request.profile) == record
   end
 
   # Records request as this repo's approval, replacing any earlier one but

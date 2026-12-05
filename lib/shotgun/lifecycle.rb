@@ -111,6 +111,9 @@ class Shotgun::Lifecycle
     egress = plan.egress
     {
       "profile" => plan.profile,
+      "detected_profile" => plan.detected_profile,
+      "profile_source" => plan.profile_source,
+      "git_source" => plan.git_source,
       "allowed_profiles" => plan.allowed_profiles,
       "agent" => plan.agent&.name,
       "image" => plan.image || Shotgun::Launch::DEFAULT_IMAGE,
