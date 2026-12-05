@@ -87,6 +87,7 @@ Fixed bugs are in `bugs/archive/`.
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
 - [agent-commit-signing](pitches/agent-commit-signing.md): agent commits signed with a dedicated, Shotgun-managed SSH key (git mode only, no passphrase, no host paths or sockets)
+- [backend-seam](pitches/backend-seam.md): Podman becomes one backend behind a boundary (no behaviour change), chosen on the host with `--backend`/`--allow-backends`, each backend declaring its guarantees and refusing what it can't keep; bet alongside `spikes/bubblewrap-backend/`
 
 ---
 
