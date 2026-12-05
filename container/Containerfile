@@ -6,12 +6,27 @@ FROM docker.io/library/alpine:3.24
 RUN apk add --no-cache \
       podman podman-docker podman-compose \
       fuse3 shadow curl bash slirp4netns git iptables \
-      nodejs npm ripgrep fd
+      nodejs npm ripgrep fd \
+      libgcc libstdc++ bubblewrap
 
 # the agent. pi has no permission prompts at all — the sandbox is the policy,
 # which is what the launcher's "approvals: off" promises.
 ARG PI_VERSION=0.87.1
 RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@${PI_VERSION} \
+ && npm cache clean --force
+
+# The other built-in agents (lib/shotgun/agent.rb; `shotgun --agent claude|codex`),
+# pinned. Both npm packages ship native binaries as per-platform optional
+# dependencies: Codex's is static musl; Claude Code's musl build needs libgcc
+# and libstdc++ (above) and is put in place by the package's own install.cjs,
+# which --ignore-scripts skips, so it runs explicitly — the only install script
+# run here, from the pinned package. bubblewrap is Codex's own sandbox (it
+# falls back to a bundled copy without it).
+ARG CLAUDE_CODE_VERSION=2.1.337
+ARG CODEX_VERSION=0.174.0
+RUN npm install -g --ignore-scripts \
+      @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex@${CODEX_VERSION} \
+ && node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs \
  && npm cache clean --force
 
 # dev user; uid 65535 — must sit OUTSIDE the nested engine's id range (1..65534)
