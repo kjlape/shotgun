@@ -50,7 +50,8 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-readiness-roadmap.md](enhancements/unattended-app-readiness-roadmap.md). Decisions D1–D7 were recorded 2026-12-05 (secret masking, read-only credential forward per agent, opt-in allowlist egress proxy, both broker and JSON lifecycle, in-image services recommended).
 
 - Phase 1 done: D5 (git mode on a linked worktree, end to end: works; a relative-path worktree landing on a sandbox path is now refused) and D11 (supervisor-state repro closed by test).
-- Next: D1, D2, D3, D4 (P1), then D7–D10.
+- Phase 2: D2 done ([workspace-secret-masking.md](enhancements/workspace-secret-masking.md)): secret files in the repo (`.env*`, `config/master.key`, …) are covered by empty read-only overlays in every profile and in git mode; `.pi-sandbox` `mask` adds patterns, `unmask` exposes defaults behind approval.
+- Next: D1, D3, D4 (P1), then D7–D10.
 
 ---
 

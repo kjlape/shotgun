@@ -12,15 +12,20 @@ Paths.validate_repo      refuse /, $HOME, home ancestors, protected paths
 GitTopology.verify!      refuse a commondir redirect in the repo's git dir
                          (file reads only; git mode too)
 Override.load            parse ./.pi-sandbox (TOML: profile, paths, git,
-                         image, containerfile)
+                         image, containerfile, mask, unmask)
 Profile.detect           RepoFacts → "repo" | "compose" | "gui" | "gui-compose"
 Override.resolve         a pinned profile wins over detection
 Paths.expand_and_validate  vet .pi-sandbox paths (repo-relative or ~/.dotdir only)
-Approval.request         what .pi-sandbox asks for beyond detection (or nil);
+Mask.resolve             one walk of the repo: secret files (.env, master.key,
+                         `mask` patterns, minus approved `unmask`) to cover
+Approval.request         what .pi-sandbox asks for beyond detection (or nil;
+                         `unmask` patterns are part of it);
                          a containerfile grant rides with its exact-bytes
                          snapshot (Images.snapshot)
 Paths.mounts             ~/… entries → bind mounts under /home/dev
 Harness.forwarding       vetted agent config → read-only mounts
+Paths.mask_source        the vetted empty file overlays bind (only when a
+                         file is masked)
 GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
   (git = true: GitDir.mount under /host, read-only; no guards;
    Session id/record, GitDir.head/identity, Session.setup_command)
@@ -77,14 +82,15 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
 | `lib/shotgun/profile.rb` | `PROFILES`, `RepoFacts`, the facts → profile mapping, `GRANTS` (what makes a profile change "wider") | adding a profile |
 | `lib/shotgun/override.rb` | `.pi-sandbox` parsing and validation | adding an override key |
-| `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS` | changing anything a mount can reach |
+| `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS`, `mask_source` (the empty overlay file's checks) | changing anything a mount can reach |
+| `lib/shotgun/mask.rb` | secret masking: `DEFAULTS`/`DEFAULT_EXCEPTIONS`, pattern matching, the launch-time walk (`resolve`), overlay argv (`args`: read-only empty-file bind, read-only tmpfs for dirs) and summary lines | changing what counts as a secret or how it is covered |
 | `lib/shotgun/approval.rb` | approval requests, profile changes since the last launch, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
 | `lib/shotgun/harness.rb` | vetted list of host agent config forwarded read-only (with audit notes) | forwarding new agent config |
 | `lib/shotgun/images.rb` | `.pi-sandbox` `image`/`containerfile`: `ensure_pulled` (named image, pulled if missing), `repo_image` (deterministic per-repo tag), `snapshot`/`digest`/`validate_contract` (the text preflight of the image contract, heredoc bodies skipped), `build` (rechecks approved bytes, builds via a 0600 tempfile copy, returns the built image ID from `--iidfile`), `verify` (the built image's metadata plus a sealed probe container: no mounts, no network, no capabilities) | changing image naming, the contract check, or podman build/pull |
 | `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config/hooksPath guards | git-related escapes |
 | `lib/shotgun/git_topology.rb` | host-side git checks by file reads: `verify!` refuses commondir redirects before launch; `snapshot`/`review`/`warning_lines` name `.git` entries, bare repos, submodule git dirs and redirects a session created | git escapes a mount can't pin (paths that don't exist yet) |
 | `lib/shotgun/scaffold.rb` | `shotgun scaffold`: the contract-correct starting Containerfile (companion files embedded base64 in one template) and the line-preserving `.pi-sandbox` edit | changing the scaffolded recipe or its config edit |
-| `lib/shotgun/launch.rb` | base `repo` argv: keep-id userns, `/workspace`, state volume, `-i`/`-t` | changing base mounts or flags |
+| `lib/shotgun/launch.rb` | base `repo` argv: keep-id userns, `/workspace`, state volume, secret overlays (`/host` in git mode), `-i`/`-t` | changing base mounts or flags |
 | `lib/shotgun/compose_launch.rb` | nested-engine argv: uid/gid maps, fuse, tun, seccomp, `DOCKER_HOST`; `gui_compose_args` | nested Podman issues |
 | `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
 | `lib/shotgun/runner.rb` | spawns podman on the inherited TTY with a generated `--name shotgun-<hex>`; on SIGHUP/SIGTERM, or if podman dies from a signal, runs `podman stop` on that name so a closed terminal leaves no orphan (SIGKILL of shotgun cannot be caught); `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
@@ -113,6 +119,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 - In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes the session record after approval and before launch.
 - Host git reads a session volume only after `Deliver.check_clone`, and in exactly two ways: `WorkspaceStatus` reads Git-visible workspace state through a trusted, configuration-isolated temp git dir (inside `podman unshare`, writing only its own temp files), and `git fetch` uses it as upload-pack's source (`--strict`). Everything written into the host repo is written by the host user; delivery creates branches with an empty old value, so it never moves an existing one, and no session volume is mounted anywhere new.
 - No host container socket, ever. Compose talks only to the nested engine.
+- Secret files found at launch are covered in every profile by `Launch`'s base argv, which every other profile builds on. Masking may be added freely; exposing a masked secret (`unmask`) goes through `Approval` like any grant.
 - `.pi-sandbox` lives in the writable workspace, so it's untrusted. Anything beyond detection goes through `Approval`.
 - Every path, including forwarded config and symlink targets, is checked with `Paths.home_exposure` and `Paths.protected_hit`.
 - UID 65535 has to match in three places: `Launch::AGENT_UID`, `ComposeLaunch::DEV_UID`, and the Containerfile — derived via `Images::UID`/`Images::GID` (which the scaffold also builds from). The comment block in `compose_launch.rb` explains why.

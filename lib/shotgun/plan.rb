@@ -19,7 +19,7 @@ Plan = Struct.new(:profile, :argv, :summary, :request, :session, :image, :contai
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
-  # → Paths.expand_and_validate → Approval.request → Approval.profile_change → Paths.mounts → GitDir.mount → GitDir.guards → dispatch to Launch.podman_args /
+  # → Paths.expand_and_validate → Mask.resolve → Approval.request → Approval.profile_change → Paths.mounts → GitDir.mount → GitDir.guards → dispatch to Launch.podman_args /
   # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
   # → builds summary lines in pitch order.
   # @param repo_dir [String]  @param args [Array<String>] argv to run inside

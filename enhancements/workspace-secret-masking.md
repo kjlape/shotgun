@@ -1,5 +1,7 @@
 # Secrets in the workspace stay unreadable
 
+**Status:** built 2026-12-05 on `cycle/unattended-app-readiness` (as proposed below).
+
 **Priority:** P1 for unattended use (D2 in [unattended-app-readiness-roadmap.md](unattended-app-readiness-roadmap.md)) · **Where:** new `lib/shotgun/mask.rb` (patterns, the launch-time walk, overlay argv), `lib/shotgun/paths.rb` (the overlay source check), `lib/shotgun/override.rb` (`mask`/`unmask` keys), `lib/shotgun/approval.rb` (unmasking is a grant), `lib/shotgun/launch.rb` (overlay flags in every profile), `lib/shotgun/plan.rb` (summary lines)
 
 **Scenario:** a Rails repo keeps `.env`, `.env.local`, `config/master.key` and `config/credentials/production.key` in its working tree, gitignored. Outside git mode the whole tree is mounted read/write at `/workspace`, so the agent can `cat .env` and read the model, API and database keys in it. In git mode the clone holds no gitignored files, but `/host` is the checkout itself, read-only, so the same files are one `cat /host/.env` away. Together with open egress (D3) that is an exfiltration path in every profile.

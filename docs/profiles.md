@@ -175,6 +175,77 @@ neither recovers missing storage nor cleans storage up.
 **Guarantee:** a git-mode sandbox cannot write any part of the host repo,
 working tree or git data included.
 
+## Secret files in the repo
+
+The repo is mounted into every sandbox, and its working tree often holds
+secrets the agent has no business reading: `.env` files with API keys and
+database passwords, a Rails `config/master.key`. In **every profile**, and
+in git mode too, shotgun covers each such file with an **empty read-only
+overlay** before the agent starts:
+
+- `cat .env` prints nothing. Writing, `chmod`, `rm` and `mv` on it fail, and
+  the file on the host is untouched.
+- A masked directory is an empty read-only directory: none of its files show
+  through, and nothing can be created in it.
+- In git mode the overlays sit on `/host`, the read-only checkout. The
+  private clone at `/workspace` only ever holds committed files.
+- The pre-launch summary (and the `SHOTGUN_NO_LAUNCH` dry run) lists every
+  masked path as `masked (empty, read-only): <path>`.
+- Nested containers in `compose` and `gui-compose` see the same empty file
+  when they mount `/workspace`. The kernel refuses the ways around it from
+  inside the sandbox: unmounting an overlay, or binding `/workspace`
+  without the mounts on top of it.
+
+**Masked by default** (a name without a `/` matches at any depth; one with a
+`/` is anchored at the repo root, and `**/` spans directories): `.env`,
+`.env.*` (but not `.env.example`, `.env.sample` or `.env.template`),
+`**/config/master.key`, `**/config/credentials/*.key`, private SSH keys
+(`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`), `*.p12`, `*.pfx`, `.netrc`,
+`.git-credentials` and `.pgpass`. The defaults match files only, so a Python
+virtualenv named `.env/` keeps working. Nothing under `.git` is masked.
+
+`.pi-sandbox` can change the list:
+
+```toml
+mask = ["secrets/", "*.jks"]   # cover more files or directories
+unmask = [".env.test"]         # expose files a default would cover
+```
+
+`mask` only narrows what the agent sees, so it needs no approval. `unmask`
+exposes a secret, so it is a request like a `~/...` path: shotgun shows the
+patterns and the files they expose now, asks `[y/N]`, and remembers the
+approved patterns. A headless launch never approves it. A file matched by
+both `mask` and `unmask` stays masked.
+
+A matched symlink whose target is in the repo masks the target. One that
+points out of the repo is left alone, since its target isn't mounted, and
+the summary says so (`not masked: <path> (symlink out of the repo…)`).
+
+The empty file every overlay binds is `~/.cache/shotgun/empty`, created by
+shotgun, kept read-only and checked before every launch: a symlink, a
+non-empty file or one that reaches a protected path refuses the launch.
+
+**Limits.** The list is resolved once, at launch:
+
+- **A secret file created during the session is not masked**, whether the
+  agent or a host tool creates it.
+- **A host program that saves a masked file by writing a new file and
+  renaming it over the old one** (many editors and secret managers do)
+  detaches the overlay, and the new content is readable in the sandbox for
+  the rest of the session. Saving in place keeps the overlay. Edit secrets
+  between sessions, or relaunch afterwards.
+- **Only the working tree is masked.** A secret that was ever committed is
+  in the git objects, readable with `git show` (and cloned into git mode's
+  private clone).
+- A tracked file that is masked looks emptied to git inside the sandbox; an
+  agent that commits everything (`git add -A`) would commit it empty.
+- A hard link to a secret under another name is not found.
+- A masked path whose name contains `:` or `,` can't be expressed in
+  podman's mount syntax, so the launch is refused, naming the file.
+
+**Guarantee:** a secret file that matches the list when the session starts
+reads as empty inside the sandbox and can't be changed from it.
+
 ## Sandbox image
 
 By default every sandbox runs the same image, `localhost/shotgun-agent:latest`
@@ -340,7 +411,8 @@ paths = ["tmp/", "~/.bundle"]
 `.pi-sandbox` sits in the writable `/workspace`, so the agent can edit it. Any
 request beyond the auto-detected default (a pinned profile that differs from
 detection, or a `~/...` path, which mounts read/write) needs your approval
-before launch. Shotgun prints the exact request and asks `[y/N]`. A yes is
+before launch, as does an `unmask` pattern (see [Secret files in the
+repo](#secret-files-in-the-repo)). Shotgun prints the exact request and asks `[y/N]`. A yes is
 saved in `~/.config/shotgun/approvals.json`, keyed by the repo and the exact
 request (resolved profile plus each path and where it resolves), so the next
 launch doesn't ask. If anything in the request changes, including the detected

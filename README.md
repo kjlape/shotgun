@@ -73,6 +73,7 @@ docker run -v /:/host
 | Access sibling projects | Repo is the only writable host mount |
 | Use `--privileged` or escape namespaces | Rootless `userns` prevents this |
 | Touch `~/.config/shotgun/` | Protected path, outside any mount |
+| Read or write `.env`, `config/master.key` and other secret files in the repo | Covered by empty read-only overlays at launch ([details](docs/profiles.md#secret-files-in-the-repo)) |
 
 ### What the Sandbox Can Do
 
@@ -373,6 +374,17 @@ Every path is validated against:
 - No protected paths (`~/.config/shotgun/`, etc.)
 - Repo-relative paths are resolved and checked
 
+### Masking Secret Files
+
+Secret files in the repo (`.env`, `.env.*` but not `.env.example`/`.sample`/`.template`, `config/master.key`, `config/credentials/*.key`, private SSH keys, `*.p12`/`*.pfx`, `.netrc`, `.git-credentials`, `.pgpass`) are covered by empty read-only overlays in every profile. The pre-launch summary lists each one.
+
+```toml
+mask = ["secrets/", "*.jks"]   # cover more; no approval needed
+unmask = [".env.test"]         # expose a default match; needs approval, never granted headless
+```
+
+See [docs/profiles.md](docs/profiles.md#secret-files-in-the-repo) for the rules and limits.
+
 ---
 
 ## Integration & Testing
@@ -418,6 +430,9 @@ Override.resolve
 Paths.expand_and_validate
   │
   │ → vet .pi-sandbox paths
+Mask.resolve
+  │
+  │ → secret files to cover with empty read-only overlays
 Approval.request
   │
   │ → what .pi-sandbox asks for beyond detection (or nil)
@@ -465,6 +480,7 @@ Launch / ComposeLaunch / GUILaunch
 4. **No GPU passthrough:** Not yet. GPU access requires additional device mounting beyond current design.
 5. **Port publishing:** Nested compose publishes ports inside the parent unless explicitly published further. Use host container ports for the parent's published ports.
 6. **Agent state persistence:** Session volumes outlive sessions; shotgun doesn't clean them up. Manual cleanup of old `/home/dev/.pi` volumes if needed.
+7. **Secret masking is decided at launch:** a secret file created during the session is not masked, and a host program that saves a masked file by renaming a new file over it (many editors do) exposes the new content for the rest of the session. Only the working tree is masked: anything ever committed stays readable through git.
 
 ---
 

@@ -54,4 +54,17 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/the post-session warning is a warning, not a block/, doc)
     assert_match(/The scan prunes nothing/, doc)
   end
+
+  # The masking section must say it covers every profile, that unmasking is
+  # approval-gated, and the limits a reader would otherwise assume away.
+  def test_secret_masking_section_states_scope_approval_and_limits
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    assert_match(/^## Secret files in the repo$/, doc)
+    assert_match(/\*\*empty read-only\s+overlay\*\*/, doc)
+    assert_match(/In \*\*every profile\*\*, and\s+in git mode too/, doc)
+    assert_match(/headless launch never approves it/, doc)
+    assert_match(/\*\*A secret file created during the session is not masked\*\*/, doc)
+    assert_match(/renaming it over the old one/, doc)
+    assert_match(/\*\*Only the working tree is masked\.\*\*/, doc)
+  end
 end
