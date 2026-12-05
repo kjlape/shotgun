@@ -1,6 +1,6 @@
 # Architecture
 
-Shotgun turns a repo directory into one `podman run …` command, then execs it. Almost everything is pure functions that build argv arrays. Only `Runner`, `GitTopology` (it reads the workspace's git metadata), `Approval` (it prompts and writes a file), `Images` (podman pull/build for a `.pi-sandbox` image/containerfile), `GitDir.guards` (it creates missing hooks/config), the `Session` store, `Lifecycle` (exit and stop files next to the records, `podman ps|stop|kill`, the `--events` file) and `Deliver` (host git and podman, for `shotgun deliver`) touch the outside world.
+Shotgun turns a repo directory into one `podman run …` command, then execs it. Almost everything is pure functions that build argv arrays. Only `Runner`, `GitTopology` (it reads the workspace's git metadata), `Approval` (it prompts and writes a file), `Images` (podman pull/build for a `.pi-sandbox` image/containerfile), `GitDir.guards` (it creates missing hooks/config), the `Session` store, `Lifecycle` (exit and stop files next to the records, `podman ps|stop|kill`, the `--events` file), `StateBroker` (the agent-state FIFO and its reader thread, and herdr's socket from the host) and `Deliver` (host git and podman, for `shotgun deliver`) touch the outside world.
 
 ## Launch pipeline
 
@@ -34,7 +34,9 @@ Approval.request         what .pi-sandbox asks for beyond detection (or nil;
 Paths.mounts             ~/… entries → bind mounts under /home/dev
 Harness.forwarding       the chosen agent's vetted config → read-only mounts
 Agent.command            pi: args untouched; others: default command or args
-                         behind a wrapper (binary check, setup, exec)
+                         behind a wrapper (binary check, setup, exec); with
+                         the agent-state channel on, the agent's state_flags
+                         (claude --settings, pi -e) after its binary
 Paths.mask_source        the vetted empty file overlays bind (only when a
                          file is masked)
 GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
@@ -43,6 +45,8 @@ GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
    otherwise Session.workspace_record)
 → Launch / ComposeLaunch / GUILaunch  build argv for the profile (every
                             one labelled shotgun.session=<id>)
+  (state = true: Paths.state_dir_path(id) → StateBroker.args, the session's
+   agent-state dir read-only at /opt/shotgun/state, in the base argv)
 → Lifecycle.mounts        what argv mounts, for the record and events
 → summary lines           (+ Session.pending_counts notice: ended, undelivered
                             sessions, held-back ones listed apart; silent when podman can't be asked)
@@ -63,6 +67,8 @@ attended_run      Runner.run(name:, cidfile:) with a watcher thread that emits
                   "started" once podman writes the cidfile;
                   Lifecycle.classify(status, stop request, interrupted)
 ```
+
+Agent state (`StateBroker`, [pitches/herdr-state-broker.md](../pitches/herdr-state-broker.md)): `launch_command` turns the channel on when `--events` is given or the launcher runs in a herdr pane (`StateBroker::Herdr.detect`: `HERDR_ENV=1`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID`). `attended_run` calls `open_state` before podman runs: `Paths.state_dir(id)` creates and vets `~/.local/state/shotgun/agent-state/<id>/`, `StateBroker.open` writes the reporter, the agents' hook files and the FIFO, and a reader thread turns FIFO lines into states (`Lines`: three words, 16 bytes max) under a coalescing rate limit (`Limiter`, one transition per 0.2 s), handing each to the sinks: a `state` event, and `Herdr::Reporter` (`pane.report_agent` for the launching pane). `close` (after the container ends, before `exit`) flushes the latest state, releases the pane (`pane.release_agent`) and removes the dir; `shotgun stop` removes a SIGKILLed launcher's dir. `approve` reports Shotgun's own y/N wait as `blocked` (`Approval.check(waiting:)`), and a headless approval-required exit is preceded by a `blocked` state event.
 
 `Lifecycle::Events` writes the `--events` file (JSON lines, flushed, thread-safe; refused inside the repo). Exit statuses: the agent's own, passed through, or 2 refused, 3 launch failed (podman run's 125 included), 75 approval required; the exit record's `reason` (`agent_exited`, `stopped`, `killed`, `interrupted`, `approval_required`, `refused`, `launch_failed`, `dry_run`) tells an agent's 2 from Shotgun's.
 
@@ -114,7 +120,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
 | `lib/shotgun/profile.rb` | `PROFILES`, `RepoFacts`, the facts → profile mapping, `GRANTS` (what makes a profile change "wider") | adding a profile |
 | `lib/shotgun/override.rb` | `.pi-sandbox` parsing and validation | adding an override key |
-| `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS`, `mask_source` (the empty overlay file's checks) | changing anything a mount can reach |
+| `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS`, `mask_source` (the empty overlay file's checks), `state_dir` (the agent-state dir's checks, never holding herdr's socket) | changing anything a mount can reach |
 | `lib/shotgun/mask.rb` | secret masking: `DEFAULTS`/`DEFAULT_EXCEPTIONS`, pattern matching, the launch-time walk (`resolve`), overlay argv (`args`: read-only empty-file bind, read-only tmpfs for dirs) and summary lines | changing what counts as a secret or how it is covered |
 | `lib/shotgun/egress.rb` | the opt-in egress allowlist: `[egress]` validation, `DEFAULT_HOSTS`, `resolve` (flag vs `.pi-sandbox`, `Policy#grants`), sandbox argv (`args`: internal network, `--dns 127.0.0.1`, proxy variables) and `pin`, summary lines, proxy lifecycle (`start`/`stop`/`sweep`) | changing what the sandbox can reach over the network |
 | `container/egress-proxy.mjs` | the allowlist proxy (CONNECT and plain http, ports 443/80, resolved-address checks), run with node from the default image beside the sandbox | changing how the allowlist is enforced |
@@ -130,6 +136,8 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
 | `lib/shotgun/runner.rb` | spawns podman on the inherited TTY (no other descriptors) with `--name shotgun-<hex>` (picked by the CLI for the record) and an optional `--cidfile`; on SIGHUP/SIGTERM, or if podman dies from a signal, runs `podman stop` on that name so a closed terminal leaves no orphan (SIGKILL of shotgun cannot be caught); `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
 | `lib/shotgun/session.rb` | every launch's session id (`validate_id!` for `--session-id`), host-side records under `~/.config/shotgun/sessions/` and their `ids/` index (`claim`, `find`, `taken?`); git mode's branch and volume names, pending/running sessions, the pre-agent clone script | changing sessions or delivery inputs |
+| `lib/shotgun/state_broker.rb` | the agent-state channel: `STATES`, the reporter script, `args` (read-only state dir, `SHOTGUN_STATE`), the agents' hook files (`claude_settings`, `codex_hooks` with `CODEX_TRUST`, `PI_EXTENSION`), `Lines`/`Limiter`, the FIFO reader, `Herdr` (detect, request builders, best-effort client, `Reporter`) | changing what an agent can report or where it goes |
+| `bin/record-codex-hook-trust` | re-records `CODEX_TRUST` from the image's Codex (its hook-trust hash isn't documented) | after changing `codex_hooks` or Codex's version |
 | `lib/shotgun/lifecycle.rb` | the machine-readable lifecycle: `Events` (`--events`), `launch_fields`, `mounts`, exit codes and `classify`, `.exit`/`.stop` files, `state`, container lookup and `signal` for stop/kill | changing what a supervisor sees or can do |
 | `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, per-session preflight (`Problem`, `held_back_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
 | `lib/shotgun/workspace_status.rb` | read-only uncommitted-work check of a session clone through a disposable trusted git dir, under `podman unshare` | changing what counts as uncommitted work |
@@ -155,6 +163,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 - In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes every launch's session record after approval and before launch.
 - Host git reads a session volume only after `Deliver.check_clone`, and in exactly two ways: `WorkspaceStatus` reads Git-visible workspace state through a trusted, configuration-isolated temp git dir (inside `podman unshare`, writing only its own temp files), and `git fetch` uses it as upload-pack's source (`--strict`). Everything written into the host repo is written by the host user; delivery creates branches with an empty old value, so it never moves an existing one, and no session volume is mounted anywhere new.
 - No host container socket, ever. Compose talks only to the nested engine.
+- herdr's control socket never reaches a sandbox: not mounted, no `HERDR_*` variable (podman passes no host environment), its dirs are `PROTECTED_DIRS`, and `Paths.state_dir` refuses a state dir holding it. The only herdr-bound path is the agent-state FIFO, which carries one of three words for this session's own pane; the launcher, on the host, does the talking. Don't add message types to it without a decision of their own (the pitch's rabbit hole).
 - Under the egress allowlist the sandbox's only network is its internal one (no gateway, no DNS server), set in `Launch`'s base argv so every profile and every nested container inherits it. The proxy container gets no mounts, no host sockets and no `$HOME`; only `--egress` (host-side) or `.pi-sandbox` turn it on, and `.pi-sandbox` hosts beyond the built-in list under `--egress` go through `Approval`.
 - Secret files found at launch are covered in every profile by `Launch`'s base argv, which every other profile builds on. Masking may be added freely; exposing a masked secret (`unmask`) goes through `Approval` like any grant.
 - `.pi-sandbox` lives in the writable workspace, so it's untrusted. Anything beyond detection goes through `Approval`.

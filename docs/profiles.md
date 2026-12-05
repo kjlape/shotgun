@@ -732,6 +732,14 @@ that directory, never from the host's hook configuration:
 Any other command reports only what it writes itself (`sh "$SHOTGUN_STATE"
 working`). Without a listener, every agent launches exactly as before.
 
+Shotgun's own wait for a person counts too: while its y/N approval prompt
+is up, the stream gets a `blocked` state with `source: "shotgun"` and a
+herdr pane shows `blocked` until the answer; a headless launch that needs
+approval writes the same `blocked` state just before exiting 75. A report
+is only as true as the agent making it: a compromised agent can claim to be
+idle, never anything more, and agents that don't report keep herdr's
+screen-based detection.
+
 ### Detected profile changes
 
 Detection reads files in the writable `/workspace` too, so the agent can

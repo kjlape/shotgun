@@ -36,8 +36,9 @@ SHOTGUN_INTEGRATION=1 bundle exec rake                     # also run real podma
 - Tests live in `test/shotgun/<module>_test.rb`, one file per `lib/shotgun/<module>.rb`. The `cli_*_test.rb` files shell out to `exe/shotgun`.
 - Fixture repos are in `test/fixtures/<scenario>/`. Add a directory there for each new detection or override case.
 - `*_integration_test.rb` include `Shotgun::IntegrationTest` (`test/integration_helper.rb`) and pass every repo they launch through `sandbox_repo`, so teardown removes its podman volumes (and any container still using them). A run that leaves a `shotgun-*` volume behind prints a warning.
-- `*_integration_test.rb` skip unless `SHOTGUN_INTEGRATION=1` is set and podman is installed. They need the image built. Run them after changing `launch.rb`, `compose_launch.rb`, `gui_launch.rb`, `runner.rb`, `session.rb`, `lifecycle.rb`, `deliver.rb`, `egress.rb`, `agent.rb`, or `container/`. `egress_integration_test.rb` also needs outbound network access (it reaches `api.anthropic.com` through the proxy).
+- `*_integration_test.rb` skip unless `SHOTGUN_INTEGRATION=1` is set and podman is installed. They need the image built. Run them after changing `launch.rb`, `compose_launch.rb`, `gui_launch.rb`, `runner.rb`, `session.rb`, `lifecycle.rb`, `deliver.rb`, `egress.rb`, `agent.rb`, `state_broker.rb`, or `container/`. `state_broker_integration_test.rb` runs Claude Code, Codex and pi offline (a fake key or token, a dead local URL; no model is called). `egress_integration_test.rb` also needs outbound network access (it reaches `api.anthropic.com` through the proxy).
 - Tests that touch `$HOME`, like the approval, paths and harness tests, point it at a tmpdir. Don't let them touch the real one.
+- `test/test_helper.rb` drops every `HERDR_*` variable, so a run from a herdr pane never reports into a real pane; herdr tests use `test/fake_herdr.rb`, a fake socket.
 - Write the test first when fixing an escape. The repro in the matching `bugs/*.md` file usually translates directly into one.
 
 ## Making a change

@@ -74,6 +74,7 @@ docker run -v /:/host
 | Access sibling projects | Repo is the only writable host mount |
 | Use `--privileged` or escape namespaces | Rootless `userns` prevents this |
 | Touch `~/.config/shotgun/` | Protected path, outside any mount |
+| Reach herdr's control socket or type into another pane | Never mounted, no `HERDR_*` variables; state goes out through a write-only channel that takes three words ([details](docs/profiles.md#agent-state-reports)) |
 | Read or write `.env`, `config/master.key` and other secret files in the repo | Covered by empty read-only overlays at launch ([details](docs/profiles.md#secret-files-in-the-repo)) |
 | Reach hosts off the allowlist (**only with `--egress` or `[egress]`; egress is open by default**) | Internal network with no route out; an allowlist proxy is the only way off it ([details](docs/profiles.md#network-egress)) |
 
@@ -86,6 +87,7 @@ docker run -v /:/host
 | Run a nested compose stack | Podman/Docker *inside* the sandbox |
 | Run native GUI (optional) | Wayland socket passthrough (see `gui` profile) |
 | Access read-only agent config | `~/.pi/models.json`, `skills/`, `themes/`, `extensions/` |
+| Report its state (with `--events` or in a herdr pane) | `sh "$SHOTGUN_STATE" working\|blocked\|idle`, a per-session FIFO |
 
 ---
 
@@ -429,7 +431,7 @@ shotgun kill run-42                        # SIGKILL now
 ```
 
 - **`--session-id <id>`**: 1-64 letters, digits, `-` or `_`, starting with a letter or digit. It names the session record, the container label and, in git mode, the session volume (`shotgun-<repo>-<hash>-<id>`) and branch (`shotgun/<id>`). An id any earlier session already used, in any repo, is refused (exit 2). Without it Shotgun generates one (`20261205-084215-k3f9`).
-- **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `egress` {`enabled`, `source`, `network`, `hosts`}, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
+- **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `egress` {`enabled`, `source`, `network`, `hosts`}, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container), `state` (see [Agent state](#agent-state-working-blocked-idle)) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
 - **`shotgun stop|kill <id>`** works on a session started by any shotgun process, including one whose launcher was killed. It ends the session the way a normal exit does: the container (run with `--rm`) goes, and the egress proxy and network are removed; the session volume stays for `deliver`. A stop that arrives before the container starts keeps it from starting. Stopping already-ended sessions exits 0.
 
 Exit statuses of a launch:
@@ -442,6 +444,15 @@ Exit statuses of a launch:
 | 75 | `approval_required` | `--headless` and something needs a person's approval (the event also carries `approval` and `requests`) |
 
 An agent can exit 2, 3 or 75 itself, so a supervisor that must tell them apart reads the `reason` (from `--events`, or the `exit` field of `shotgun sessions --json`), not the status alone. Under `SHOTGUN_NO_LAUNCH` the reason is `dry_run`.
+
+### Agent state: working, blocked, idle
+
+With `--events`, or when launched from a [herdr](https://herdr.dev) pane, the agent reports what it is doing, and Shotgun passes it on:
+
+- **`state` events** on the `--events` stream: `state` (`working`, `blocked` = waiting for the user, `idle` = done or waiting for the next prompt) and `source`. `source: "agent"` is the agent's own report; `source: "shotgun"` is Shotgun waiting on a person (`reason: "approval_prompt"` while its y/N prompt is up, `"approval_required"` just before a headless launch exits 75).
+- **herdr:** from a herdr pane (`HERDR_ENV=1`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID` in the launcher's environment) each state goes to herdr as that pane's agent state, and the pane is released for herdr's screen detection when the session ends. A driver can wait for herdr's `done`/`idle` and trust it, and `blocked` finally shows approval prompts. Nothing to install; herdr stays optional.
+
+Claude Code, Codex and pi report by themselves (their hooks or an extension, wired from session-only files, never from your host hook configuration). Any other command can report with `sh "$SHOTGUN_STATE" working|blocked|idle`. The sandbox gets only a write-only, per-session channel that takes those three words (rate-limited, anything else dropped); it never sees herdr's control socket, which can type into any pane. See [docs/profiles.md](docs/profiles.md#agent-state-reports).
 
 ---
 
@@ -528,6 +539,7 @@ Launch / ComposeLaunch / GUILaunch
 | `lib/shotgun/egress.rb` | Egress allowlist, sandbox network flags, proxy lifecycle |
 | `lib/shotgun/session.rb` | Session ids, records and their index under `~/.config/shotgun/sessions/` |
 | `lib/shotgun/lifecycle.rb` | `--events` stream, exit records and reasons, session states, stop/kill |
+| `lib/shotgun/state_broker.rb` | Agent-state channel: the per-session FIFO and reporter, validation and rate limit, the agents' hook files, herdr forwarding |
 | `lib/shotgun/launch.rb` | Base `repo` podman argv |
 | `lib/shotgun/compose_launch.rb` | Nested-engine argv |
 | `lib/shotgun/gui_launch.rb` | Wayland socket extras |
@@ -550,6 +562,7 @@ Launch / ComposeLaunch / GUILaunch
 8. **Network egress is unbounded by default:** unless you pass `--egress` or set `[egress] policy = "allowlist"` in `.pi-sandbox`, the sandbox can reach anything the host network can, so anything the agent reads it can send anywhere. Under the policy, allowed hosts that accept data (a model API, GitHub with a token) are still channels, only ports 443 and 80 are offered, and a policy set only in `.pi-sandbox` can be turned off by the agent for the next launch; use `--egress` when it must hold.
 9. **Agent credentials are read-only and readable:** a forwarded token can't be refreshed and saved by the agent (it may refresh in memory, or fail when it expires; with providers that rotate refresh tokens a sandbox refresh can sign the host's copy out), and anything in the sandbox can read it. A key-holding proxy is not built.
 10. **Session records accumulate:** every launch (dry runs too) leaves a small record under `~/.config/shotgun/sessions/`, and its id stays taken; nothing prunes them yet. A launcher killed with SIGKILL writes no exit record, so `shotgun sessions` shows its session as ended with no exit until `shotgun stop` records one.
+11. **Agent state is what the agent says:** a report is trusted as far as the agent is (a compromised agent can say `idle` while working, never more). Claude Code reports only when the command starts with `claude`, pi only when it starts with `pi` (or is empty on the default image); Codex's hooks run because Shotgun ships Codex's trust records for them, recorded from the image's pinned Codex, so a different Codex may skip or ask to review them. Panes for agents that don't report keep herdr's screen-based detection.
 
 ---
 
