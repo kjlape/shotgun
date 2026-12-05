@@ -161,6 +161,21 @@ module Shotgun
       end
     end
 
+    # Deletes the store's key files, and the dir when nothing else is in it.
+    # key.json goes first, so load sees no key from then on.
+    # @param home [String] $HOME
+    # @return [Key, nil] what was removed; nil when there was no key (D21)
+    # @raise [Shotgun::Error] on a symlinked store dir
+    def self.remove(home: Shotgun::Paths.home)
+      key = load(home: home)
+      return nil unless key
+
+      store = dir(home)
+      [META, KEY, "#{KEY}.pub"].each { |f| FileUtils.rm_f(File.join(store, f)) }
+      Dir.rmdir(store) if Dir.empty?(store)
+      key
+    end
+
     # key.json last, so load sees a key only once its files are in place.
     # Atomic 0600 write (tmp + rename), like Approval.write_store.
     def self.write_meta(store, key)

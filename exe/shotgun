@@ -464,7 +464,8 @@ module Shotgun
       case argv.shift
       when "create" then signing_create(argv)
       when "status" then signing_status(argv)
-      else usage_error("signing takes create or status")
+      when "remove" then signing_remove(argv)
+      else usage_error("signing takes create, status or remove")
       end
     end
 
@@ -530,6 +531,44 @@ module Shotgun
       puts "expires:     #{key.expires_text(today)}#{tail}"
       puts "store:       #{Shotgun::Signing.dir}"
       key.expired?(today) ? 1 : 0
+    end
+
+    # remove [--yes]: deletes the key after a y/N on a terminal (D6). No key
+    # is not an error (D21). Running sessions keep the copy they were given.
+    def self.signing_remove(argv)
+      yes = argv.delete("--yes")
+      return usage_error("signing remove takes only --yes") unless argv.empty?
+
+      begin
+        key = Shotgun::Signing.load
+        if key.nil?
+          puts "no agent key"
+          return 0
+        end
+        unless yes
+          unless $stdin.tty?
+            warn "shotgun: signing remove: no terminal to confirm on (pass --yes)"
+            return 2
+          end
+          return 0 unless signing_confirm("Remove agent signing key #{key.fingerprint}?")
+        end
+        Shotgun::Signing.remove
+      rescue Shotgun::Error => e
+        return usage_error(e.message)
+      end
+      puts "-> removed agent signing key #{key.fingerprint}"
+      puts "  remove it from your forge too (Settings > SSH and GPG keys)"
+      puts "  running sessions keep their copy until they end"
+      0
+    end
+
+    # y/N on stderr, like Clean.confirm; only asks on a terminal.
+    def self.signing_confirm(question, input: $stdin, output: $stderr)
+      return false unless input.tty?
+
+      output.print "#{question} [y/N] "
+      output.flush
+      %w[y yes].include?(input.gets.to_s.strip.downcase)
     end
 
     # deliver [<repo>] [--clean]: lands every ended, undelivered git-mode
@@ -1014,7 +1053,7 @@ module Shotgun
             "shotgun run #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun deliver [<repo>] [--clean] | " \
             "shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | " \
             "shotgun scaffold [--file <path>] | " \
-            "shotgun signing create --name <n> --email <e> [--expires <when>] | shotgun signing status | " \
+            "shotgun signing create --name <n> --email <e> [--expires <when>] | shotgun signing status | shotgun signing remove [--yes] | " \
             "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id>"
 
     # --help/-h/help: prints the usage line (every subcommand with its
@@ -1037,6 +1076,7 @@ module Shotgun
       puts "  deliver --clean           remove the volumes of the sessions just delivered"
       puts "  exit status: the agent's own; 2 refused, 3 launch failed, 75 headless approval needed (--events tells them apart)"
       puts "  signing create|status     make the agent signing key (--name, --email, [--expires 30d|4w|YYYY-MM-DD]) or show it; exit 1 from status when it is missing or expired"
+      puts "  signing remove [--yes]    delete the agent signing key (asks y/N on a terminal); remove it from your forge too"
       puts "  scaffold [--file <path>]  write a starting Containerfile into the current repo and set the containerfile key"
       0
     end
