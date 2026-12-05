@@ -124,4 +124,19 @@ class Shotgun::AgentTest < Minitest::Test
     assert status.success?, err
     File.read(File.join(home, "config.toml"))
   end
+
+  # --- the agent-state channel's hook wiring (StateBroker)
+
+  def test_claude_gets_its_state_settings_only_with_the_channel_on
+    spec = Shotgun::Agent.fetch("claude")
+    on = Shotgun::Agent.command(spec, [], state: true)
+    assert_equal ["claude", "--settings", "/opt/shotgun/state/claude-settings.json"], on.drop(4)
+    assert_equal ["claude"], Shotgun::Agent.command(spec, []).drop(4)
+    assert_equal ["claude", "--settings", "/opt/shotgun/state/claude-settings.json", "-p", "hi"],
+                 Shotgun::Agent.command(spec, %w[claude -p hi], state: true).drop(4)
+    assert_equal ["/usr/local/bin/claude", "--settings", "/opt/shotgun/state/claude-settings.json"],
+                 Shotgun::Agent.command(spec, %w[/usr/local/bin/claude], state: true).drop(4)
+    # another command is left alone
+    assert_equal %w[sh -c true], Shotgun::Agent.command(spec, %w[sh -c true], state: true).drop(4)
+  end
 end

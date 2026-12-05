@@ -96,7 +96,34 @@ class Shotgun::StateBrokerIntegrationTest < Minitest::Test
     herdr&.close
   end
 
+  # Claude Code's own hooks report through the channel. Offline: a fake
+  # key and a base URL nobody listens on (forwarded through the test HOME's
+  # ~/.claude/settings.json), so no model is called; the session is stopped
+  # once the prompt has been reported.
+  def test_claude_code_reports_its_session_and_prompt_through_its_hooks
+    FileUtils.mkdir_p(File.join(@home, ".claude"))
+    File.write(File.join(@home, ".claude", "settings.json"),
+               JSON.generate({"env" => {"ANTHROPIC_API_KEY" => "sk-fake", "ANTHROPIC_BASE_URL" => "http://127.0.0.1:9"}}))
+    got = run_until_working("claude", %w[claude -p hi])
+    assert_equal "idle", got.first, "SessionStart reports idle: #{got.inspect}"
+    assert_includes got, "working"
+  end
+
   private
+
+  # Starts an agent with --events, waits for a "working" state, then stops
+  # the session. @return [Array<String>] the states reported
+  def run_until_working(agent, args)
+    log = File.join(@tmp, "launcher.log")
+    pid = Process.spawn(env, exe, "--headless", "--agent", agent, "--session-id", @id, "--events", @events,
+                        @repo, "--", *args, in: File::NULL, out: log, err: log)
+    deadline = Time.now + 90
+    sleep 0.2 until states.include?("working") || events.any? { |e| e["event"] == "exit" } || Time.now > deadline
+    system(env, exe, "stop", @id, out: File::NULL, err: File::NULL)
+    Process.wait(pid)
+    assert states.include?("working"), "no working state: #{states.inspect}\n#{File.read(log)}"
+    states
+  end
 
   def launch(script, extra = {}, events: true)
     args = ["--headless", "--session-id", @id, *(["--events", @events] if events)]

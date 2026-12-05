@@ -709,6 +709,15 @@ directories are a protected path (`~/.local/state/shotgun`), so no
 no reader. The directory is removed when the session ends, and refused
 outright if it would hold herdr's socket.
 
+The built-in agents report through it by themselves, wired from files in
+that directory, never from the host's hook configuration:
+
+- **Claude Code:** `claude` gets `--settings
+  /opt/shotgun/state/claude-settings.json`, an extra settings layer merged
+  with yours: a prompt or tool use reports `working`, a permission or
+  question dialog `blocked`, a finished or failed turn and a new session
+  `idle`. Only when the command starts with `claude`.
+
 ### Detected profile changes
 
 Detection reads files in the writable `/workspace` too, so the agent can

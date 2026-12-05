@@ -20,13 +20,18 @@ class Shotgun::Agent
   # env:     {VAR => value} set in the sandbox (never credentials)
   # hosts:   hosts the egress allowlist lets through when this agent is chosen
   # setup:   shell run inside the sandbox before the command; nil for none
-  Spec = Struct.new(:name, :command, :binary, :home, :env, :hosts, :setup, keyword_init: true)
+  # state_flags: flags inserted after the agent's binary when the agent-state
+  #          channel is on (StateBroker), wiring its state hooks to files in
+  #          the session's state dir; nil when it needs none
+  Spec = Struct.new(:name, :command, :binary, :home, :env, :hosts, :setup, :state_flags, keyword_init: true)
 
   DEFAULT = "pi"
 
   # where Harness binds the host's ~/.codex/config.toml (read-only); the
   # setup copies it into the session-only home
   CODEX_FORWARDED_CONFIG = "/opt/shotgun/forward/codex/config.toml"
+  # the session's state dir in the sandbox (StateBroker::SANDBOX_DIR)
+  STATE_DIR = "/opt/shotgun/state"
 
   BUILTIN = {
     "pi" => Spec.new(name: "pi", command: nil, binary: nil, home: nil, env: {}, hosts: [], setup: nil),
@@ -44,6 +49,9 @@ class Shotgun::Agent
       # the API, and where OAuth tokens are refreshed
       # (code.claude.com/docs/en/network-config)
       hosts: %w[api.anthropic.com platform.claude.com],
+      # its state hooks (StateBroker.claude_settings) as an extra settings
+      # layer: the host's settings.json may be bound read-only in the home
+      state_flags: ["--settings", "#{STATE_DIR}/claude-settings.json"],
       setup: <<~SH
         [ -e /home/dev/.claude/.claude.json ] || printf '%s\\n' '{"hasCompletedOnboarding":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}}' > /home/dev/.claude/.claude.json
         if command -v rg >/dev/null 2>&1; then export USE_BUILTIN_RIPGREP=0; fi
@@ -88,12 +96,24 @@ class Shotgun::Agent
   # without it fails at once, naming what is missing, instead of with a bare
   # "not found" from deep inside a supervisor's run), then runs the agent's
   # setup, then execs the command.
-  # @param spec [Spec]  @param args [Array<String>]  @return [Array<String>]
-  def self.command(spec, args)
+  # With the agent-state channel on (state), the agent's state_flags go
+  # right after its binary when the command starts with it (`claude …`);
+  # any other command is left alone and reports nothing by itself.
+  # @param spec [Spec]  @param args [Array<String>]  @param state [Boolean]
+  # @return [Array<String>]
+  def self.command(spec, args, state: false)
     return args if spec.binary.nil?
 
     command = args.empty? ? spec.command : args
+    command = with_state_flags(spec, command) if state
     ["sh", "-c", wrapper(spec), "shotgun-agent", *command]
+  end
+
+  # @return [Array<String>] command with spec's state_flags after its binary
+  def self.with_state_flags(spec, command)
+    return command unless spec.state_flags && !command.empty? && File.basename(command.first) == spec.binary
+
+    [command.first, *spec.state_flags, *command.drop(1)]
   end
 
   # @param spec [Spec]  @return [String] the wrapper script

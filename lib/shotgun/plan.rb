@@ -137,7 +137,7 @@ class Shotgun::Plan
     profile_change = Shotgun::Approval.profile_change(repo_dir, profile: profile, facts: facts)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     forward = Shotgun::Harness.forwarding(spec.name)
-    agent_command = Shotgun::Agent.command(spec, args)
+    agent_command = Shotgun::Agent.command(spec, args, state: state)
     if override.git
       git_mount = Shotgun::GitDir.mount(abs, root: "/host")
       git_mount &&= [*git_mount, "ro,z"]

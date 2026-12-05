@@ -58,6 +58,37 @@ class Shotgun::StateBroker
     exit 0
   SH
 
+  # The command an agent hook runs to report a state.
+  # @param state [String]  @return [String]
+  def self.hook_command(state)
+    "sh #{HELPER_PATH} #{state}"
+  end
+
+  # Claude Code's state hooks, passed with `--settings` (Agent): a prompt
+  # or tool use means working, a permission or question dialog means
+  # blocked, a finished (or failed) turn and a fresh session mean idle.
+  # Merged with the user's settings, never replacing their hooks.
+  # @return [Hash]
+  def self.claude_settings
+    hook = ->(state, matcher = nil) { [{**({"matcher" => matcher} if matcher), "hooks" => [{"type" => "command", "command" => hook_command(state), "timeout" => 5}]}] }
+    {"hooks" => {
+      "SessionStart" => hook.call("idle"),
+      "UserPromptSubmit" => hook.call("working"),
+      "PreToolUse" => hook.call("working"),
+      "PostToolUse" => hook.call("working"),
+      "PermissionRequest" => hook.call("blocked"),
+      "Notification" => hook.call("blocked", "permission_prompt|elicitation_dialog"),
+      "Stop" => hook.call("idle"),
+      "StopFailure" => hook.call("idle")
+    }}
+  end
+
+  # The agents' hook files written into the state dir, by file name.
+  # @return [Hash{String => String}]
+  def self.agent_files
+    {"claude-settings.json" => JSON.pretty_generate(claude_settings) + "\n"}
+  end
+
   # Podman flags for the channel: the session's state dir read-only (the
   # agent can open the FIFO for writing — a FIFO isn't refused on a
   # read-only mount — but can't create, replace or remove anything there)
@@ -149,6 +180,7 @@ class Shotgun::StateBroker
   # @raise [Shotgun::Error] when the files can't be made
   def self.open(dir, sinks)
     File.write(File.join(dir, HELPER), HELPER_SCRIPT, perm: 0o555)
+    agent_files.each { |name, text| File.write(File.join(dir, name), text, perm: 0o444) }
     fifo = File.join(dir, FIFO)
     File.mkfifo(fifo, 0o600)
     new(dir, fifo, sinks)

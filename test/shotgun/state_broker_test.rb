@@ -153,6 +153,32 @@ module Shotgun
       broker&.close
     end
 
+    # --- the agents' hook files
+
+    def test_claude_settings_map_its_hooks_to_states
+      hooks = StateBroker.claude_settings["hooks"]
+      state = ->(event) { hooks.fetch(event).first["hooks"].first["command"].split.last }
+      assert_equal "idle", state.call("SessionStart")
+      assert_equal "working", state.call("UserPromptSubmit")
+      assert_equal "working", state.call("PreToolUse")
+      assert_equal "working", state.call("PostToolUse")
+      assert_equal "blocked", state.call("PermissionRequest")
+      assert_equal "blocked", state.call("Notification")
+      assert_equal "permission_prompt|elicitation_dialog", hooks["Notification"].first["matcher"]
+      assert_equal "idle", state.call("Stop")
+      assert_equal "idle", state.call("StopFailure")
+      assert(hooks.values.flatten.flat_map { |h| h["hooks"] }.all? { |h| h["command"].start_with?("sh /opt/shotgun/state/shotgun-state ") })
+    end
+
+    def test_the_broker_writes_the_agents_hook_files_read_only
+      broker = StateBroker.open(Paths.state_dir("s-5"), [])
+      path = File.join(broker.dir, "claude-settings.json")
+      assert_equal StateBroker.claude_settings, JSON.parse(File.read(path))
+      assert_equal 0o444, File.stat(path).mode & 0o777
+    ensure
+      broker&.close
+    end
+
     # --- herdr (a fake socket; never the real one)
 
     def test_herdr_is_detected_only_with_all_three_variables
