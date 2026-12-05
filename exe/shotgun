@@ -586,14 +586,56 @@ module Shotgun
       rescue Shotgun::Error => e
         return usage_error(e.message)
       end
+      swept = signing_sweep_secrets
       if key == :malformed
         puts "-> removed the malformed agent signing key store (key.json was unreadable)"
       else
         puts "-> removed agent signing key #{key.fingerprint}"
       end
       puts "  remove it from your forge too (Settings > SSH and GPG keys)"
+      puts "  removed #{swept} leftover key #{swept == 1 ? "copy" : "copies"} of ended sessions" unless swept.nil?
       puts "  running sessions keep their copy until they end"
       0
+    end
+
+    # Removes shotgun-signing-* podman secrets whose session is not running,
+    # e.g. left by a SIGKILLed launcher (D27). A session is kept the way
+    # `shotgun clean` keeps it: running, starting or unknown (Clean::HELD);
+    # a copy no record names is an orphan and goes. Best effort: podman
+    # trouble warns and the store removal stands.
+    # @return [Integer, nil] copies removed; nil when podman couldn't be asked
+    def self.signing_sweep_secrets
+      unless Shotgun::Signing.runnable?("podman")
+        warn "shotgun: signing remove: podman is not available; leftover key copies of ended sessions were not swept (`shotgun clean --everywhere` removes them later)"
+        return nil
+      end
+      transport = Shotgun::KeyTransport::DEFAULT
+      secrets = transport.list
+      return 0 if secrets.empty?
+
+      running = Shotgun::Session.running_ids
+      records = Shotgun::Session.records_everywhere.to_h { |r| [r["id"], r] }
+      removed = 0
+      secrets.sort.each do |id, handle|
+        record = records[id]
+        if record
+          dir = Shotgun::Session.dir(record["repo"])
+          exit = Shotgun::Lifecycle.read_exit(dir, id)
+          next if Shotgun::Clean::HELD.include?(Shotgun::Lifecycle.state(record, exit: exit, running: running))
+        elsif running.include?(id)
+          next
+        end
+        begin
+          transport.remove(handle)
+          removed += 1
+        rescue Shotgun::Error => e
+          warn "shotgun: #{e.message}"
+        end
+      end
+      removed
+    rescue Shotgun::Error => e
+      warn "shotgun: signing remove: could not sweep leftover key copies: #{e.message}"
+      nil
     end
 
     # y/N on stderr, like Clean.confirm; only asks on a terminal.

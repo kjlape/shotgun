@@ -182,6 +182,87 @@ module Shotgun
       assert File.file?(File.join(@home, "elsewhere/key.json"))
     end
 
+    SHIM = <<~SH
+      #!/bin/sh
+      d="$(dirname "$0")"
+      case "$1" in
+        ps) cat "$d/running" 2>/dev/null; exit 0 ;;
+        secret)
+          case "$2" in
+            ls) ls "$d/secrets"; exit 0 ;;
+            rm) [ -f "$d/secrets/$3" ] || { echo "no such secret" >&2; exit 125; }
+              rm -f "$d/secrets/$3"; exit 0 ;;
+          esac ;;
+      esac
+      echo "shim: unexpected podman $*" >&2; exit 99
+    SH
+    ENDED = "aaaaaaaa-0000-4000-8000-000000000001"
+    LIVE = "bbbbbbbb-0000-4000-8000-000000000002"
+
+    def with_podman_shim
+      bin = File.join(@home, "bin")
+      FileUtils.mkdir_p(File.join(bin, "secrets"))
+      File.write(File.join(bin, "podman"), SHIM)
+      File.chmod(0o755, File.join(bin, "podman"))
+      [ENDED, LIVE].each { |id| FileUtils.touch(File.join(bin, "secrets", "shotgun-signing-#{id}")) }
+      File.write(File.join(bin, "running"), "#{LIVE}\n")
+      yield bin
+    end
+
+    def remove_with(path)
+      Open3.capture3({"HOME" => @home, "PATH" => path, "GIT_CONFIG_GLOBAL" => @gitconfig},
+                     RbConfig.ruby, exe, "signing", "remove", "--yes")
+    end
+
+    def test_remove_sweeps_orphaned_secret_copies_but_keeps_running_ones
+      create
+      with_podman_shim do |bin|
+        out, err, st = remove_with("#{bin}:#{ENV.fetch("PATH")}")
+        assert_equal 0, st.exitstatus, err
+        assert_match(/removed 1 leftover key copy/, out)
+        assert_equal ["shotgun-signing-#{LIVE}"], Dir.children(File.join(bin, "secrets"))
+      end
+    end
+
+    def test_remove_with_no_key_does_not_sweep
+      with_podman_shim do |bin|
+        out, _err, st = remove_with("#{bin}:#{ENV.fetch("PATH")}")
+        assert_equal 0, st.exitstatus
+        assert_match(/no agent key/, out)
+        assert_equal 2, Dir.children(File.join(bin, "secrets")).size
+      end
+    end
+
+    def test_remove_without_podman_warns_and_still_removes_the_store
+      create
+      keygen = File.dirname(`command -v ssh-keygen`.strip)
+      out, err, st = remove_with(keygen)
+      assert_equal 0, st.exitstatus, err
+      assert_match(/podman is not available/, err)
+      assert_match(/removed agent signing key/, out)
+      refute File.exist?(File.join(@home, ".local/share/shotgun/signing"))
+    end
+
+    def test_store_problems_print_no_usage_line
+      FileUtils.mkdir_p([File.join(@home, ".local/share/shotgun"), File.join(@home, "elsewhere")])
+      File.symlink(File.join(@home, "elsewhere"), File.join(@home, ".local/share/shotgun/signing"))
+      %w[status remove].each do |sub|
+        _o, err, st = run_cli(sub, *("--yes" if sub == "remove"))
+        assert_equal 2, st.exitstatus
+        assert_match(/symlink/, err)
+        refute_match(/usage:/, err)
+      end
+      _o, err, st = create
+      assert_equal 2, st.exitstatus
+      refute_match(/usage:/, err)
+    end
+
+    def test_bad_flags_keep_the_usage_line
+      _o, err, st = run_cli("status", "extra")
+      assert_equal 2, st.exitstatus
+      assert_match(/usage:/, err)
+    end
+
     def test_unknown_subcommand_is_a_usage_error
       assert_equal 2, run_cli("nope")[2].exitstatus
     end
