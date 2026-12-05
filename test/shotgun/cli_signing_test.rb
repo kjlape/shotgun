@@ -29,7 +29,7 @@ module Shotgun
     def test_create_prints_the_block
       out, err, st = create
       assert_equal 0, st.exitstatus, err
-      assert_match(/created agent signing key SHA256:\w{4}….{3}$/, out)
+      assert_match(/created agent signing key SHA256:[A-Za-z0-9+\/]{4}….{3}$/, out)
       assert_match(/identity: Kaleb's agent <agent\+shotgun@example.com>/, out)
       assert_match(/expires:  \d{4}-\d\d-\d\d \(Shotgun stops using it after this date\)/, out)
       assert_match(/no passphrase/, out)
@@ -65,7 +65,7 @@ module Shotgun
 
     def test_second_create_names_the_fingerprint_and_remove
       out, = create
-      fp = out[/SHA256:\w{4}/]
+      fp = out[/SHA256:[A-Za-z0-9+\/]{4}/]
       _o, err, st = create
       assert_equal 2, st.exitstatus
       assert_includes err, Signing.load(home: @home).fingerprint
