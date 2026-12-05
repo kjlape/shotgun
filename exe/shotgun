@@ -127,6 +127,14 @@ module Shotgun
                                                      message: e.message)
                                         .merge("refusal" => "profile_not_allowed", "profile" => e.profile,
                                                "allowed_profiles" => e.allowed))
+      rescue Shotgun::SigningRefused => e
+        # no usage line: the launch was fine, the key is not; exit 2, never 75
+        warn "shotgun: #{e.message}"
+        warn e.to_json_line if opts[:headless]
+        return finish(events, opts[:session_id],
+                      Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::EXIT_REFUSED, reason: "refused",
+                                                     message: e.message)
+                                        .merge("refusal" => e.reason, **(e.expires ? {"expires" => e.expires} : {})))
       rescue Shotgun::Error => e
         return refused.call(e.message)
       end

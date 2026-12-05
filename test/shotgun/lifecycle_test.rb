@@ -2,6 +2,7 @@ require_relative "../test_helper"
 require "fileutils"
 require "json"
 require "tmpdir"
+require_relative "../signing_helper"
 
 class Shotgun::LifecycleTest < Minitest::Test
   L = Shotgun::Lifecycle
@@ -14,6 +15,28 @@ class Shotgun::LifecycleTest < Minitest::Test
 
   def teardown
     FileUtils.rm_rf(@tmp)
+  end
+
+  def test_launch_fields_carry_the_signing_key_record_only_for_a_signing_plan
+    skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
+    home = File.join(@tmp, "home")
+    FileUtils.mkdir_p(home)
+    key = SigningHelper.with_signing_key(home)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    system(*git, "init", "-q", "-b", "main", @repo, exception: true)
+    system(*git, "-C", @repo, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
+    old = ENV["HOME"]
+    ENV["HOME"] = home
+    File.write(File.join(@repo, ".pi-sandbox"), "git = true\n")
+    plain = L.launch_fields(Shotgun::Plan.for(@repo, []), container: "c")
+    refute plain.key?("signing")
+    File.write(File.join(@repo, ".pi-sandbox"), "git = true\nsigning = true\n")
+    fields = L.launch_fields(Shotgun::Plan.for(@repo, []), container: "c")
+    assert_equal key.to_record, fields["signing"]
+    assert_equal %w[email expires fingerprint name public_key], fields["signing"].keys.sort
+    refute_includes JSON.generate(fields), "PRIVATE KEY"
+  ensure
+    ENV["HOME"] = old
   end
 
   def test_exit_codes_are_the_documented_ones
