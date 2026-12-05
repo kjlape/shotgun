@@ -16,7 +16,8 @@
 exe/shotgun detect <repo> [--paths]      # print the detected profile (and whitelisted paths)
 exe/shotgun [--yolo|--headless] [--egress] [--agent pi|claude|codex] <repo> [--] [cmd…]  # launch (default: the agent); --egress: allowlist egress
 SHOTGUN_NO_LAUNCH=1 exe/shotgun <repo> sh # print summary + "would run: podman …" on stderr, no launch
-exe/shotgun deliver [<repo>]              # land ended git-mode sessions as shotgun/<id> branches
+exe/shotgun deliver [<repo>] [--clean]    # land ended git-mode sessions as shotgun/<id> branches (--clean: then remove their volumes)
+exe/shotgun clean [<repo>|--session <id>|--everywhere] [--dry-run] [--yes] [--json]  # remove ended sessions' leftovers
 exe/shotgun [--session-id <id>] [--events <path>] <repo>  # name the session; JSON lines about it to path
 exe/shotgun sessions [<repo>] [--json]    # list sessions and their state
 exe/shotgun stop|kill <id>                # end a session started by any shotgun process
@@ -36,8 +37,9 @@ SHOTGUN_INTEGRATION=1 bundle exec rake                     # also run real podma
 - Tests live in `test/shotgun/<module>_test.rb`, one file per `lib/shotgun/<module>.rb`. The `cli_*_test.rb` files shell out to `exe/shotgun`.
 - Fixture repos are in `test/fixtures/<scenario>/`. Add a directory there for each new detection or override case.
 - `*_integration_test.rb` include `Shotgun::IntegrationTest` (`test/integration_helper.rb`) and pass every repo they launch through `sandbox_repo`, so teardown removes its podman volumes (and any container still using them). A run that leaves a `shotgun-*` volume behind prints a warning.
-- `*_integration_test.rb` skip unless `SHOTGUN_INTEGRATION=1` is set and podman is installed. They need the image built. Run them after changing `launch.rb`, `compose_launch.rb`, `gui_launch.rb`, `runner.rb`, `session.rb`, `lifecycle.rb`, `deliver.rb`, `egress.rb`, `agent.rb`, `state_broker.rb`, or `container/`. `state_broker_integration_test.rb` runs Claude Code, Codex and pi offline (a fake key or token, a dead local URL; no model is called). `egress_integration_test.rb` also needs outbound network access (it reaches `api.anthropic.com` through the proxy).
+- `*_integration_test.rb` skip unless `SHOTGUN_INTEGRATION=1` is set and podman is installed. They need the image built. Run them after changing `launch.rb`, `compose_launch.rb`, `gui_launch.rb`, `runner.rb`, `session.rb`, `lifecycle.rb`, `deliver.rb`, `egress.rb`, `agent.rb`, `state_broker.rb`, `limits.rb`, `clean.rb`, or `container/`. `state_broker_integration_test.rb` runs Claude Code, Codex and pi offline (a fake key or token, a dead local URL; no model is called). `egress_integration_test.rb` also needs outbound network access (it reaches `api.anthropic.com` through the proxy).
 - Tests that touch `$HOME`, like the approval, paths and harness tests, point it at a tmpdir. Don't let them touch the real one.
+- Cleanup tests never remove the machine's own podman state: `clean_integration_test.rb` removes only volumes its own sessions made, runs `clean --everywhere` only as a dry run, and untags only tags it created. Untag by `podman untag <tag> <tag>`; `podman untag <tag>` alone strips every name from the image.
 - `test/test_helper.rb` drops every `HERDR_*` variable, so a run from a herdr pane never reports into a real pane; herdr tests use `test/fake_herdr.rb`, a fake socket.
 - Write the test first when fixing an escape. The repro in the matching `bugs/*.md` file usually translates directly into one.
 

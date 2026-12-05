@@ -1,6 +1,6 @@
 # Architecture
 
-Shotgun turns a repo directory into one `podman run …` command, then execs it. Almost everything is pure functions that build argv arrays. Only `Runner`, `GitTopology` (it reads the workspace's git metadata), `Approval` (it prompts and writes a file), `Images` (podman pull/build for a `.pi-sandbox` image/containerfile), `GitDir.guards` (it creates missing hooks/config), the `Session` store, `Lifecycle` (exit and stop files next to the records, `podman ps|stop|kill`, the `--events` file), `StateBroker` (the agent-state FIFO and its reader thread, and herdr's socket from the host) and `Deliver` (host git and podman, for `shotgun deliver`) touch the outside world.
+Shotgun turns a repo directory into one `podman run …` command, then execs it. Almost everything is pure functions that build argv arrays. Only `Runner`, `GitTopology` (it reads the workspace's git metadata), `Approval` (it prompts and writes a file), `Images` (podman pull/build for a `.pi-sandbox` image/containerfile), `GitDir.guards` (it creates missing hooks/config), the `Session` store, `Lifecycle` (exit and stop files next to the records, `podman ps|stop|kill`, the `--events` file), `StateBroker` (the agent-state FIFO and its reader thread, and herdr's socket from the host), `Deliver` (host git and podman, for `shotgun deliver`) and `Clean.execute` (podman and the session store, for `shotgun clean`) touch the outside world.
 
 ## Launch pipeline
 
@@ -62,7 +62,7 @@ The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt 
 
 ## Session lifecycle (`--session-id`, `--events`, `sessions`, `stop`, `kill`)
 
-Every launch is a session. After approval and the image build, `CLI.launch_plan` picks the container name (`Runner.container_name`), merges `Lifecycle.launch_fields` (profile, agent, image, container, launcher pid, egress, masked count, mounts) into the plan's record and claims it with `Session.claim`: first a symlink `~/.config/shotgun/sessions/ids/<id>` (atomic, so an id is unique across repos and `stop <id>` finds it without a scan), then `<repo slug>/<id>.json`. A generated id that clashes is redrawn; a `--session-id` is refused (`Session::Taken`, exit 2). The record is written once; deliver alone later adds `delivered`/`held_back` to git-mode records. `Session.all` (deliver, clean, the launch notice) skips workspace records (`"git" => false`); `Session.records`/`records_everywhere` list both.
+Every launch is a session. After approval and the image build, `CLI.launch_plan` picks the container name (`Runner.container_name`), merges `Lifecycle.launch_fields` (profile, agent, image, container, launcher pid, egress, masked count, mounts) into the plan's record and claims it with `Session.claim`: first a symlink `~/.config/shotgun/sessions/ids/<id>` (atomic, so an id is unique across repos and `stop <id>` finds it without a scan), then `<repo slug>/<id>.json`. A generated id that clashes is redrawn; a `--session-id` is refused (`Session::Taken`, exit 2). The record is written once; deliver alone later adds `delivered`/`held_back` to git-mode records. `Session.all` (deliver, the launch notice) skips workspace records (`"git" => false`); `Session.records`/`records_everywhere` list both.
 
 ```
 launch_plan       resolve_image → claim → "launch" event
@@ -79,6 +79,10 @@ Agent state (`StateBroker`, [pitches/herdr-state-broker.md](../pitches/herdr-sta
 `Lifecycle::Events` writes the `--events` file (JSON lines, flushed, thread-safe; refused inside the repo). Exit statuses: the agent's own, passed through, or 2 refused, 3 launch failed (podman run's 125 included), 75 approval required; the exit record's `reason` (`agent_exited`, `stopped`, `killed`, `interrupted`, `approval_required`, `refused`, `launch_failed`, `dry_run`) tells an agent's 2 from Shotgun's.
 
 State is never written as "running": `Lifecycle.state` derives it from podman (the label), the `.exit` file and the launcher's pid (`running`, `starting`, `ended`, `delivered`, `unknown`). `shotgun stop|kill <id>` (`CLI.stop`) writes `<id>.stop` first (a launcher that hasn't started its container won't), signals the labelled containers (`podman stop --time 5` or `podman kill --signal KILL`), and waits for the launcher's exit record; when the launcher is gone it removes the egress proxy and network itself (`Egress.stop`) and writes the exit record with no status.
+
+## Cleanup (`shotgun clean`, `deliver --clean`)
+
+Host-side only. `CLI.clean` resolves a scope (a repo's records, one `--session`, or `--everywhere`'s `Session.records_everywhere`), asks podman once for running ids, and builds a `Clean::Entry` per record (record, dir, `Lifecycle.read_exit`, `Lifecycle.state`). `Clean.plan` is pure: per session, nothing when it is `running`/`starting`/`unknown`; else its volume when delivered or never started (`Clean.never_started?`: no container id) or under `--all`; its egress network if it still exists; its agent-state dir; and its record (with `.exit`, `.stop`, index link) once nothing of it is kept. `--everywhere` adds `orphan_state_dirs`, `dangling_index`, `Egress.sweepable` and `image_plan` (per-repo tags: `known_tags` from records and the approval store). The CLI lists the plan (or `--dry-run`/`--json`), gets consent (a terminal y/N; `--yes` for the safe set; undelivered volumes always need the terminal), and `Clean.execute` runs it in `ORDER` (volume before record: a failed volume keeps its record). Removals are by exact name or by a path checked to sit where Shotgun puts it (`remove_record`, `remove_state_dir`); tags go by `podman untag <tag> <tag>`. `deliver --clean` (`CLI.clean_delivered`) removes the volumes and agent-state dirs of the sessions that deliver run marked delivered.
 
 ## Delivery (`shotgun deliver`)
 
@@ -120,7 +124,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 
 | File | Responsibility | Edit when… |
 |---|---|---|
-| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `sessions`, `stop`, `kill`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), `--agent`, `--session-id`, `--events`, `--allow-profiles`, `--memory`/`--cpus`/`--pids-limit`, exit codes (the agent's own, or 2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
+| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver` (and `--clean`), `clean` (scopes, consent, `--json`), `scaffold`, `sessions`, `stop`, `kill`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), `--agent`, `--session-id`, `--events`, `--allow-profiles`, `--memory`/`--cpus`/`--pids-limit`, exit codes (the agent's own, or 2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
 | `lib/shotgun.rb` | require list | adding a module |
 | `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
@@ -147,6 +151,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `bin/record-codex-hook-trust` | re-records `CODEX_TRUST` from the image's Codex (its hook-trust hash isn't documented) | after changing `codex_hooks` or Codex's version |
 | `lib/shotgun/lifecycle.rb` | the machine-readable lifecycle: `Events` (`--events`), `launch_fields`, `mounts`, exit codes and `classify`, `.exit`/`.stop` files, `state`, container lookup and `signal` for stop/kill | changing what a supervisor sees or can do |
 | `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, per-session preflight (`Problem`, `held_back_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
+| `lib/shotgun/clean.rb` | `shotgun clean`: the pure plan (`session_plan`, `plan`, `orphan_state_dirs`, `dangling_index`, `image_plan`, `known_tags`), `execute` (volume rm, egress stop, record/state-dir removal with path checks, `podman untag <tag> <tag>`), listing, confirm | changing what cleanup removes or keeps |
 | `lib/shotgun/workspace_status.rb` | read-only uncommitted-work check of a session clone through a disposable trusted git dir, under `podman unshare` | changing what counts as uncommitted work |
 | `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
 | `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, Claude Code, Codex (pinned), `dev` user uid 65535 | changing the sandbox userland |

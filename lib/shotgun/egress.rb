@@ -295,21 +295,27 @@ class Shotgun::Egress
   # session's sandbox keeps its network attached, so it is never swept.
   # @param podman [#call]  @param now [#call]
   def self.sweep(podman: method(:podman), now: -> { Time.now })
-    out, ok = podman.call(["network", "ls", "--filter", "label=#{LABEL}", "--format", "{{.Name}}"])
-    return unless ok
+    sweepable(podman: podman, now: now).each { |name| stop(Proxy.new(network: name, container: name), podman: podman) }
+  end
 
-    out.split.select { |n| n.start_with?(PREFIX) }.each do |name|
+  # The egress networks sweep would remove (`shotgun clean` lists them first).
+  # @param podman [#call]  @param now [#call]
+  # @return [Array<String>] network names (each also its proxy's name); []
+  #   when podman can't be asked
+  def self.sweepable(podman: method(:podman), now: -> { Time.now })
+    out, ok = podman.call(["network", "ls", "--filter", "label=#{LABEL}", "--format", "{{.Name}}"])
+    return [] unless ok
+
+    out.split.select { |n| n.start_with?(PREFIX) }.select do |name|
       info, ok = podman.call(["network", "inspect", name])
-      next unless ok
+      next false unless ok
 
       net = JSON.parse(info).first || {}
       created = (Time.parse(net["created"].to_s) rescue nil)
-      next if created.nil? || now.call - created < SWEEP_AGE
+      next false if created.nil? || now.call - created < SWEEP_AGE
 
       attached = (net["containers"] || {}).values.map { |c| c["name"] }
-      next unless (attached - [name]).empty?
-
-      stop(Proxy.new(network: name, container: name), podman: podman)
+      (attached - [name]).empty?
     end
   end
 

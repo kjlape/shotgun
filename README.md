@@ -337,6 +337,7 @@ Host-side command that collects **ended** sessions and creates `shotgun/<id>` br
 - Validates clones: refuses symlinks, redirects, temp refs
 - Fetched objects are fsck-checked
 - Clean empty sessions or gone volumes → delivered silently
+- `shotgun deliver --clean` then removes the volumes of the sessions it just delivered
 - `shotgun clean --all` warns that discarding sessions loses any uncommitted work still in them
 
 ```bash
@@ -345,6 +346,19 @@ bundle exec exe/shotgun deliver
 
 # Deliver for a specific repo
 bundle exec exe/shotgun deliver path/to/repo
+```
+
+### `shotgun clean`
+
+Removes what ended sessions leave behind: session volumes whose work is delivered (or where no agent ever ran), session records (dry runs' included) with their exit/stop files and id links, and a killed launcher's egress network and agent-state dir. Running and starting sessions are never touched, and undelivered work is kept unless you pass `--all` and answer `y` on a terminal.
+
+```bash
+shotgun clean [path/to/repo]              # list, then ask y/N; without a terminal, list only (exit 2)
+shotgun clean --yes path/to/repo          # no prompt: the safe set only (never undelivered work)
+shotgun clean --session run-42 --yes      # one session, e.g. right after deliver
+shotgun clean --everywhere --dry-run      # every repo, plus orphans and redundant shotgun-*:repo image tags
+shotgun clean --json …                    # one JSON object: actions, kept, outcome
+shotgun deliver --clean path/to/repo      # deliver, then remove the delivered sessions' volumes
 ```
 
 When a session still holds uncommitted work, it is held back whole while the clean sessions deliver. Each held-back session is named with a reason, followed by a hint for looking at its workspace (a read-only listing command, described here rather than quoted):
@@ -444,6 +458,7 @@ shotgun kill run-42                        # SIGKILL now
 - **`--session-id <id>`**: 1-64 letters, digits, `-` or `_`, starting with a letter or digit. It names the session record, the container label and, in git mode, the session volume (`shotgun-<repo>-<hash>-<id>`) and branch (`shotgun/<id>`). An id any earlier session already used, in any repo, is refused (exit 2). Without it Shotgun generates one (`20261205-084215-k3f9`).
 - **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `egress` {`enabled`, `source`, `network`, `hosts`}, `limits` {`memory`, `memory_bytes`, `cpus`, `pids` (null = unlimited), `sources`, `capped`}, `allowed_profiles`, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container), `state` (see [Agent state](#agent-state-working-blocked-idle)) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
 - **`--allow-profiles <p,…>`**: refuse the launch (exit 2, `refusal: "profile_not_allowed"` on the `exit` event) unless its resolved profile, detected or pinned by `.pi-sandbox`, is one of these. Only restricts; repeating it intersects. Unattended agents: `--headless --allow-profiles repo`.
+- **`shotgun clean --session <id> --yes`** (or `shotgun deliver --clean`) removes a finished session's leftovers without a prompt; see [`shotgun clean`](#shotgun-clean). `--json` reports what was removed.
 - **`shotgun stop|kill <id>`** works on a session started by any shotgun process, including one whose launcher was killed. It ends the session the way a normal exit does: the container (run with `--rm`) goes, and the egress proxy and network are removed; the session volume stays for `deliver`. A stop that arrives before the container starts keeps it from starting. Stopping already-ended sessions exits 0.
 
 Exit statuses of a launch:
@@ -575,11 +590,11 @@ Launch / ComposeLaunch / GUILaunch
 3. **SELinux:** mounts use the shared `:z` label so parallel sessions can share a repo. Requires `--security-opt seccomp=unconfined` on some systems.
 4. **No GPU passthrough:** Not yet. GPU access requires additional device mounting beyond current design.
 5. **Port publishing:** Nested compose publishes ports inside the parent unless explicitly published further. Use host container ports for the parent's published ports.
-6. **Agent state persistence:** Session volumes outlive sessions; shotgun doesn't clean them up. Manual cleanup of old `/home/dev/.pi` volumes if needed.
+6. **Agent state persistence:** Session volumes outlive sessions until `shotgun deliver --clean` or `shotgun clean` removes them (undelivered work only with `clean --all` on a terminal). The per-repo `/home/dev/.pi` state volume is never removed by Shotgun.
 7. **Secret masking is decided at launch:** a secret file created during the session is not masked, and a host program that saves a masked file by renaming a new file over it (many editors do) exposes the new content for the rest of the session. Only the working tree is masked: anything ever committed stays readable through git.
 8. **Network egress is unbounded by default:** unless you pass `--egress` or set `[egress] policy = "allowlist"` in `.pi-sandbox`, the sandbox can reach anything the host network can, so anything the agent reads it can send anywhere. Under the policy, allowed hosts that accept data (a model API, GitHub with a token) are still channels, only ports 443 and 80 are offered, and a policy set only in `.pi-sandbox` can be turned off by the agent for the next launch; use `--egress` when it must hold.
 9. **Agent credentials are read-only and readable:** a forwarded token can't be refreshed and saved by the agent (it may refresh in memory, or fail when it expires; with providers that rotate refresh tokens a sandbox refresh can sign the host's copy out), and anything in the sandbox can read it. A key-holding proxy is not built.
-10. **Session records accumulate:** every launch (dry runs too) leaves a small record under `~/.config/shotgun/sessions/`, and its id stays taken; nothing prunes them yet. A launcher killed with SIGKILL writes no exit record, so `shotgun sessions` shows its session as ended with no exit until `shotgun stop` records one.
+10. **Session records last until cleaned:** every launch (dry runs too) leaves a small record under `~/.config/shotgun/sessions/`, and its id stays taken until `shotgun clean` prunes the record (dry runs' right away, git-mode sessions' once their volume is gone). A pruned id can be used again; if its `shotgun/<id>` branch still exists, the new session won't deliver until that branch is renamed. A launcher killed with SIGKILL writes no exit record, so `shotgun sessions` shows its session as ended with no exit until `shotgun stop` records one.
 11. **Agent state is what the agent says:** a report is trusted as far as the agent is (a compromised agent can say `idle` while working, never more). Claude Code reports only when the command starts with `claude`, pi only when it starts with `pi` (or is empty on the default image); Codex's hooks run because Shotgun ships Codex's trust records for them, recorded from the image's pinned Codex, so a different Codex may skip or ask to review them. Panes for agents that don't report keep herdr's screen-based detection.
 
 ---

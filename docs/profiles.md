@@ -104,8 +104,12 @@ profile but `repo`. In git mode the sandbox is laid out differently:
 Shotgun keeps a record of each session (its volume, branch and starting
 commit) under `~/.config/shotgun/sessions/`, a protected path the sandbox
 can never reach, so the agent can't forge where its work started or whether
-it was delivered. Session volumes outlive the session; shotgun doesn't clean
-them up.
+it was delivered. Session volumes outlive the session until you remove
+them: `shotgun deliver --clean` removes the volumes of the sessions it just
+delivered, and `shotgun clean` removes delivered ones (and ones where no
+agent ever ran) after a y/N, or with `--yes`. Undelivered work is removed
+only by `shotgun clean --all` with a `y` typed on a terminal; `--yes` never
+covers it.
 
 Git mode works on a linked worktree (a checkout made with `git worktree
 add`, whose `.git` is a file). The session starts at the worktree's own
@@ -172,7 +176,8 @@ and never touches a running session. Delivery:
 A session whose workspace is clean and that has no commits of its own is
 marked delivered without a word, as is one whose volume is gone. Delivery
 makes no promise about history or files beyond what it checks, and it
-neither recovers missing storage nor cleans storage up.
+never recovers missing storage; it removes storage only with `--clean`, and
+then only that of the sessions it just marked delivered.
 
 **Guarantee:** a git-mode sandbox cannot write any part of the host repo,
 working tree or git data included.
@@ -733,6 +738,9 @@ sessions and `shotgun stop|kill <id>` ends one. These only observe or end a
 session: none of them widens what a sandbox can reach, and the sandbox has no
 way to call them (no Shotgun store, no podman socket). See the README's
 Supervising Sessions for the event fields and exit statuses.
+`shotgun clean` (and `deliver --clean`) only remove what ended sessions
+left; they never touch a running or starting session, and a supervisor's
+`--yes` never covers undelivered work.
 
 ### Agent state reports
 

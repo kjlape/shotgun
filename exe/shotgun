@@ -453,18 +453,55 @@ module Shotgun
       0
     end
 
-    # deliver [<repo>]: lands every ended, undelivered git-mode session of the
-    # repo as a shotgun/<id> branch (see Deliver). Never prompts, so --yolo
-    # means nothing here and is dropped.
+    # deliver [<repo>] [--clean]: lands every ended, undelivered git-mode
+    # session of the repo as a shotgun/<id> branch (see Deliver). Never
+    # prompts, so --yolo means nothing here and is dropped. --clean then
+    # removes the volumes of the sessions it delivered (clean_delivered).
     # @return [Integer] 0, or 2 when anything was held back (a session that is
     #   dirty or uninspectable stays pending, its record untouched, while the
     #   clean ones deliver) or failed, including a landed branch whose record
     #   could not be marked delivered (reported as landed; the run continues)
     def self.deliver(argv)
       argv = argv.reject { |a| a == "--yolo" }
-      return usage_error("deliver takes at most one repo directory") if argv.size > 1
+      clean = argv.delete("--clean") ? true : false
+      return usage_error("deliver takes at most one repo directory and --clean") if argv.size > 1 || argv.first&.start_with?("-")
 
       repo = File.expand_path(argv.first || ".")
+      delivered = [] # records marked delivered by this run (landed, or empty)
+      status = deliver_repo(repo, delivered)
+      return status unless clean
+
+      [status, clean_delivered(delivered)].max
+    end
+
+    # --clean: removes the session volume (and any agent-state dir) of each
+    # session this deliver run marked delivered, right away, so a supervisor's
+    # delivery step leaves nothing behind. Only those: a held-back, failed or
+    # running session keeps everything. Its record stays (delivered) for
+    # `shotgun sessions`; `shotgun clean` prunes it later.
+    # @param records [Array<Hash>]  @return [Integer] 0, or 2 when a removal failed
+    def self.clean_delivered(records)
+      failed = 0
+      records.each do |record|
+        volume = record["volume"]
+        begin
+          FileUtils.rm_rf(Shotgun::Paths.state_dir_path(record["id"]))
+          next unless volume && Shotgun::Deliver.mountpoint(volume)
+
+          Shotgun::Clean.remove([volume]) { |name| puts "  removed #{name}" }
+        rescue Shotgun::Error => e
+          failed += 1
+          warn "shotgun: session #{record["id"]}: #{e.message}; its volume is kept"
+        end
+      end
+      failed.zero? ? 0 : 2
+    end
+
+    # The body of deliver for one repo.
+    # @param delivered [Array<Hash>] collects the records this run marked
+    #   delivered
+    # @return [Integer] deliver's status
+    def self.deliver_repo(repo, delivered)
       created = 0
       held = [] # dirty or uninspectable sessions: left pending, record untouched
       unmarked = [] # branches that landed but whose record write failed
@@ -483,7 +520,10 @@ module Shotgun
         pending = undelivered.empty? ? [] : Shotgun::Session.pending(undelivered, running: Shotgun::Session.running_ids)
         items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures, held: held)
         mark_held(dir, pending, held)
-        empty.each { |r| Shotgun::Session.write(dir, Shotgun::Session.mark_delivered(r)) }
+        empty.each do |r|
+          Shotgun::Session.write(dir, Shotgun::Session.mark_delivered(r))
+          delivered << r
+        end
         if items.empty?
           return report.call([]) unless failures.empty?
 
@@ -504,6 +544,7 @@ module Shotgun
           # remaining sessions or pose as a failed delivery
           begin
             Shotgun::Session.write(dir, Shotgun::Session.mark_delivered(item.record))
+            delivered << item.record
           rescue StandardError => e
             unmarked << Shotgun::Deliver.unmarked_line(item, e.message)
           end
@@ -546,75 +587,179 @@ module Shotgun
     end
     private_class_method :mark_held
 
-    # clean [<repo>] [--all]: show which of the repo's git-mode session volumes
-    # exist and which are safe to delete, and remove the confirmed ones.
-    # Delivered volumes (or all of them under --all, slice 03) go after a y/N
-    # prompt; deletion is never --yolo-able: like deliver, --yolo is dropped,
-    # and without a terminal nothing is deleted (exit 2). Classification
-    # reuses deliver's sources: Session.running_ids for running, and deliver's
-    # volume-mountpoint lookup for existence (nil ⇔ "no such volume"), probed
-    # once per volume. Not-running records whose volume is already gone are
-    # marked delivered (deliver's shipped semantic: a vanished volume has
-    # nothing to deliver), reported once as "already cleaned up", and silent
-    # on every later run.
-    # @return [Integer] 0, or 2 on usage error or a refused/partial deletion
+    # clean [<repo> | --everywhere | --session <id>] [--all] [--yes]
+    # [--dry-run] [--json]: removes what ended sessions leave behind (Clean):
+    # delivered or never-started session volumes, session records (with
+    # their exit/stop files and index links; dry runs' too), egress networks
+    # and agent-state dirs a killed launcher left; with --everywhere also
+    # orphans of those across all repos and redundant per-repo image tags.
+    # Running or starting sessions are never touched; undelivered volumes
+    # only under --all, which always asks on a terminal (never --yes-able).
+    # Consent: a y/N on a terminal, or --yes for an unattended caller (the
+    # safe set only); without either nothing is removed (exit 2). --yolo is
+    # dropped: it is never consent. --dry-run lists and changes nothing;
+    # --json prints one JSON object instead of the listing.
+    # @return [Integer] 0 (done, nothing to do, dry run, or declined), 2 on a
+    #   usage error, a refusal without consent, or a failed removal
     def self.clean(argv)
       argv = argv.reject { |a| a == "--yolo" }
-      all = argv.delete("--all") ? true : false # deletion arrives in slice 03
-      return usage_error("clean takes at most one repo directory") if argv.size > 1
-
-      repo = File.expand_path(argv.first || ".")
-      Shotgun::Paths.validate_repo(repo)
-      dir = Shotgun::Session.dir(repo)
-      records = Shotgun::Session.all(dir)
-      # podman volume probes are memoized: classify and the flip below each
-      # see exactly one probe per volume
-      cache = {}
-      exists = ->(volume) { cache.fetch(volume) { cache[volume] = !Shotgun::Deliver.mountpoint(volume).nil? } }
-      buckets =
-        if records.empty?
-          {"running" => [], "removable" => [], "undelivered" => [], "gone" => []}
-        else
-          Shotgun::Clean.classify(records,
-                                  running: Shotgun::Session.running_ids,
-                                  exists: exists)
+      opts = {all: false, yes: false, dry_run: false, json: false, everywhere: false, session: nil}
+      rest = []
+      until argv.empty?
+        arg = argv.shift
+        case arg
+        when "--all" then opts[:all] = true
+        when "--yes" then opts[:yes] = true
+        when "--dry-run" then opts[:dry_run] = true
+        when "--json" then opts[:json] = true
+        when "--everywhere" then opts[:everywhere] = true
+        when "--session" then opts[:session] = argv.shift.to_s
+        when /\A--session=(.*)\z/ then opts[:session] = Regexp.last_match(1)
+        when /\A-/ then return usage_error("clean: unknown option #{arg}")
+        else rest << arg
         end
-      # not running, volume gone ⇒ nothing left to deliver; same flip deliver
-      # already makes for vanished volumes
-      buckets["gone"].each do |record|
-        Shotgun::Session.write(dir, record.merge("delivered" => true)) unless record["delivered"]
       end
-      return (puts "nothing to clean"; 0) if Shotgun::Clean.nothing?(buckets)
+      return usage_error("clean takes at most one repo directory") if rest.size > 1
+      if [rest.first, opts[:everywhere] || nil, opts[:session]].compact.size > 1
+        return usage_error("clean takes one of: a repo directory, --everywhere, --session <id>")
+      end
 
-      puts Shotgun::Clean.listing(buckets)
-      candidates = Shotgun::Clean.candidates(buckets, all: all)
-      return 0 if candidates.empty?
-      # nothing is deleted without a terminal: not even with --yolo (dropped
-      # above), so an unattended clean can only ever list
-      return refused(candidates.size, "no terminal to confirm deletion on") unless $stdin.tty?
-
-      undelivered = candidates.count { |record| !record["delivered"] }
-      unless Shotgun::Clean.confirm(candidates.size, undelivered: undelivered)
-        puts "kept #{Shotgun::Clean.plural(candidates.size, "volume")}"
-        return 0
-      end
-      volumes = candidates.map { |record| record["volume"] }
-      removed = 0
-      begin
-        Shotgun::Clean.remove(volumes) do |volume|
-          removed += 1
-          puts "  removed #{volume}"
-        end
-      rescue Shotgun::Error => e
-        # a runtime failure, not a usage one: report what did go, no usage line
-        puts "removed #{Shotgun::Clean.plural(removed, "volume")}"
-        warn "shotgun: #{e.message}"
-        return 2
-      end
-      puts "removed #{Shotgun::Clean.plural(removed, "volume")}"
-      0
+      plan, scope = clean_plan(rest.first, opts)
+      clean_run(plan, scope, opts)
     rescue Shotgun::Error => e
       usage_error(e.message)
+    end
+
+    # What clean would do in its scope.
+    # @return [Array(Clean::Plan, Hash)] the plan, and the scope for --json
+    # @raise [Shotgun::Error] on a refused repo, an unknown session, or when
+    #   podman can't say which sessions are running
+    def self.clean_plan(repo_arg, opts)
+      if opts[:session]
+        Shotgun::Session.validate_id!(opts[:session])
+        dir, record = Shotgun::Session.find(opts[:session])
+        raise Shotgun::Error, "no session #{opts[:session]}" unless record
+
+        located = [[record, dir]]
+        scope = {"session" => opts[:session]}
+      elsif opts[:everywhere]
+        located = Shotgun::Session.records_everywhere.map { |r| [r, Shotgun::Session.dir(r["repo"])] }
+        scope = {"everywhere" => true}
+      else
+        repo = File.expand_path(repo_arg || ".")
+        Shotgun::Paths.validate_repo(repo)
+        dir = Shotgun::Session.dir(repo)
+        located = Shotgun::Session.records(dir).map { |r| [r, dir] }
+        scope = {"repo" => repo}
+      end
+      running = located.empty? ? [] : Shotgun::Session.running_ids
+      entries = located.map do |record, dir|
+        exit = Shotgun::Lifecycle.read_exit(dir, record["id"])
+        Shotgun::Clean::Entry.new(record: record, dir: dir, exit: exit,
+                                  state: Shotgun::Lifecycle.state(record, exit: exit, running: running))
+      end
+      # one probe per volume or network
+      volumes = {}
+      networks = {}
+      podman = Shotgun::Clean.method(:podman)
+      plan = Shotgun::Clean.plan(
+        entries, all: opts[:all],
+                 volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = !Shotgun::Deliver.mountpoint(v).nil? } },
+                 network_exists: ->(n) { networks.fetch(n) { networks[n] = podman.call(["network", "exists", n])[1] } },
+                 state_dir: lambda { |id|
+                   path = (Shotgun::Paths.state_dir_path(id) rescue nil)
+                   path if path && (File.symlink?(path) || File.exist?(path))
+                 }
+      )
+      plan += clean_everywhere(entries, podman, networks) if opts[:everywhere]
+      [plan, scope]
+    end
+
+    # --everywhere's extras: orphan agent-state dirs, dangling index links,
+    # egress networks a killed launch left (Egress.sweepable), redundant
+    # per-repo image tags.
+    # @return [Clean::Plan]
+    def self.clean_everywhere(entries, podman, networks)
+      home = Shotgun::Paths.home
+      known = entries.map { |e| e.record["id"] }.to_set
+      actions = Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::STATE_ROOT), known)
+      actions += Shotgun::Clean.dangling_index(File.join(Shotgun::Session.root(home), Shotgun::Session::INDEX))
+      planned = networks.select { |_n, exists| exists }.keys
+      actions += (Shotgun::Egress.sweepable(podman: podman) - planned).map do |name|
+        Shotgun::Clean::Action.new(kind: "egress", target: name, reason: "orphan")
+      end
+      out, ok = podman.call(["images", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"])
+      raise Shotgun::Error, "podman images failed: #{out.strip}" unless ok
+
+      images = out.lines.filter_map do |line|
+        tag, id = line.split
+        [tag, id] if tag && id && !tag.include?("<none>")
+      end
+      repos = entries.map { |e| e.record["repo"] }
+      repos += Shotgun::Approval.load_store(Shotgun::Approval.store_path).keys
+      Shotgun::Clean::Plan.new(actions: actions, kept: []) +
+        Shotgun::Clean.image_plan(images, known: Shotgun::Clean.known_tags(repos))
+    end
+
+    # Lists the plan, gets consent, and carries it out.
+    # @return [Integer] see clean
+    def self.clean_run(plan, scope, opts)
+      actions = plan.actions
+      report = lambda do |outcome, results = {}|
+        return unless opts[:json]
+
+        puts JSON.generate({"schema" => 1, **scope, "dry_run" => opts[:dry_run], "outcome" => outcome,
+                            "actions" => actions.map { |a| a.to_json_h.merge(results.fetch(a, {})) },
+                            "kept" => plan.kept.map(&:to_json_h)})
+      end
+      if actions.empty? && plan.kept.empty?
+        opts[:json] ? report.call("nothing") : puts("nothing to clean")
+        return 0
+      end
+      puts Shotgun::Clean.listing(plan) unless opts[:json]
+      if actions.empty?
+        report.call("nothing")
+        return 0
+      end
+      if opts[:dry_run]
+        puts "", "dry run: would remove #{Shotgun::Clean.describe(actions)}" unless opts[:json]
+        report.call("dry_run")
+        return 0
+      end
+
+      undelivered = actions.count { |a| a.kind == "volume" && a.reason == "undelivered" }
+      what = Shotgun::Clean.describe(actions)
+      # undelivered work is only ever discarded after a y on a terminal;
+      # --yes covers the safe set alone
+      if undelivered.positive? || !opts[:yes]
+        unless $stdin.tty?
+          why = undelivered.positive? ? "--all needs a terminal to confirm on" : "no terminal to confirm deletion on (pass --yes)"
+          report.call("refused")
+          return refused(actions.size, why)
+        end
+        unless Shotgun::Clean.confirm(what, undelivered: undelivered)
+          puts "kept #{what}" unless opts[:json]
+          report.call("declined")
+          return 0
+        end
+      end
+
+      results = {}
+      failed = Shotgun::Clean.execute(actions) do |action, error|
+        results[action] = {"done" => error.nil?, **({"error" => error} if error)}
+        next if opts[:json]
+
+        target = %w[state_dir record index].include?(action.kind) ? action.session_id : action.target
+        if error
+          warn "shotgun: #{Shotgun::Clean::NOUNS.fetch(action.kind)} #{target}: #{error}"
+        else
+          puts "  removed #{Shotgun::Clean::NOUNS.fetch(action.kind)} #{target}"
+        end
+      end
+      done = actions.select { |a| results.dig(a, "done") }
+      puts "removed #{done.empty? ? "nothing" : Shotgun::Clean.describe(done)}" unless opts[:json]
+      report.call(failed.zero? ? "removed" : "failed", results)
+      failed.zero? ? 0 : 2
     end
 
     # sessions [<repo>] [--json]: every session of the repo (of every repo
@@ -764,8 +909,9 @@ module Shotgun
     LAUNCH_FLAGS = "[--yolo|--headless] [--egress] [--agent <name>] [--session-id <id>] [--events <path>] " \
                    "[--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>]"
     USAGE = "shotgun #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
-            "shotgun run #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun deliver [<repo>] | " \
-            "shotgun clean [<repo>] [--all] | shotgun scaffold [--file <path>] | " \
+            "shotgun run #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun deliver [<repo>] [--clean] | " \
+            "shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | " \
+            "shotgun scaffold [--file <path>] | " \
             "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id>"
 
     # --help/-h/help: prints the usage line (every subcommand with its
@@ -784,6 +930,8 @@ module Shotgun
       puts "  --memory/--cpus/--pids-limit <v>  the sandbox's resource limits (default: half the host's memory, 3/4 of its CPUs, 4096 pids; max lifts one)"
       puts "  sessions [<repo>] [--json]  list sessions and their state"
       puts "  stop|kill <id>            end a session started by any shotgun process"
+      puts "  clean …                   remove ended sessions' leftovers: delivered volumes, records, egress and state leftovers (--everywhere: also image tags)"
+      puts "  deliver --clean           remove the volumes of the sessions just delivered"
       puts "  exit status: the agent's own; 2 refused, 3 launch failed, 75 headless approval needed (--events tells them apart)"
       puts "  scaffold [--file <path>]  write a starting Containerfile into the current repo and set the containerfile key"
       0

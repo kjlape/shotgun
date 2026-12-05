@@ -60,7 +60,8 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 - Phase 5b: D4's broker half done ([pitch](pitches/herdr-state-broker.md), [slices](slices/herdr-state-broker/)): with `--events` or from a herdr pane, the agent reports `working`/`blocked`/`idle` through a per-session write-only FIFO; the launcher emits `state` events and reports to herdr for its own pane (herdr's socket never enters the sandbox). Claude Code, Codex and pi are wired through session-only hooks or an extension; Shotgun's approval prompt reads as `blocked`.
 - Phase 6: D10 done ([unattended-profile-restriction.md](enhancements/archive/unattended-profile-restriction.md)): `--allow-profiles <p,…>` refuses (exit 2, `refusal: "profile_not_allowed"` on the `exit` event) a launch whose detected or pinned profile is outside the supervisor's set; only restricts.
 - Phase 6: D9 done ([resource-limits.md](enhancements/archive/resource-limits.md)): memory (no swap), CPU and pids limits on every sandbox by default, sized from the host; `--memory`/`--cpus`/`--pids-limit` set any value, `.pi-sandbox` `[limits]` only lowers; nested compose containers are bounded by the outer cgroup.
-- Next: D7, D8.
+- Phase 6: D8 done ([session-volume-cleanup.md](enhancements/archive/session-volume-cleanup.md)): `shotgun clean` (repo, `--session <id>` or `--everywhere`; `--yes`, `--dry-run`, `--json`) removes ended sessions' delivered or never-started volumes, records (dry runs' always), egress and agent-state leftovers, and redundant per-repo image tags; `shotgun deliver --clean` removes the volumes it just delivered. Undelivered work only with `--all` on a terminal.
+- Next: D7 (decided: in-image services; an image recipe outside Shotgun).
 
 ---
 
@@ -89,7 +90,6 @@ Fixed bugs are in `bugs/archive/`.
 
 - [unattended-app-readiness-roadmap](enhancements/unattended-app-readiness-roadmap.md): index, decisions and priority order for running unattended app work in Shotgun (cycle in progress)
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
-- [session-volume-cleanup](enhancements/session-volume-cleanup.md): P2, prune ended sessions' volumes
 
 ---
 
