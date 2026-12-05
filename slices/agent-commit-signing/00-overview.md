@@ -151,6 +151,8 @@ Every other file has a single owner: `paths.rb` (01); `override.rb`, `approval.r
 
 ## Open questions for the human
 
+**Answered 2026-12-05:** all five questions below are settled as D20–D25 in [decisions.md](decisions.md). D25 keeps the optional D15 record.
+
 None of these is covered by D1–D19. Builders must not guess them; each slice that meets one asks the Manager first.
 
 1. **`--expires` in the past (`signing create --expires 2020-01-01`):** refuse it as a usage error (exit 2), or create a key that is already unusable? And is `0d` (usable through today only) allowed? (Affects `01`.)

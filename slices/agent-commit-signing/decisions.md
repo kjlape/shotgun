@@ -35,3 +35,14 @@ Pitch: pitches/agent-commit-signing.md (SSH signing key, as pitched; no GPG). Pi
 - CLI dispatch exe/shotgun:10-26, USAGE :932-961, subcommand patterns scaffold :435-460 / clean :617-648, Clean.confirm clean.rb:409-418.
 - Image: container/Containerfile:6-10, scaffold.rb:105-107, Agent.wrapper agent.rb:142-152.
 - Docs: docs/profiles.md (repo + git section ~83-184, headless ~702-736, overrides ~672-700), ARCHITECTURE.md, STATUS.md, profiles_doc_test.rb.
+
+## Follow-up decisions (2026-12-05, answering 00-overview.md "Open questions for the human")
+
+| # | Decision |
+|---|---|
+| D20 | `create --expires` with a past date is refused as a usage error. `0d` is allowed (usable through today only). (Slice 01) |
+| D21 | `signing remove` with no key: prints `no agent key`, exits 0 (idempotent). (Slice 02) |
+| D22 | Extra deliver wordings: `1 commit, unsigned` · `1 commit, not signed by agent key` · `3 commits, none signed by agent key`. (Slice 05) |
+| D23 | Fingerprint shown short (`SHA256:Qm4v…9xT`) in the launch summary and `create` output; full in `signing status`, session records and events. (Slices 01, 03, 07) |
+| D24 | The `create` email-match warning compares against the GLOBAL git config only (`git config --global user.email`). (Slice 01) |
+| D25 | Keep the optional D15 record: deliver writes `"signatures" => {"agent","unsigned","other"}` into the session record. (Slice 05) |
