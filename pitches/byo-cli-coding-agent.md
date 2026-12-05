@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: in_progress
 pitched: 2026-12-05
-started: ~
+started: 2026-12-05
 completed: ~
 audited: ~
-slices: ~
+slices: slices/byo-cli-coding-agent/
 ---
 
 # Bring your own CLI coding agent
