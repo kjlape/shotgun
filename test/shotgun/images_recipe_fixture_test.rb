@@ -54,6 +54,16 @@ class Shotgun::ImagesRecipeFixtureTest < Minitest::Test
                  written.fetch("/home/dev/.config/containers/containers.conf").b
   end
 
+  # docs/services.md shows the fixture's start script; the integration test
+  # runs the fixture's, so the two must not drift
+  def test_the_services_guide_shows_the_fixture_s_start_script
+    script = File.read(File.join(REPO, "bin", "sandbox-services"))
+    body = script[script.index("set -eu")..]
+    guide = File.read(File.expand_path("../../docs/services.md", __dir__))
+    shown = guide[/```sh\n#!\/bin\/sh\n(.*?)```/m, 1]
+    assert_equal body, shown
+  end
+
   private
 
   def recipe
