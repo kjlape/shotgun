@@ -3,6 +3,7 @@ require_relative "../signing_helper"
 require "open3"
 require "json"
 require "tmpdir"
+require "shellwords"
 
 module Shotgun
   # A signing launch through exe/shotgun: the dry-run summary and the refusals.
@@ -75,6 +76,105 @@ module Shotgun
       _, err, st = run_cli("--headless", @repo, "sh")
       assert_equal 2, st.exitstatus
       assert_equal "signing_key_missing", JSON.parse(err.lines.reverse.find { |l| l.start_with?("{") })["reason"]
+    end
+
+    # A fake podman on PATH: logs every call, reads (and drops) stdin.
+    FAKE = <<~'SH'
+      #!/bin/sh
+      echo "$*" >> "$FAKE_DIR/log"
+      [ "$1" = "secret" ] && [ "$2" = "create" ] && cat > /dev/null
+      exit 0
+    SH
+
+    def fake_podman
+      @fake = File.join(@tmp, "fake")
+      FileUtils.mkdir_p(@fake)
+      File.write(File.join(@fake, "podman"), FAKE)
+      File.chmod(0o755, File.join(@fake, "podman"))
+      {"FAKE_DIR" => @fake, "PATH" => "#{@fake}:#{ENV.fetch("PATH")}"}
+    end
+
+    def fake_log = File.exist?(File.join(@fake, "log")) ? File.readlines(File.join(@fake, "log"), chomp: true) : []
+
+    def claimed_ids
+      Dir.glob(File.join(Shotgun::Session.dir(@repo, home: @home), "*.json")).map { |f| File.basename(f, ".json") }
+    end
+
+    # The dry run's argv; its git-mode setup script spans lines.
+    def would_run(err)
+      text = err[/^shotgun: would run: (.*)/m, 1]
+      lines = text.lines
+      (1..lines.size).each do |n|
+        return Shellwords.split(lines.first(n).join)
+      rescue ArgumentError
+        next
+      end
+      flunk "no complete would-run line in #{err}"
+    end
+
+    def test_dry_run_shows_the_secret_flag_and_creates_no_secret
+      need_keygen
+      SigningHelper.with_signing_key(@home)
+      _, err, st = Open3.capture3({"HOME" => @home, "SHOTGUN_NO_LAUNCH" => "1"}.merge(fake_podman), exe,
+                                  "--yolo", @repo, "sh", stdin_data: "")
+      assert_equal 0, st.exitstatus, err
+      id = claimed_ids.fetch(0)
+      argv = would_run(err)
+      assert_equal 1, argv.count("--secret")
+      assert_equal "shotgun-signing-#{id},type=mount,target=/run/secrets/shotgun-signing-#{id}," \
+                   "uid=65535,gid=65535,mode=0400", argv[argv.index("--secret") + 1]
+      refute(fake_log.any? { |l| l.start_with?("secret") }, "a dry run creates no secret: #{fake_log}")
+    end
+
+    # A clashing generated id is redrawn at claim; the secret, its mount
+    # target and the clone's signing key path all follow the claimed id.
+    def test_a_redrawn_id_keeps_the_secret_name_and_key_path_on_the_claimed_id
+      need_keygen
+      SigningHelper.with_signing_key(@home)
+      clash = "20261205-000000-aaaa"
+      index = File.join(Shotgun::Session.root(@home), Shotgun::Session::INDEX)
+      FileUtils.mkdir_p(index)
+      File.symlink("../elsewhere/#{clash}.json", File.join(index, clash))
+      stub = File.join(@tmp, "fixed_id.rb")
+      File.write(stub, <<~RUBY)
+        require "shotgun"
+        class Shotgun::Session
+          def self.id(*) = #{clash.inspect}
+        end
+      RUBY
+      lib = File.expand_path("../../lib", __dir__)
+      _, err, st = Open3.capture3({"HOME" => @home, "SHOTGUN_NO_LAUNCH" => "1", "RUBYOPT" => "-I#{lib} -r#{stub}"},
+                                  exe, "--yolo", @repo, "sh", stdin_data: "")
+      assert_equal 0, st.exitstatus, err
+      id = claimed_ids.fetch(0)
+      refute_equal clash, id
+      argv = would_run(err)
+      secret = argv[argv.index("--secret") + 1]
+      assert secret.start_with?("shotgun-signing-#{id},"), secret
+      assert_includes secret, "target=/run/secrets/shotgun-signing-#{id},"
+      assert_includes argv[argv.index("shotgun-setup") - 1], "user.signingkey /run/secrets/shotgun-signing-#{id}"
+      refute(argv.any? { |a| a.include?(clash) }, "nothing names the clashing id")
+    end
+
+    # Against a fake podman: the secret is created (key on stdin, never in
+    # argv) before podman run and removed after it, all under one id.
+    def test_a_launch_creates_the_secret_before_run_and_removes_it_after
+      need_keygen
+      SigningHelper.with_signing_key(@home)
+      _, err, st = Open3.capture3({"HOME" => @home}.merge(fake_podman), exe, "--yolo", @repo, "sh", stdin_data: "")
+      assert_equal 0, st.exitstatus, err
+      id = claimed_ids.fetch(0)
+      name = "shotgun-signing-#{id}"
+      create = fake_log.index { |l| l.start_with?("secret create ") }
+      run = fake_log.index { |l| l.start_with?("run ") && l.include?("--secret") }
+      remove = fake_log.index("secret rm #{name}")
+      refute_nil create, fake_log.join("\n")
+      assert_equal "secret create --label shotgun.session=#{id} #{name} -", fake_log[create]
+      assert_operator create, :<, run
+      assert_operator run, :<, remove
+      assert_includes fake_log[run], "--secret #{name},type=mount,target=/run/secrets/#{name},"
+      key_dir = Shotgun::Signing.dir(@home)
+      refute(fake_log.any? { |l| l.include?(key_dir) }, "no host key path reaches podman's argv")
     end
 
     def test_signing_without_git_exits_2

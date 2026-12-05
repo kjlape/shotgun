@@ -232,6 +232,8 @@ module Shotgun
     # container and the launcher's pid before podman runs; a "launch" event
     # carries the same fields, "started" the container id once podman has
     # created it, and "exit" the exit record, also kept as <id>.exit.
+    # A signing plan's key copy is made only after approval and the claim,
+    # under the claimed id, and never in a dry run (run_session).
     # @return [Integer] the agent's exit status, 2 when a --session-id is
     #   taken, 3 on a Shotgun::Error (Lifecycle's table)
     def self.launch_plan(plan, events = Shotgun::Lifecycle::Events.new(nil))
@@ -266,23 +268,29 @@ module Shotgun
                                      message: error.message)
     end
 
-    # Brings up egress, then runs the container unless a `shotgun stop|kill`
+    # Hands the session its copy of the agent signing key (signing plans),
+    # brings up egress, then runs the container unless a `shotgun stop|kill`
     # came first. The exit record is written as soon as the container ends,
-    # before the proxy is removed, so `shotgun sessions` says "ended" at once.
+    # before the proxy and the key copy are removed, so `shotgun sessions`
+    # says "ended" at once. The key copy is made under the claimed id (argv
+    # already names it: Session.swap_id renamed the planned one) and removed
+    # however the session ends; a dry run makes none.
     # @return [Hash] the exit record
     def self.run_session(plan, argv, record, dir, events)
       id = record["id"]
       outcome = nil
       Dir.mktmpdir("shotgun-cid") do |tmp|
-        with_egress(plan, argv) do |argv|
-          if (mode = Shotgun::Lifecycle.stop_request(dir, id))
-            outcome = Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::STOP_CODES.fetch(mode),
-                                                     reason: mode == "kill" ? "killed" : "stopped")
-            next
-          end
+        with_signing_key(plan, id) do
+          with_egress(plan, argv) do |argv|
+            if (mode = Shotgun::Lifecycle.stop_request(dir, id))
+              outcome = Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::STOP_CODES.fetch(mode),
+                                                       reason: mode == "kill" ? "killed" : "stopped")
+              next
+            end
 
-          outcome = attended_run(plan, argv, record, dir, events, File.join(tmp, "cid"))
-          Shotgun::Lifecycle.write_exit(dir, id, outcome)
+            outcome = attended_run(plan, argv, record, dir, events, File.join(tmp, "cid"))
+            Shotgun::Lifecycle.write_exit(dir, id, outcome)
+          end
         end
       end
       outcome
@@ -351,6 +359,19 @@ module Shotgun
     # @return [StateBroker::Herdr::Target, nil]
     def self.herdr
       Shotgun::StateBroker::Herdr.detect(ENV)
+    end
+
+    # Runs the block with the session's copy of the agent signing key in
+    # place (KeyTransport.with_session: created from Shotgun's store, removed
+    # in an ensure that also runs after Runner's HUP/TERM teardown). Without
+    # signing, or in a dry run, it just yields: SHOTGUN_NO_LAUNCH creates
+    # nothing.
+    # @param id [String] the claimed session id
+    def self.with_signing_key(plan, id, &block)
+      return yield unless plan.signing && !ENV["SHOTGUN_NO_LAUNCH"]
+
+      Shotgun::KeyTransport.with_session(Shotgun::KeyTransport::DEFAULT, id,
+                                         Shotgun::Signing.private_key_path, &block)
     end
 
     # Runs the block with the egress proxy up and its address pinned into

@@ -90,6 +90,14 @@ class Shotgun::Plan
   # what runs: pi keeps the launch's args (or the image's CMD) untouched;
   # another agent's default command, or the args, run behind Agent.command's
   # wrapper (binary check, setup), inside git mode's setup when git = true.
+  # With signing = true (git mode only; Override.resolve refuses the rest)
+  # the agent key (Signing.load) must exist and be unexpired, checked before
+  # Approval.request so a headless launch gets exit 2, never 75. The clone
+  # commits as the key's identity, not the host's (author and committer), and
+  # signs with the key at KeyTransport::DEFAULT.key_path(id); argv gains the
+  # transport's run flags (RepoLaunch#key_args). Planning only names them:
+  # the CLI creates the session's copy of the key after approval and claim
+  # (KeyTransport.with_session) and removes it when the session ends.
   # Every launch is a session (Session): its id is --session-id's, checked
   # for its charset and refused when any session already has it, or a fresh
   # Session.id; the container carries it as the Session::LABEL label, which
@@ -143,6 +151,7 @@ class Shotgun::Plan
     # before Approval.request: no approval can create a key, so headless exits 2, not 75
     today = Date.today
     signing_key = signing_key!(abs, today: today) if override.signing
+    transport = Shotgun::KeyTransport::DEFAULT
     Shotgun::GitTopology.verify!(abs)
     containerfile = override.containerfile && Shotgun::Images.snapshot(abs, override.containerfile)
     # secrets in the mounted tree (the working tree, or /host in git mode)
@@ -174,10 +183,12 @@ class Shotgun::Plan
       git_mount &&= [*git_mount, "ro,z"]
       git_guards = []
       base = Shotgun::GitDir.head(abs)
-      identity = Shotgun::GitDir.identity(abs)
+      # a signing clone commits as the agent identity, author and committer
+      identity = signing_key ? {name: signing_key.name, email: signing_key.email} : Shotgun::GitDir.identity(abs)
       session = Shotgun::Session.new_record(abs, id: id, base: base)
       command = Shotgun::Session.setup_command(id: id, base: base, name: identity[:name],
-                                               email: identity[:email], command: agent_command)
+                                               email: identity[:email], command: agent_command,
+                                               signing: (signing_key && {key_path: transport.key_path(id)}))
     else
       git_mount = Shotgun::GitDir.mount(abs)
       git_guards = Shotgun::GitDir.guards(abs)
@@ -205,7 +216,8 @@ class Shotgun::Plan
       egress: policy,
       agent: spec,
       state: (Shotgun::Paths.state_dir_path(id) if state),
-      limits: resources
+      limits: resources,
+      key_args: (transport.args(id) if signing_key)
     )
 
     argv, extra_summary =

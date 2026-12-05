@@ -182,6 +182,88 @@ then only that of the sessions it just marked delivered.
 **Guarantee:** a git-mode sandbox cannot write any part of the host repo,
 working tree or git data included.
 
+#### Signed agent commits
+
+A git-mode repo can also ask for its agent's commits to be signed, with a
+dedicated agent key that Shotgun manages, never one of yours:
+
+```toml
+# ./.pi-sandbox
+git = true
+signing = true
+```
+
+Create the key once with `shotgun signing create --name NAME --email EMAIL
+[--expires 30d]`, and register the public key it prints on your forge as a
+*signing* key. `shotgun signing status` shows it; `shotgun signing remove`
+deletes it (remove it from your forge too). Rotating is `remove`, then
+`create`. `signing = true` without `git = true` is refused, and it needs
+your one-time approval like any other grant (see [Overrides and
+approval](#overrides-and-approval)).
+
+- **What is handed in.** The agent's private key, as a file at
+  `/run/secrets/shotgun-signing-<session id>`, owned by `dev` with mode
+  0400. It is **readable inside** the session by anything that runs there:
+  the agent, its tools, the repo's own scripts. Nothing else is added: no
+  host path, no host socket, nothing under `/workspace`, `/home/dev` or the
+  persistent `.pi` volume, and the key never appears in the container's
+  arguments or environment. None of your own keys, `ssh-agent` or
+  `gpg-agent` ever reach the sandbox.
+- **Where it lives on the host.** Shotgun's store,
+  `~/.local/share/shotgun/signing/` (directory 0700, key 0600, no
+  passphrase), is a protected path: no whitelist or repo may reach it. Each
+  signing session gets its own copy as a Podman secret named
+  `shotgun-signing-<session id>`, created after approval, just before the
+  container starts. While that secret exists, Podman's file driver keeps
+  the key unencrypted (base64 in a 0600 file) in
+  `~/.local/share/containers/storage/secrets/filedriver/secretsdata.json`;
+  `~/.local/share/containers` is a protected path too. Inside the container
+  the copy sits on a tmpfs.
+- **When the copy is removed.** When the session ends, however it ends.
+  When the launcher itself is gone (a SIGKILL, a crash), `shotgun stop` or
+  `shotgun kill` removes it, and `shotgun clean` sweeps any copy whose
+  session has ended or that no session record names. Shotgun's store keeps the only lasting copy.
+- **Egress.** Without the [egress allowlist](#network-egress), the agent can
+  send the key anywhere, so a signing launch without it says so in the
+  summary. The allowlist narrows that but does not close it: **even
+  allowlisted hosts can carry the key out** (a push to a forge, a package
+  registry, an API the agent is allowed to call). Signing is recommended
+  together with the allowlist, not required.
+- **Author and committer** in the clone are both the agent identity from the
+  key (`user.name` and `user.email` are set to it instead of yours), and the
+  clone signs every commit and tag by default (`gpg.format ssh`,
+  `commit.gpgsign`, `tag.gpgsign`). The agent controls its clone, so it can
+  turn signing off; `shotgun deliver` reports what actually arrived.
+- **Expiry** is checked at launch only: the key is usable through its
+  expiry date and refused the day after. A running session keeps working
+  past it. Within 7 days of expiry the summary and `shotgun signing status`
+  say how many days are left. A missing or expired key refuses the launch
+  before anything is asked or started, naming the fix (`shotgun signing
+  create`, after `shotgun signing remove` for an expired one); Shotgun never
+  falls back to unsigned commits. The date is Shotgun's promise about when
+  it stops handing the key out, not about when signatures stop verifying:
+  forges don't expire SSH signing keys, and revoking one there is yours to
+  do.
+- **Delivery** checks every delivered commit on the host against the public
+  key recorded with the session (so a later rotation doesn't change the
+  verdict) and adds it to the branch's line: `3 commits, all signed by agent
+  key`, `2 commits, 1 unsigned`, `4 commits, 1 unsigned, 1 not signed by
+  agent key`, and so on. Unsigned commits are reported, never held back. If
+  the host can't verify signatures, delivery says `signatures not checked`
+  and still delivers.
+
+**What the signature means.** A Verified badge invites more trust than it
+has earned:
+
+- **It does mean** the commit was made by something holding the agent key: a
+  Shotgun session, unless the key has leaked.
+- **It does not mean** a human reviewed the commit, or that the commit was
+  made inside the sandbox. The key is readable from inside the session and
+  can be copied out, so treat it as something that will eventually leak.
+- **The real controls** are a distinct identity, a short expiry, and easy
+  removal. A passphrase is not one of them: an unattended agent needs the
+  unlocked key, so whatever can steal the key could also use it.
+
 ## Secret files in the repo
 
 The repo is mounted into every sandbox, and its working tree often holds
@@ -497,6 +579,14 @@ scaffold doesn't install. [services.md](services.md) walks through running
 an app's database and cache inside such an image on the `repo` profile,
 compared with compose.
 
+**Signing needs `ssh-keygen`.** A `signing = true` session signs with
+git's SSH signing, which runs `ssh-keygen` inside the sandbox. The default
+image and the `shotgun scaffold` recipe install it (`openssh-keygen` on
+Alpine). A repo's own image without it stops before the clone is made: the
+sandbox prints a `shotgun: signing = true needs ssh-keygen in the image; …`
+message and exits 127. As with agents, the check happens in the sandbox;
+shotgun never probes a named image.
+
 **Not in this cycle:** no image publishing or pushing, no digest pinning, no
 more than one image or Containerfile per repo, and no image caching or
 pruning policy — the per-repo images shotgun builds
@@ -684,8 +774,14 @@ request beyond the auto-detected default (a pinned profile that differs from
 detection, or a `~/...` path, which mounts read/write) needs your approval
 before launch, as does an `unmask` pattern (see [Secret files in the
 repo](#secret-files-in-the-repo)) and, under `--egress`, an `[egress]` host
-beyond the built-in list (see [Network egress](#network-egress)) and an
-`agent` other than pi without `--agent` (see [Agents](#agents)). Shotgun prints the exact request and asks `[y/N]`. A yes is
+beyond the built-in list (see [Network egress](#network-egress)), an
+`agent` other than pi without `--agent` (see [Agents](#agents)), and
+`signing = true` (see [Signed agent commits](#signed-agent-commits)), which
+the prompt shows as `signing: hands the agent signing key to the session
+(readable inside it); commits signed as the agent identity`. The approval
+covers handing over the key, not one particular key: rotating it does not
+ask again. `signing = true` needs `git = true`; without it the
+`.pi-sandbox` is refused. Shotgun prints the exact request and asks `[y/N]`. A yes is
 saved in `~/.config/shotgun/approvals.json`, keyed by the repo and the exact
 request (resolved profile plus each path and where it resolves), so the next
 launch doesn't ask. If anything in the request changes, including the detected
@@ -725,6 +821,13 @@ if a terminal is attached, and never defaults to yes:
   (`shotgun --headless --egress <repo>`); hosts the repo's `.pi-sandbox`
   adds beyond it need an earlier interactive yes (see [Network
   egress](#network-egress)).
+- A repo with `signing = true` whose agent key is missing or expired is
+  refused (exit 2) before anything is asked or started, with one JSON line
+  on stderr: `{"headless":"refused","reason":"signing_key_missing"|"signing_key_expired","repo":"…",…,"exit_code":2}`
+  (an expired key adds `"expires"`). It is never 75: no approval can create
+  a key, so a supervisor must not ask for one and retry. With `--events`,
+  its `exit` event carries the same `refusal` reason. See [Signed agent
+  commits](#signed-agent-commits).
 - `--allow-profiles <p,…>` refuses the launch (exit 2) unless the
   resolved profile, detected or pinned by `.pi-sandbox`, is one of those
   listed. It only restricts: repeating it intersects the lists, and nothing
