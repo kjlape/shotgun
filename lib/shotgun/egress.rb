@@ -5,7 +5,7 @@ require "securerandom"
 require "time"
 require_relative "error"
 
-# The opt-in egress allowlist (enhancements/network-egress-policy.md). Off by
+# The opt-in egress allowlist (enhancements/archive/network-egress-policy.md). Off by
 # default: the sandbox reaches whatever the host network can. On (through
 # `.pi-sandbox` [egress] policy = "allowlist", or the host-side --egress
 # flag), the sandbox runs on an internal podman network with no route out,

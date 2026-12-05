@@ -4,7 +4,7 @@ require "fileutils"
 require "tmpdir"
 require "timeout"
 
-# The egress allowlist on real launches (enhancements/network-egress-policy.md):
+# The egress allowlist on real launches (enhancements/archive/network-egress-policy.md):
 # an allowlisted host connects through the proxy; anything else, a direct
 # connection that ignores the proxy, and a raw DNS query fail; the same holds
 # for nested compose containers; and the network and proxy are gone after.

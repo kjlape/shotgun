@@ -1,8 +1,8 @@
 # Network egress policy
 
-**Status:** built 2026-12-05 on `cycle/unattended-app-readiness` (D3 in [unattended-app-readiness-roadmap.md](unattended-app-readiness-roadmap.md)), as designed below.
+**Status:** built 2026-12-05 on `cycle/unattended-app-readiness` (D3 in [unattended-app-readiness-roadmap.md](../unattended-app-readiness-roadmap.md)), as designed below.
 
-**Priority:** P1 for unattended use (D3), P3 in [fleetd-integration-roadmap.md](fleetd-integration-roadmap.md) · **Where:** new `lib/shotgun/egress.rb` (allowlist, sandbox argv, proxy lifecycle), new `container/egress-proxy.mjs` (the proxy, baked into the agent image), `lib/shotgun/override.rb` (`[egress]` table), `exe/shotgun` (`--egress` flag, proxy start and teardown around the launch), `lib/shotgun/launch.rb` (network flags in every profile), `lib/shotgun/approval.rb` (hosts added under `--egress`), `lib/shotgun/plan.rb` (summary lines), `README.md` (Known Limitations)
+**Priority:** P1 for unattended use (D3), P3 in [fleetd-integration-roadmap.md](../fleetd-integration-roadmap.md) · **Where:** new `lib/shotgun/egress.rb` (allowlist, sandbox argv, proxy lifecycle), new `container/egress-proxy.mjs` (the proxy, baked into the agent image), `lib/shotgun/override.rb` (`[egress]` table), `exe/shotgun` (`--egress` flag, proxy start and teardown around the launch), `lib/shotgun/launch.rb` (network flags in every profile), `lib/shotgun/approval.rb` (hosts added under `--egress`), `lib/shotgun/plan.rb` (summary lines), `README.md` (Known Limitations)
 
 **Scenario:** Shotgun bounds the filesystem and exec namespace, not the network. A sandboxed agent can reach anything the host network can, which matters for client confidentiality: whatever the agent can read, it can send anywhere. Secret masking (D2) narrows what it can read; this narrows where it can send.
 
@@ -71,3 +71,7 @@ The sandbox's own netns belongs to the rootless user namespace podman created it
 
 - A key-holding proxy (the agent never sees the model API key) would fit here later; out of scope (D1 decided a read-only file forward).
 - Per-host port lists (`host:8443`) if a real need appears.
+
+## Decision
+
+Built as designed on `cycle/unattended-app-readiness` (D3 in the unattended app readiness roadmap) and archived 2026-12-05 at the cycle's wrap-up. The policy stays opt-in (`--egress` or `.pi-sandbox` `[egress]`), and README Known Limitations 8 says egress is unbounded without it. The open questions above stay open: no key-holding proxy and no per-host ports. The cycle's acceptance test (`test/shotgun/unattended_acceptance_integration_test.rb`) checks that, under `--egress`, a non-allowlisted host fails through the proxy and directly, while an allowlisted one answers.

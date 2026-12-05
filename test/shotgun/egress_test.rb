@@ -2,7 +2,7 @@ require_relative "../test_helper"
 require "json"
 
 # The egress allowlist's pure parts and the proxy lifecycle against a fake
-# podman (enhancements/network-egress-policy.md). Real launches are in
+# podman (enhancements/archive/network-egress-policy.md). Real launches are in
 # egress_integration_test.rb.
 class Shotgun::EgressTest < Minitest::Test
   Egress = Shotgun::Egress

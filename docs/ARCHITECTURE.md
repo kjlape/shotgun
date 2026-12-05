@@ -139,6 +139,9 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/agent.rb` | the built-in agents (pi, Claude Code, Codex) as data: default command, binary, session-only home (`--tmpfs …,U`), env, egress hosts, in-sandbox setup; `command` (the wrapper) and `args` | adding or changing an agent |
 | `lib/shotgun/harness.rb` | per-agent vetted lists of host config forwarded read-only (with audit notes) | forwarding new agent config |
 | `lib/shotgun/images.rb` | `.pi-sandbox` `image`/`containerfile`: `ensure_pulled` (named image, pulled if missing), `repo_image` (deterministic per-repo tag), `snapshot`/`digest`/`validate_contract` (the text preflight of the image contract, heredoc bodies skipped), `build` (rechecks approved bytes, builds via a 0600 tempfile copy, returns the built image ID from `--iidfile`), `verify` (the built image's metadata plus a sealed probe container: no mounts, no network, no capabilities) | changing image naming, the contract check, or podman build/pull |
+| `lib/shotgun/images/containerfile.rb` | `Images::Containerfile`: the text side of a recipe: `instructions` (the approval list, continuations and `# escape=` as podman reads them), `digest`, `validate_contract` (stage-aware, heredoc bodies skipped, exec-form entrypoint only), `contract_user?` | changing how a recipe is read or the text preflight |
+| `lib/shotgun/images/diff.rb` | `Images::Diff`: the `+`/`-` instruction diff, with elided context, that a changed containerfile's re-approval shows | changing the re-approval prompt |
+| `lib/shotgun/images/verify.rb` | `Images::Verify`: the built-image contract check: `podman image inspect` (user, workdir, exact entrypoint) and a sealed probe container (`PROBE_FLAGS`: no mounts, no network, no capabilities, read-only, timed out) for uid/gid, name and an executable entrypoint | changing what a built image must prove |
 | `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config/hooksPath guards | git-related escapes |
 | `lib/shotgun/git_topology.rb` | host-side git checks by file reads: `verify!` refuses commondir redirects before launch; `snapshot`/`review`/`warning_lines` name `.git` entries, bare repos, submodule git dirs and redirects a session created | git escapes a mount can't pin (paths that don't exist yet) |
 | `lib/shotgun/scaffold.rb` | `shotgun scaffold`: the contract-correct starting Containerfile (companion files embedded base64 in one template) and the line-preserving `.pi-sandbox` edit | changing the scaffolded recipe or its config edit |
@@ -153,6 +156,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, per-session preflight (`Problem`, `held_back_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
 | `lib/shotgun/clean.rb` | `shotgun clean`: the pure plan (`session_plan`, `plan`, `orphan_state_dirs`, `dangling_index`, `image_plan`, `known_tags`), `execute` (volume rm, egress stop, record/state-dir removal with path checks, `podman untag <tag> <tag>`), listing, confirm | changing what cleanup removes or keeps |
 | `lib/shotgun/workspace_status.rb` | read-only uncommitted-work check of a session clone through a disposable trusted git dir, under `podman unshare` | changing what counts as uncommitted work |
+| `lib/shotgun/version.rb` | `Shotgun::VERSION` | releasing |
 | `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
 | `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, Claude Code, Codex (pinned), `dev` user uid 65535 | changing the sandbox userland |
 | `container/{storage,containers}.conf` | nested engine: vfs storage, slirp4netns networking | nested engine config |
@@ -192,6 +196,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 ## Other docs
 
 - `docs/profiles.md`: user-facing guarantees and override syntax
+- `docs/services.md`: running an app's services (a Rails app's Postgres and Redis) inside its sandbox image on the `repo` profile, versus compose; its recipe and start script are the fixture `test/fixtures/rails-app-containerfile/`, which the integration suite builds
 - `idea.md`: the original design rationale (why nested Podman, why no host socket)
 - `bugs/`: known sandbox escapes and bugs, with repro and fix direction
 - `enhancements/`: proposed features

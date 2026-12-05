@@ -3,7 +3,7 @@ require_relative "error"
 require_relative "paths"
 
 # Secret files in the mounted repo tree, covered by empty read-only overlays
-# (enhancements/workspace-secret-masking.md). The repo is the sandbox's one
+# (enhancements/archive/workspace-secret-masking.md). The repo is the sandbox's one
 # writable host path (read-only /host in git mode), so whatever secrets sit
 # in its working tree — .env files, Rails master keys — would otherwise be
 # one `cat` away from the agent.

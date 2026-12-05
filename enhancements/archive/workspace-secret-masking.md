@@ -2,7 +2,7 @@
 
 **Status:** built 2026-12-05 on `cycle/unattended-app-readiness` (as proposed below).
 
-**Priority:** P1 for unattended use (D2 in [unattended-app-readiness-roadmap.md](unattended-app-readiness-roadmap.md)) · **Where:** new `lib/shotgun/mask.rb` (patterns, the launch-time walk, overlay argv), `lib/shotgun/paths.rb` (the overlay source check), `lib/shotgun/override.rb` (`mask`/`unmask` keys), `lib/shotgun/approval.rb` (unmasking is a grant), `lib/shotgun/launch.rb` (overlay flags in every profile), `lib/shotgun/plan.rb` (summary lines)
+**Priority:** P1 for unattended use (D2 in [unattended-app-readiness-roadmap.md](../unattended-app-readiness-roadmap.md)) · **Where:** new `lib/shotgun/mask.rb` (patterns, the launch-time walk, overlay argv), `lib/shotgun/paths.rb` (the overlay source check), `lib/shotgun/override.rb` (`mask`/`unmask` keys), `lib/shotgun/approval.rb` (unmasking is a grant), `lib/shotgun/launch.rb` (overlay flags in every profile), `lib/shotgun/plan.rb` (summary lines)
 
 **Scenario:** a Rails repo keeps `.env`, `.env.local`, `config/master.key` and `config/credentials/production.key` in its working tree, gitignored. Outside git mode the whole tree is mounted read/write at `/workspace`, so the agent can `cat .env` and read the model, API and database keys in it. In git mode the clone holds no gitignored files, but `/host` is the checkout itself, read-only, so the same files are one `cat /host/.env` away. Together with open egress (D3) that is an exfiltration path in every profile.
 
@@ -30,3 +30,7 @@
 
 - Should the walk skip large dependency trees (`node_modules/`)? Not for now: skipping makes them hiding places, and the cost is one directory listing per directory, like the git topology scan.
 - Re-masking on the fly (watching for new files or host-side renames) would need a supervisor inside the sandbox; out of scope until an unattended run needs it.
+
+## Decision
+
+Built as proposed on `cycle/unattended-app-readiness` (D2 in the unattended app readiness roadmap) and archived 2026-12-05 at the cycle's wrap-up. Masking, not mandatory git mode, is the protection, and it applies in every profile and in git mode. The open questions above stay open as documented limits: files created after launch, a host-side save by rename and committed secrets aren't covered (README Known Limitations 7). The cycle's acceptance test (`test/shotgun/unattended_acceptance_integration_test.rb`) checks that `.env` and `.env.local` read as empty in an unattended `--agent claude` launch.

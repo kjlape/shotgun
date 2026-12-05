@@ -3,7 +3,7 @@ require "open3"
 require "fileutils"
 require "tmpdir"
 
-# Secrets in the workspace stay unreadable (enhancements/workspace-secret-masking.md):
+# Secrets in the workspace stay unreadable (enhancements/archive/workspace-secret-masking.md):
 # a real sandbox sees an empty file where .env was, can't write through it,
 # and the host file is unchanged afterwards.
 class Shotgun::MaskIntegrationTest < Minitest::Test

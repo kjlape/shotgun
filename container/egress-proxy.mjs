@@ -1,4 +1,4 @@
-// Shotgun's egress proxy (enhancements/network-egress-policy.md).
+// Shotgun's egress proxy (enhancements/archive/network-egress-policy.md).
 //
 // Runs in its own container, built from this image, attached to two podman
 // networks: the sandbox's internal network (no route out) and podman's
