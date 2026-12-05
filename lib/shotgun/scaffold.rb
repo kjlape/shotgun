@@ -105,7 +105,7 @@ CONF
     RUN apk add --no-cache \\
           podman podman-docker podman-compose \\
           fuse3 shadow curl bash slirp4netns git iptables \\
-          nodejs npm ripgrep fd
+          nodejs npm ripgrep fd openssh-keygen
 
     # the agent. pi has no permission prompts at all — the sandbox is the policy,
     # which is what the launcher's "approvals: off" promises.

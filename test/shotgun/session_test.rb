@@ -1,4 +1,5 @@
 require_relative "../test_helper"
+require "open3"
 require "fileutils"
 require "json"
 require "tmpdir"
@@ -290,6 +291,40 @@ class Shotgun::SessionTest < Minitest::Test
     assert_includes fallback[2], "git config user.name #{Shotgun::Session::FALLBACK_NAME}"
     assert_includes fallback[2], "git config user.email #{Shotgun::Session::FALLBACK_EMAIL}"
     assert_equal ["shotgun-setup", "pi"], fallback[3..]
+  end
+
+  def test_setup_command_without_signing_is_unchanged
+    base = "c" * 40
+    script = Shotgun::Session.setup_command(id: "x", base: base, name: "N", email: "n@e.x", command: ["true"])[2]
+    expected = <<~SH
+      set -e
+      git clone --quiet --no-checkout --no-hardlinks /host /workspace
+      cd /workspace
+      git switch --quiet -c shotgun/x #{base}
+      git config user.name N
+      git config user.email n@e.x
+      exec "$@"
+    SH
+    assert_equal expected, script
+  end
+
+  def test_setup_command_with_signing
+    script = Shotgun::Session.setup_command(id: "x", base: "c" * 40, name: "N", email: "n@e.x", command: ["true"],
+                                            signing: {key_path: "/run/secrets/a key"})[2]
+    assert_operator script.index("command -v ssh-keygen"), :<, script.index("git clone")
+    assert_includes script, "exit 127"
+    assert_includes script, "install openssh-keygen in yours (docs/profiles.md, The image contract)"
+    tail = script.lines.drop_while { |l| !l.start_with?("git config user.email") }.map(&:strip)
+    assert_equal ["git config user.email n@e.x", "git config gpg.format ssh",
+                  "git config user.signingkey /run/secrets/a\\ key",
+                  "git config commit.gpgsign true", "git config tag.gpgsign true", %(exec "$@")], tail
+
+    # without ssh-keygen on PATH the script exits 127 before cloning
+    Dir.mktmpdir do |empty|
+      _, err, status = Open3.capture3({"PATH" => empty}, "/bin/sh", "-c", script, "shotgun-setup", "true")
+      assert_equal 127, status.exitstatus
+      assert_match(/signing = true needs ssh-keygen/, err)
+    end
   end
 
   def test_running_ids_reads_the_session_label
