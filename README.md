@@ -136,6 +136,10 @@ bundle exec exe/shotgun path/to/repo
 # Launch with a specific command inside the sandbox:
 bundle exec exe/shotgun path/to/repo rake db:migrate
 
+# Run Claude Code or Codex instead of pi (signed in via read-only credentials):
+bundle exec exe/shotgun --agent claude path/to/repo
+bundle exec exe/shotgun --headless --agent codex path/to/repo -- codex exec --sandbox workspace-write "fix the build"
+
 # Launch without asking for approvals (use with caution):
 bundle exec exe/shotgun --yolo path/to/repo
 
@@ -399,6 +403,12 @@ defaults = false               # optional: only `allow`
 
 The sandbox then runs on an internal network with no route out; a proxy allows the listed hosts on ports 443 and 80, and direct connections and DNS fail, nested compose containers included. The pre-launch summary lists the allowlist; when the session ends, shotgun names the hosts the proxy refused. See [docs/profiles.md](docs/profiles.md#network-egress).
 
+### Choosing the Agent
+
+Pi is the default. `--agent claude` (Claude Code) or `--agent codex` (Codex) runs that agent instead; both are in the default image. A repo can set `agent = "claude"` in `.pi-sandbox`, which needs your approval once (the flag needs none and works with `--headless`).
+
+Only the chosen agent's vetted files are forwarded, read-only: Claude Code's `~/.claude/.credentials.json`, `settings.json`, `CLAUDE.md`, skills, agents and commands; Codex's `~/.codex/auth.json`, `config.toml` and `AGENTS.md`. Never their history, transcripts or `~/.claude.json`. Each agent writes to a private home that is discarded when the session ends, and starts without onboarding or folder-trust screens; its permission prompts are untouched. Under `--egress` the agent's API and sign-in hosts are allowed. A read-only token can't be refreshed and saved: refresh on the host before a long unattended run. See [docs/profiles.md](docs/profiles.md#agents).
+
 ---
 
 ## Integration & Testing
@@ -479,7 +489,8 @@ Launch / ComposeLaunch / GUILaunch
 | `lib/shotgun/profile.rb` | Profile definitions and detection mapping |
 | `lib/shotgun/paths.rb` | **Security core:** home checks, protected dirs |
 | `lib/shotgun/approval.rb` | User prompts and `approvals.json` storage |
-| `lib/shotgun/harness.rb` | Agent config forward list (audit comments inside) |
+| `lib/shotgun/agent.rb` | Built-in agents (pi, Claude Code, Codex): command, session-only home, env, egress hosts |
+| `lib/shotgun/harness.rb` | Per-agent config forward lists (audit comments inside) |
 | `lib/shotgun/egress.rb` | Egress allowlist, sandbox network flags, proxy lifecycle |
 | `lib/shotgun/launch.rb` | Base `repo` podman argv |
 | `lib/shotgun/compose_launch.rb` | Nested-engine argv |
@@ -501,6 +512,7 @@ Launch / ComposeLaunch / GUILaunch
 6. **Agent state persistence:** Session volumes outlive sessions; shotgun doesn't clean them up. Manual cleanup of old `/home/dev/.pi` volumes if needed.
 7. **Secret masking is decided at launch:** a secret file created during the session is not masked, and a host program that saves a masked file by renaming a new file over it (many editors do) exposes the new content for the rest of the session. Only the working tree is masked: anything ever committed stays readable through git.
 8. **Network egress is unbounded by default:** unless you pass `--egress` or set `[egress] policy = "allowlist"` in `.pi-sandbox`, the sandbox can reach anything the host network can, so anything the agent reads it can send anywhere. Under the policy, allowed hosts that accept data (a model API, GitHub with a token) are still channels, only ports 443 and 80 are offered, and a policy set only in `.pi-sandbox` can be turned off by the agent for the next launch; use `--egress` when it must hold.
+9. **Agent credentials are read-only and readable:** a forwarded token can't be refreshed and saved by the agent (it may refresh in memory, or fail when it expires; with providers that rotate refresh tokens a sandbox refresh can sign the host's copy out), and anything in the sandbox can read it. A key-holding proxy is not built.
 
 ---
 

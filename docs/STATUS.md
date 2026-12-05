@@ -25,6 +25,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [concurrent sessions on one repo](enhancements/archive/concurrent-sessions-on-one-repo.md) (enhancement) | ✅ completed 2026-10-23 | `deliver` lands each session independently; failures, unexpected errors and failed delivered-mark writes are reported per session |
 | [session id collision resistance](enhancements/archive/session-id-collision-resistance.md) (enhancement) | ✅ completed 2026-10-24 | session records are created exclusively; a clashing id is redrawn (format unchanged) |
 | [headless launch mode](enhancements/archive/headless-launch-mode.md) (enhancement) | ✅ completed 2026-10-24 | `--headless` aborts with exit 75 and a JSON line instead of prompting; `--yolo` is rejected with it |
+| [bring your own CLI coding agent](pitches/byo-cli-coding-agent.md) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that cycle) | [slices/byo-cli-coding-agent/](slices/byo-cli-coding-agent/) |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
@@ -52,7 +53,8 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 - Phase 1 done: D5 (git mode on a linked worktree, end to end: works; a relative-path worktree landing on a sandbox path is now refused) and D11 (supervisor-state repro closed by test).
 - Phase 2: D2 done ([workspace-secret-masking.md](enhancements/workspace-secret-masking.md)): secret files in the repo (`.env*`, `config/master.key`, …) are covered by empty read-only overlays in every profile and in git mode; `.pi-sandbox` `mask` adds patterns, `unmask` exposes defaults behind approval.
 - Phase 3: D3 done ([network-egress-policy.md](enhancements/network-egress-policy.md)): an opt-in egress allowlist (`--egress`, or `.pi-sandbox` `[egress]`). The sandbox runs on an internal podman network with no route out; a proxy container beside it allows listed hosts on 443/80, and direct connections and DNS fail, nested compose containers included. Off by default; README Known Limitations says egress is unbounded unless enabled.
-- Next: D1, D4 (P1), then D7–D10.
+- Phase 4: D1 done ([pitch](pitches/byo-cli-coding-agent.md), [slices](slices/byo-cli-coding-agent/)): `--agent claude|codex` or an approval-gated `.pi-sandbox` `agent` runs Claude Code or Codex instead of pi, with only that agent's named credential/config files forwarded read-only into a session-only home; both are pinned in the default image, and their hosts are allowed under `--egress`.
+- Next: D4 (P1), then D7–D10.
 
 ---
 
@@ -72,7 +74,6 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Draft pitches (`pitches/`)
 
-- [byo-cli-coding-agent](pitches/byo-cli-coding-agent.md): bring your own CLI coding agent (stub)
 - [extra-socket-mount](pitches/extra-socket-mount.md): single sanctioned extra socket (stub, deferred until the fleetd P1 items work)
 - [recover-other-session-branches](pitches/recover-other-session-branches.md): recover work left on other session branches (builds on the previous pitch)
 

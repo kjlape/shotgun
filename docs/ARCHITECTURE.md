@@ -12,21 +12,27 @@ Paths.validate_repo      refuse /, $HOME, home ancestors, protected paths
 GitTopology.verify!      refuse a commondir redirect in the repo's git dir
                          (file reads only; git mode too)
 Override.load            parse ./.pi-sandbox (TOML: profile, paths, git,
-                         image, containerfile, mask, unmask, [egress])
+                         image, containerfile, mask, unmask, [egress], agent)
 Profile.detect           RepoFacts → "repo" | "compose" | "gui" | "gui-compose"
 Override.resolve         a pinned profile wins over detection
 Paths.expand_and_validate  vet .pi-sandbox paths (repo-relative or ~/.dotdir only)
 Mask.resolve             one walk of the repo: secret files (.env, master.key,
                          `mask` patterns, minus approved `unmask`) to cover
+Agent.fetch              the coding agent: --agent, else .pi-sandbox `agent`,
+                         else pi (Agent::BUILTIN)
 Egress.resolve           the egress allowlist (--egress wins over [egress]),
-                         or open; names the per-launch network
+                         or open, plus the agent's hosts; names the
+                         per-launch network
 Approval.request         what .pi-sandbox asks for beyond detection (or nil;
                          `unmask` patterns and, under --egress, [egress]
-                         hosts beyond the built-in list are part of it);
+                         hosts beyond the built-in list are part of it, and
+                         a .pi-sandbox agent other than pi without --agent);
                          a containerfile grant rides with its exact-bytes
                          snapshot (Images.snapshot)
 Paths.mounts             ~/… entries → bind mounts under /home/dev
-Harness.forwarding       vetted agent config → read-only mounts
+Harness.forwarding       the chosen agent's vetted config → read-only mounts
+Agent.command            pi: args untouched; others: default command or args
+                         behind a wrapper (binary check, setup, exec)
 Paths.mask_source        the vetted empty file overlays bind (only when a
                          file is masked)
 GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
@@ -79,7 +85,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 
 | File | Responsibility | Edit when… |
 |---|---|---|
-| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), exit codes (2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
+| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), `--agent`, exit codes (2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
 | `lib/shotgun.rb` | require list | adding a module |
 | `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
@@ -90,7 +96,8 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/egress.rb` | the opt-in egress allowlist: `[egress]` validation, `DEFAULT_HOSTS`, `resolve` (flag vs `.pi-sandbox`, `Policy#grants`), sandbox argv (`args`: internal network, `--dns 127.0.0.1`, proxy variables) and `pin`, summary lines, proxy lifecycle (`start`/`stop`/`sweep`) | changing what the sandbox can reach over the network |
 | `container/egress-proxy.mjs` | the allowlist proxy (CONNECT and plain http, ports 443/80, resolved-address checks), run with node from the default image beside the sandbox | changing how the allowlist is enforced |
 | `lib/shotgun/approval.rb` | approval requests, profile changes since the last launch, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
-| `lib/shotgun/harness.rb` | vetted list of host agent config forwarded read-only (with audit notes) | forwarding new agent config |
+| `lib/shotgun/agent.rb` | the built-in agents (pi, Claude Code, Codex) as data: default command, binary, session-only home (`--tmpfs …,U`), env, egress hosts, in-sandbox setup; `command` (the wrapper) and `args` | adding or changing an agent |
+| `lib/shotgun/harness.rb` | per-agent vetted lists of host config forwarded read-only (with audit notes) | forwarding new agent config |
 | `lib/shotgun/images.rb` | `.pi-sandbox` `image`/`containerfile`: `ensure_pulled` (named image, pulled if missing), `repo_image` (deterministic per-repo tag), `snapshot`/`digest`/`validate_contract` (the text preflight of the image contract, heredoc bodies skipped), `build` (rechecks approved bytes, builds via a 0600 tempfile copy, returns the built image ID from `--iidfile`), `verify` (the built image's metadata plus a sealed probe container: no mounts, no network, no capabilities) | changing image naming, the contract check, or podman build/pull |
 | `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config/hooksPath guards | git-related escapes |
 | `lib/shotgun/git_topology.rb` | host-side git checks by file reads: `verify!` refuses commondir redirects before launch; `snapshot`/`review`/`warning_lines` name `.git` entries, bare repos, submodule git dirs and redirects a session created | git escapes a mount can't pin (paths that don't exist yet) |
@@ -103,7 +110,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, per-session preflight (`Problem`, `held_back_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
 | `lib/shotgun/workspace_status.rb` | read-only uncommitted-work check of a session clone through a disposable trusted git dir, under `podman unshare` | changing what counts as uncommitted work |
 | `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
-| `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, `dev` user uid 65535 | changing the sandbox userland |
+| `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, Claude Code, Codex (pinned), `dev` user uid 65535 | changing the sandbox userland |
 | `container/{storage,containers}.conf` | nested engine: vfs storage, slirp4netns networking | nested engine config |
 | `container/entrypoint.sh` | starts the nested podman API socket when `DOCKER_HOST` is set | — |
 
@@ -120,7 +127,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 
 ## Invariants (don't break these)
 
-- The only read/write host mounts are the repo (`/workspace`, shared SELinux label `:z`), the named state volume (`/home/dev/.pi`), and `~/.dotdir` paths the user approved.
+- The only read/write host mounts are the repo (`/workspace`, shared SELinux label `:z`), the named state volume (`/home/dev/.pi`), and `~/.dotdir` paths the user approved. An agent's writable home (`/home/dev/.claude`, `/home/dev/.codex`) is a tmpfs, not a host path, and is gone when the session ends.
 - In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes the session record after approval and before launch.
 - Host git reads a session volume only after `Deliver.check_clone`, and in exactly two ways: `WorkspaceStatus` reads Git-visible workspace state through a trusted, configuration-isolated temp git dir (inside `podman unshare`, writing only its own temp files), and `git fetch` uses it as upload-pack's source (`--strict`). Everything written into the host repo is written by the host user; delivery creates branches with an empty old value, so it never moves an existing one, and no session volume is mounted anywhere new.
 - No host container socket, ever. Compose talks only to the nested engine.
@@ -133,6 +140,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 - Narrow-only remote control: anything a supervisor can ask of a running sandbox only reduces capability (stop, kill, drop to a less capable profile, turn on the egress allowlist with `--egress`). No supported input adds paths, pins a more capable profile, enables git mode, or turns off approvals. Widening stays a local `[y/N]` on the host.
 - `.pi-sandbox` stays request-only: the agent can edit it, never grant. `deliver` stays human-initiated: no headless variant lands work on the host repo.
 - Anything a supervisor ships through the read-only config forward (hooks, extensions, skills) is not agent-editable but still advisory, since it runs inside the jail. Never forward credentials or host sockets this way.
+- Agent credentials enter only as `Harness`'s named files, read-only, for the chosen agent only. The agents' host dirs (`~/.pi`, `~/.claude`, `~/.claude.json`, `~/.codex`) are `PROTECTED_DIRS`, so no `.pi-sandbox` path mounts them; no credential goes through the environment or argv. Choosing an agent from `.pi-sandbox` is an approval-gated grant; `--agent` is the host's own choice.
 - Errors are raised as `Shotgun::Error` (`lib/shotgun/error.rb`). The CLI prints them as `shotgun: <msg>`.
 
 ## Other docs

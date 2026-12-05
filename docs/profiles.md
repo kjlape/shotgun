@@ -542,6 +542,22 @@ Codex's own approval policy and sandbox mode are untouched; `codex exec`
 runs read-only unless you pass `--sandbox workspace-write` (its sandbox
 works inside shotgun's).
 
+**Installing.** The default image ships pinned Claude Code
+(`@anthropic-ai/claude-code`) and Codex (`@openai/codex`) next to pi. A
+repo's own `image` or `containerfile` must install whichever agent it uses;
+on an Alpine-based recipe (like the one `shotgun scaffold` writes):
+
+```dockerfile
+RUN apk add --no-cache libgcc libstdc++ bubblewrap
+RUN npm install -g --ignore-scripts @anthropic-ai/claude-code@2.1.337 @openai/codex@0.174.0 \
+ && node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs \
+ && npm cache clean --force
+```
+
+Claude Code's package places its native binary in a postinstall script,
+which `--ignore-scripts` skips, hence the explicit `install.cjs`. The two
+agents add about 800 MB to the image.
+
 **Missing agent.** Every agent but pi runs behind a small check: if the
 image has no `claude` (or `codex`) on `PATH`, the sandbox prints
 `shotgun: the claude agent needs claude on PATH and this image has none; …`
