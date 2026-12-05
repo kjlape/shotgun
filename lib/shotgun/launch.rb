@@ -22,9 +22,11 @@ require_relative "limits"
 #   agent-state channel is on, mounted read-only (StateBroker.args); nil: off
 # limits: the Limits::Set (memory, CPUs, pids) for the container; nil: none
 #   set (podman's defaults; Plan always sets them)
+# key_args: the key transport's run flags for the agent signing key
+#   (KeyTransport args(id)); nil without signing
 RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts,
                         :workspace_volume, :labels, :masks, :mask_source, :egress, :agent, :state,
-                        :limits, keyword_init: true)
+                        :limits, :key_args, keyword_init: true)
 
 class Shotgun::Launch
   DEFAULT_IMAGE = "localhost/shotgun-agent:latest"
@@ -62,6 +64,9 @@ class Shotgun::Launch
   #   --pids-limit) follow them for the same reason: every profile carries
   #   them, and a nested container's cgroup sits below the sandbox's, so the
   #   kernel charges it to these limits.
+  #   The agent signing key's flags (key_args, from KeyTransport) follow the
+  #   agent's own: every profile's sandbox gets them. They name where the
+  #   transport mounts the key, never the key itself.
   # @param launch [RepoLaunch]
   # @return [Array<String>]
   def self.podman_args(launch)
@@ -79,6 +84,7 @@ class Shotgun::Launch
                                               source: launch.mask_source),
       *Shotgun::Egress.args(launch.egress),
       *Shotgun::Agent.args(launch.agent),
+      *(launch.key_args || []),
       *Shotgun::StateBroker.args(launch.state),
       *Shotgun::Limits.args(launch.limits),
       "-w", "/workspace",

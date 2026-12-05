@@ -801,8 +801,11 @@ module Shotgun
       volumes = {}
       networks = {}
       podman = Shotgun::Clean.method(:podman)
+      # one listing for every session's signing key copy
+      secrets = located.empty? && !opts[:everywhere] ? {} : Shotgun::KeyTransport::DEFAULT.list
       plan = Shotgun::Clean.plan(
         entries, all: opts[:all],
+                 secret_exists: ->(id) { secrets[id] },
                  volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = !Shotgun::Deliver.mountpoint(v).nil? } },
                  network_exists: ->(n) { networks.fetch(n) { networks[n] = podman.call(["network", "exists", n])[1] } },
                  state_dir: lambda { |id|
@@ -810,19 +813,21 @@ module Shotgun
                    path if path && (File.symlink?(path) || File.exist?(path))
                  }
       )
-      plan += clean_everywhere(entries, podman, networks) if opts[:everywhere]
+      plan += clean_everywhere(entries, podman, networks, secrets) if opts[:everywhere]
       [plan, scope]
     end
 
     # --everywhere's extras: orphan agent-state dirs, dangling index links,
-    # egress networks a killed launch left (Egress.sweepable), redundant
-    # per-repo image tags.
+    # egress networks a killed launch left (Egress.sweepable), signing key
+    # copies no record names, redundant per-repo image tags.
+    # @param secrets [Hash{String => String}] KeyTransport list
     # @return [Clean::Plan]
-    def self.clean_everywhere(entries, podman, networks)
+    def self.clean_everywhere(entries, podman, networks, secrets)
       home = Shotgun::Paths.home
       known = entries.map { |e| e.record["id"] }.to_set
       actions = Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::STATE_ROOT), known)
       actions += Shotgun::Clean.dangling_index(File.join(Shotgun::Session.root(home), Shotgun::Session::INDEX))
+      actions += Shotgun::Clean.orphan_secrets(secrets, known)
       planned = networks.select { |_n, exists| exists }.keys
       actions += (Shotgun::Egress.sweepable(podman: podman) - planned).map do |name|
         Shotgun::Clean::Action.new(kind: "egress", target: name, reason: "orphan")
@@ -1018,9 +1023,15 @@ module Shotgun
     end
 
     # What a launcher's exit removes, for when the launcher is gone: the
-    # egress proxy and network (the container ran with --rm) and the
-    # agent-state dir.
+    # signing key copy, the egress proxy and network (the container ran with
+    # --rm) and the agent-state dir. Idempotent: a session that had no key
+    # copy (or no egress) just has nothing to remove.
     def self.cleanup_session(record)
+      begin
+        Shotgun::KeyTransport::DEFAULT.teardown(record["id"]).each { |line| warn line }
+      rescue Shotgun::Error
+        nil
+      end
       # a SIGKILLed launcher leaves its agent-state dir behind
       begin
         FileUtils.rm_rf(Shotgun::Paths.state_dir_path(record["id"]))
