@@ -171,6 +171,19 @@ module Shotgun
       end
     end
 
+    def test_agent_key_parses_and_refuses_unknown_names
+      Dir.mktmpdir do |dir|
+        assert_nil Override.load(dir).agent
+        File.write(File.join(dir, ".pi-sandbox"), %(agent = "codex"\n))
+        assert_equal "codex", Override.load(dir).agent
+        File.write(File.join(dir, ".pi-sandbox"), %(agent = "aider"\n))
+        error = assert_raises(Error) { Override.load(dir) }
+        assert_match(/unknown agent "aider" \(expected one of: pi, claude, codex\)/, error.message)
+        File.write(File.join(dir, ".pi-sandbox"), %(agent = 1\n))
+        assert_match(/agent must be a string/, assert_raises(Error) { Override.load(dir) }.message)
+      end
+    end
+
     def test_git_requires_repo_profile
       pinned = Override::Override.new(profile: "compose", paths: [], git: true)
       error = assert_raises(Error) { Override.resolve("repo", pinned) }

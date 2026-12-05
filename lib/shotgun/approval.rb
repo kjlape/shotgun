@@ -4,6 +4,7 @@ require_relative "override"
 require_relative "images"
 require_relative "profile"
 require_relative "egress"
+require_relative "harness"
 require "fileutils"
 require "json"
 
@@ -40,8 +41,11 @@ class Shotgun::Approval
   #             set (Egress::Policy#grants): the flag is the host's policy,
   #             and the agent can edit .pi-sandbox, so widening it is a
   #             grant; [] when there are none
+  #   agent     the agent .pi-sandbox picks (not pi) when --agent doesn't: it
+  #             forwards that agent's credentials, so it is a grant; nil
+  #             when there is none
   Request = Struct.new(:repo, :profile, :detected, :paths, :git, :containerfile,
-                       :approved_containerfile, :unmask, :exposed, :egress, keyword_init: true) do
+                       :approved_containerfile, :unmask, :exposed, :egress, :agent, keyword_init: true) do
     # "git" and "containerfile" go in only when granted: approved? compares
     # records exactly, so adding a key to every record would expire approvals
     # saved before it existed and prompt every upgrading user again. The
@@ -54,6 +58,7 @@ class Shotgun::Approval
       base = base.merge("git" => true) if git
       base = base.merge("unmask" => unmask) if unmask&.any?
       base = base.merge("egress" => egress) if egress&.any?
+      base = base.merge("agent" => agent) if agent
       if containerfile
         base = base.merge("containerfile" => {"path" => containerfile[:path],
                                               "digest" => containerfile[:digest],
@@ -69,7 +74,8 @@ class Shotgun::Approval
        *paths.map { |entry, host| "mount read/write: #{entry} → #{host}" },
        *([GIT_LINE] if git),
        *unmask_lines,
-       *(egress || []).map { |host| "egress allow beyond #{Shotgun::Egress::FLAG}: #{host}" }]
+       *(egress || []).map { |host| "egress allow beyond #{Shotgun::Egress::FLAG}: #{host}" },
+       *(["agent: #{agent} (forwards read-only: #{Shotgun::Harness.vetted_labels(agent).join(", ")})"] if agent)]
     end
 
     private
@@ -151,15 +157,18 @@ class Shotgun::Approval
   # @param exposed [Array<String>] Mask::Result#exposed, for the prompt
   # @param egress [Array<String>] Egress::Policy#grants: allowlist hosts
   #   .pi-sandbox adds beyond a host-side --egress
+  # @param agent [String, nil] the agent .pi-sandbox picks, when it is not
+  #   pi and no --agent flag overrides it
   # @return [Request, nil] nil when there is nothing beyond the default
   def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false, containerfile: nil,
-                   unmask: [], exposed: [], egress: [])
+                   unmask: [], exposed: [], egress: [], agent: nil)
     paths = raw.zip(hosts).select { |entry, _| entry.start_with?("~/") }
-    return nil if profile == detected && paths.empty? && !git && !containerfile && unmask.empty? && egress.empty?
+    return nil if profile == detected && paths.empty? && !git && !containerfile && unmask.empty? &&
+                  egress.empty? && agent.nil?
 
     repo = File.realpath(repo_dir)
     Request.new(repo: repo, profile: profile, detected: detected, paths: paths, git: git,
-                containerfile: containerfile, unmask: unmask, exposed: exposed, egress: egress,
+                containerfile: containerfile, unmask: unmask, exposed: exposed, egress: egress, agent: agent,
                 approved_containerfile: containerfile && previous_grant(repo, containerfile[:digest]))
   end
 

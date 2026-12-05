@@ -58,6 +58,44 @@ module Shotgun
       end
     end
 
+    # the repo's choice is approval-gated: headless aborts with 75 and says why
+    def test_a_repo_chosen_agent_needs_approval_headless_aborts
+      with_repo(%(agent = "claude"\n)) do |repo, home|
+        out, err, status = Open3.capture3(env(home), exe, "--headless", repo)
+        assert_equal ApprovalRequired::EXIT_CODE, status.exitstatus, err
+        assert_empty out
+        assert_match(%r{agent: claude \(forwards read-only: ~/.claude/.credentials.json}, err)
+        assert_match(/"reason":"request_not_approved"/, err)
+      end
+    end
+
+    # --yolo approves it (attended); the summary names the source
+    def test_a_repo_chosen_agent_runs_once_approved
+      with_repo(%(agent = "codex"\n)) do |repo, home|
+        out, err, status = Open3.capture3(env(home), exe, "--yolo", repo)
+        assert_equal 0, status.exitstatus, err
+        assert_includes out.lines(chomp: true), "agent: codex (.pi-sandbox)"
+        assert_match(/ shotgun-agent codex\n\z/, err)
+      end
+    end
+
+    # the host's flag decides: no prompt, whatever the repo says
+    def test_the_flag_overrides_the_repo_without_approval
+      with_repo(%(agent = "claude"\n)) do |repo, home|
+        out, err, status = Open3.capture3(env(home), exe, "--headless", "--agent", "pi", repo)
+        assert_equal 0, status.exitstatus, err
+        assert_includes out.lines(chomp: true), "agent: pi (--agent)"
+        refute_match(/ shotgun-agent /, err)
+      end
+    end
+
+    def test_a_repo_choosing_pi_asks_nothing
+      with_repo(%(agent = "pi"\n)) do |repo, home|
+        _, err, status = Open3.capture3(env(home), exe, "--headless", repo)
+        assert_equal 0, status.exitstatus, err
+      end
+    end
+
     def test_flag_takes_the_equals_form_any_order_and_run
       with_repo do |repo, home|
         out, err, status = Open3.capture3(env(home), exe, "run", "--agent=codex", "--egress", repo, "--", "codex", "exec", "hi")

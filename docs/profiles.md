@@ -475,7 +475,16 @@ shotgun --agent codex <repo> -- codex exec --sandbox workspace-write "…"
 ```
 
 `--agent` is the host's own choice: it needs no approval and works with
-`--headless`. With no command after the repo the sandbox runs the agent
+`--headless`. A repo can name its agent too:
+
+```toml
+agent = "claude"     # pi (the default), claude or codex
+```
+
+The flag wins over the repo. Because `.pi-sandbox` is agent-editable and
+choosing an agent forwards that agent's credentials, a repo choosing
+anything but pi is a request like a `~/...` path (`agent: claude (forwards
+read-only: …)`), asked `[y/N]` once and never approved by a headless launch. With no command after the repo the sandbox runs the agent
 itself; with one, that command runs as given, with the agent's
 configuration in place (`shotgun --agent claude <repo> sh` is a shell in
 which `claude` is signed in). Git mode works the same way. The summary shows
@@ -595,7 +604,8 @@ request beyond the auto-detected default (a pinned profile that differs from
 detection, or a `~/...` path, which mounts read/write) needs your approval
 before launch, as does an `unmask` pattern (see [Secret files in the
 repo](#secret-files-in-the-repo)) and, under `--egress`, an `[egress]` host
-beyond the built-in list (see [Network egress](#network-egress)). Shotgun prints the exact request and asks `[y/N]`. A yes is
+beyond the built-in list (see [Network egress](#network-egress)) and an
+`agent` other than pi without `--agent` (see [Agents](#agents)). Shotgun prints the exact request and asks `[y/N]`. A yes is
 saved in `~/.config/shotgun/approvals.json`, keyed by the repo and the exact
 request (resolved profile plus each path and where it resolves), so the next
 launch doesn't ask. If anything in the request changes, including the detected
@@ -628,6 +638,9 @@ if a terminal is attached, and never defaults to yes:
 - `--yolo` with `--headless` is rejected (exit 2). No flag, environment
   variable or file an unattended caller can supply widens the sandbox:
   widening stays a `[y/N]` on the host.
+- `--agent <name>` is the host's choice of agent and combines with
+  `--headless`; a repo's own `agent` key needs an earlier interactive yes
+  (see [Agents](#agents)).
 - `--egress` only narrows, so it combines with `--headless`
   (`shotgun --headless --egress <repo>`); hosts the repo's `.pi-sandbox`
   adds beyond it need an earlier interactive yes (see [Network

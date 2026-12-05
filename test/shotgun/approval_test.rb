@@ -449,4 +449,20 @@ class Shotgun::ApprovalTest < Minitest::Test
     assert_nil Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], egress: [])
     refute request.to_record.key?("egress")
   end
+
+  # .pi-sandbox choosing an agent forwards its credentials: a grant
+  def test_an_agent_chosen_by_the_repo_is_a_request
+    req = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], agent: "claude")
+    assert_equal "profile: repo (detected)", req.lines.first
+    assert_match(%r{\Aagent: claude \(forwards read-only: ~/.claude/.credentials.json, ~/.claude/settings.json, }, req.lines.last)
+    assert_equal({"profile" => "repo", "paths" => [], "agent" => "claude"}, req.to_record)
+    error = assert_raises(Shotgun::ApprovalRequired) { headless(req) }
+    assert_equal "request_not_approved", error.reason
+    check(req, input: tty("y\n"))
+    again = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], agent: "claude")
+    assert_equal "", check(again, input: StringIO.new), "an approved agent doesn't ask again"
+    other = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], agent: "codex")
+    assert_raises(Shotgun::ApprovalRequired, "another agent is a new grant") { headless(other) }
+    refute request.to_record.key?("agent")
+  end
 end

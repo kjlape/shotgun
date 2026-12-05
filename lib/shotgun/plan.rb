@@ -84,7 +84,7 @@ class Shotgun::Plan
   #   Containerfile that escapes the repo, can't be read, or breaks the image
   #   contract
   def self.for(repo_dir, args, egress: false, agent: nil, running: -> { Shotgun::Session.running_ids })
-    spec = Shotgun::Agent.fetch(agent || Shotgun::Agent::DEFAULT)
+    Shotgun::Agent.fetch(agent) if agent # a bad flag fails before anything is read
     facts = Shotgun::Scan.repo_facts(repo_dir)
     Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
@@ -97,11 +97,16 @@ class Shotgun::Plan
     # secrets in the mounted tree (the working tree, or /host in git mode)
     masks = Shotgun::Mask.resolve(abs, mask: override.mask || [], unmask: override.unmask || [])
     policy = Shotgun::Egress.resolve(override.egress, flag: egress)
+    # --agent is the host's choice; .pi-sandbox's (agent-editable) choice of
+    # anything but pi forwards that agent's credentials, so it is a grant
+    spec = Shotgun::Agent.fetch(agent || override.agent || Shotgun::Agent::DEFAULT)
+    agent_source = agent ? "--agent" : (override.agent && Shotgun::Override::FILENAME)
+    agent_grant = spec.name if agent.nil? && spec.name != Shotgun::Agent::DEFAULT
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
                                                   hosts: extra_paths, git: override.git,
                                                   containerfile: containerfile,
                                                   unmask: override.unmask || [], exposed: masks.exposed,
-                                                  egress: policy.grants)
+                                                  egress: policy.grants, agent: agent_grant)
     profile_change = Shotgun::Approval.profile_change(repo_dir, profile: profile, facts: facts)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     forward = Shotgun::Harness.forwarding(spec.name)
@@ -169,7 +174,7 @@ class Shotgun::Plan
     summary = [
       "detected profile: #{profile}",
       *([image_line] if image_line),
-      *(["agent: #{spec.name} (--agent)"] unless spec.name == Shotgun::Agent::DEFAULT && agent.nil?),
+      *(["agent: #{spec.name} (#{agent_source})"] if agent_source),
       *([pending_notice(pending)] if pending > 0),
       *([held_notice(held_back)] if held_back > 0),
       *extra_summary,

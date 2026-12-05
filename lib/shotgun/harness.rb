@@ -102,6 +102,12 @@ class Shotgun::Harness
     ].freeze
   }.freeze
 
+  # @param harness [String]  @return [Array<String>] "~/…" labels of the
+  #   agent's vetted paths, for the approval prompt
+  def self.vetted_labels(harness)
+    VETTED.fetch(harness, []).map { |entry| "~/#{entry.host_rel}" }
+  end
+
   # mounts:    [[host, container, "ro"], ...] — feeds RepoLaunch#extra_mounts
   # forwarded: display names of what actually went over
   # missing:   vetted entries absent on the host

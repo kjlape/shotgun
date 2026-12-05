@@ -1,6 +1,7 @@
 require_relative "error"
 require_relative "mask"
 require_relative "egress"
+require_relative "agent"
 require "toml-rb"
 
 class Shotgun::Override
@@ -15,11 +16,14 @@ class Shotgun::Override
   #   part of the approval request
   # egress: the [egress] table (Egress::Config), nil when absent; turning the
   #   allowlist on or narrowing it needs no approval (Egress::Policy#grants)
-  Override = Struct.new(:profile, :paths, :git, :image, :containerfile, :mask, :unmask, :egress,
+  # agent: the coding agent to run (Agent::BUILTIN name), nil when absent;
+  #   anything but pi forwards that agent's credentials, so it is part of the
+  #   approval request unless the host's --agent flag decides instead
+  Override = Struct.new(:profile, :paths, :git, :image, :containerfile, :mask, :unmask, :egress, :agent,
                         keyword_init: true)
 
   FILENAME = ".pi-sandbox"
-  ALLOWED_KEYS = %w[profile paths git image containerfile mask unmask egress].freeze
+  ALLOWED_KEYS = %w[profile paths git image containerfile mask unmask egress agent].freeze
   VALID_PROFILES = Shotgun::PROFILES
 
   # Parses ./.pi-sandbox. Missing file → Override.new(profile: nil, paths: [], git: false), no error.
@@ -29,7 +33,7 @@ class Shotgun::Override
   # @return [Shotgun::Override::Override]
   def self.load(repo_dir)
     path = File.join(repo_dir, FILENAME)
-    return Override.new(profile: nil, paths: [], git: false, image: nil, containerfile: nil, mask: [], unmask: [], egress: nil) unless File.file?(path)
+    return Override.new(profile: nil, paths: [], git: false, image: nil, containerfile: nil, mask: [], unmask: [], egress: nil, agent: nil) unless File.file?(path)
 
     begin
       parsed = TomlRB.load_file(path, symbolize_keys: true)
@@ -66,9 +70,13 @@ class Shotgun::Override
     mask = Shotgun::Mask.validate!(parsed.fetch(:mask, []), "mask")
     unmask = Shotgun::Mask.validate!(parsed.fetch(:unmask, []), "unmask")
     egress = parsed.key?(:egress) ? Shotgun::Egress.validate!(parsed[:egress]) : nil
+    agent = string_key(parsed, :agent)
+    if agent && !Shotgun::Agent::BUILTIN.key?(agent)
+      raise Shotgun::Error, "#{FILENAME}: unknown agent #{agent.inspect} (expected one of: #{Shotgun::Agent::BUILTIN.keys.join(", ")})"
+    end
 
     Override.new(profile: profile, paths: paths, git: git, image: image, containerfile: containerfile,
-                 mask: mask, unmask: unmask, egress: egress)
+                 mask: mask, unmask: unmask, egress: egress, agent: agent)
   end
 
   # image/containerfile are strings; an empty string is treated as absent so
