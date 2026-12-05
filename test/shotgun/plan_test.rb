@@ -232,6 +232,33 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  # A supervisor's per-run linked worktree: the session starts from the
+  # worktree's own HEAD, and the main checkout's common dir is bound read-only
+  # where the worktree's .git file points, so the clone of /host can read it.
+  def test_git_mode_on_a_linked_worktree
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      main = git_fixture(tmp)
+      wt = File.join(tmp, "run-wt")
+      git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+      system(*git, "-C", main, "worktree", "add", "-q", "-b", "run", wt, exception: true)
+      system(*git, "-C", wt, "commit", "-q", "--allow-empty", "-m", "run base", exception: true)
+      File.write(File.join(wt, ".pi-sandbox"), "git = true\n")
+      common = File.join(main, ".git")
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(wt, ["echo", "hi"])
+        session = plan.session
+        assert_equal IO.popen(["git", "-C", wt, "rev-parse", "HEAD"], &:read).strip, session["base"]
+        refute_equal IO.popen(["git", "-C", main, "rev-parse", "HEAD"], &:read).strip, session["base"]
+        assert_equal wt, session["repo"]
+        assert_includes plan.argv, "#{wt}:/host:ro,z"
+        assert_includes plan.argv, "#{common}:#{common}:ro,z"
+        refute_includes plan.argv.join(" "), "#{common}:#{common}:z", "the common dir is never writable"
+        assert_includes plan.summary, "read-only: #{common} → #{common} (git worktree)"
+      end
+    end
+  end
+
   def test_pending_notice_line
     Dir.mktmpdir do |tmp|
       tmp = File.realpath(tmp)
