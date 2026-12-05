@@ -83,10 +83,55 @@ class Shotgun::StateBroker
     }}
   end
 
+  # Codex's state hooks, copied into its session-only home as hooks.json by
+  # its setup (Agent) when the channel is on. Same mapping as Claude Code's.
+  # Codex runs a hook only once it is trusted, so CODEX_TRUST rides along.
+  # @return [Hash]
+  def self.codex_hooks
+    hook = ->(state) { [{"hooks" => [{"type" => "command", "command" => hook_command(state), "timeout" => 5}]}] }
+    {"hooks" => {
+      "SessionStart" => hook.call("idle"),
+      "UserPromptSubmit" => hook.call("working"),
+      "PreToolUse" => hook.call("working"),
+      "PostToolUse" => hook.call("working"),
+      "PermissionRequest" => hook.call("blocked"),
+      "Stop" => hook.call("idle")
+    }}
+  end
+
+  # Where Codex's setup puts codex_hooks (its session-only CODEX_HOME).
+  CODEX_HOOKS_PATH = "/home/dev/.codex/hooks.json"
+  # Codex's trust records for exactly codex_hooks at CODEX_HOOKS_PATH, as
+  # Codex 0.174.0 (the default image's pin) writes them when "Trust all" is
+  # picked in its hook review: config.toml `hooks.state."<file>:<event>:0:0"`
+  # tables with a hash of the hook. How Codex derives the hash isn't
+  # documented, so these are recorded, not computed: changing codex_hooks
+  # or Codex's version means recording them again (bin/record-codex-hook-trust;
+  # the integration test fails when they no longer match). Without a match
+  # Codex simply doesn't run the hooks (exec) or asks to review them (TUI).
+  CODEX_TRUST = {
+    "session_start" => "sha256:3eb339ff946ff49e2f27d29360cad7df803e63728719aaeb1540ed07d75698e4",
+    "user_prompt_submit" => "sha256:9d6e084151b3626244e0d2d867062c75b42afffdf40096345352368ac5bd05c8",
+    "pre_tool_use" => "sha256:98fd0cbc6a2542eb5fb18a26b01db3ed92e80515ea8da49100db8b6792289d99",
+    "post_tool_use" => "sha256:f0e41281e9291b906cbcf1b41ed1e91000613f43b249dca6ecdd53101d75ec97",
+    "permission_request" => "sha256:bdb556f914f9d65025305324db568460d7f1cc8ebbb6bfd84560c1abb5208775",
+    "stop" => "sha256:181f2ec92ace72bd85cb5a8ba0d2a4d2c33a2040153cda093ca486a70dc0c708"
+  }.freeze
+
+  # @return [String] CODEX_TRUST as config.toml tables, appended to the
+  #   session's copy of Codex's config
+  def self.codex_trust_toml
+    CODEX_TRUST.map do |event, hash|
+      "\n[hooks.state.\"#{CODEX_HOOKS_PATH}:#{event}:0:0\"]\ntrusted_hash = \"#{hash}\"\n"
+    end.join
+  end
+
   # The agents' hook files written into the state dir, by file name.
   # @return [Hash{String => String}]
   def self.agent_files
-    {"claude-settings.json" => JSON.pretty_generate(claude_settings) + "\n"}
+    {"claude-settings.json" => JSON.pretty_generate(claude_settings) + "\n",
+     "codex-hooks.json" => JSON.pretty_generate(codex_hooks) + "\n",
+     "codex-trust.toml" => codex_trust_toml}
   end
 
   # Podman flags for the channel: the session's state dir read-only (the

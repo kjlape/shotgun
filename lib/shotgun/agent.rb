@@ -63,7 +63,10 @@ class Shotgun::Agent
     # already says something about it: Codex writes its trust decision into
     # config.toml, which a read-only bind would make fail, and the copy only
     # lives as long as the session. Its credentials (auth.json) are bound
-    # read-only in place, never copied.
+    # read-only in place, never copied. With the agent-state channel on, the
+    # setup also installs Codex's state hooks and their trust records from
+    # the state dir (StateBroker.codex_hooks, CODEX_TRUST); the host's
+    # hooks.json is never forwarded.
     "codex" => Spec.new(
       name: "codex", command: ["codex"], binary: "codex", home: "/home/dev/.codex",
       env: {"CODEX_HOME" => "/home/dev/.codex"},
@@ -75,6 +78,10 @@ class Shotgun::Agent
         if [ -f #{CODEX_FORWARDED_CONFIG} ]; then cat #{CODEX_FORWARDED_CONFIG} > /home/dev/.codex/config.toml; fi
         if ! grep -qF '[projects."/workspace"]' /home/dev/.codex/config.toml 2>/dev/null; then
           printf '\\n[projects."/workspace"]\\ntrust_level = "trusted"\\n' >> /home/dev/.codex/config.toml
+        fi
+        if [ -f #{STATE_DIR}/codex-hooks.json ]; then
+          cat #{STATE_DIR}/codex-hooks.json > /home/dev/.codex/hooks.json
+          cat #{STATE_DIR}/codex-trust.toml >> /home/dev/.codex/config.toml
         fi
       SH
     )

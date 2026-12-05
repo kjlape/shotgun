@@ -107,24 +107,6 @@ class Shotgun::AgentTest < Minitest::Test
     refute_match(/dangerously|bypassPermissions|permission-mode/, claude.setup + claude.command.join(" "))
   end
 
-  private
-
-  # runs the wrapper with only `bin` on PATH (a host that has the real
-  # agent installed must not satisfy the check)
-  def run_wrapper(agent, bin, command)
-    argv = Shotgun::Agent.command(Shotgun::Agent.fetch(agent), command)
-    Open3.capture3({"PATH" => bin}, "/bin/sh", *argv[1..])
-  end
-
-  def codex_setup(forwarded, home)
-    script = Shotgun::Agent.fetch("codex").setup
-                           .gsub(Shotgun::Agent::CODEX_FORWARDED_CONFIG, forwarded)
-                           .gsub("/home/dev/.codex", home)
-    _, err, status = Open3.capture3("/bin/sh", "-c", script)
-    assert status.success?, err
-    File.read(File.join(home, "config.toml"))
-  end
-
   # --- the agent-state channel's hook wiring (StateBroker)
 
   def test_claude_gets_its_state_settings_only_with_the_channel_on
@@ -139,4 +121,54 @@ class Shotgun::AgentTest < Minitest::Test
     # another command is left alone
     assert_equal %w[sh -c true], Shotgun::Agent.command(spec, %w[sh -c true], state: true).drop(4)
   end
+
+  # Codex runs hooks only once trusted: the setup installs the hooks and the
+  # trust records together, and only with the channel's dir present
+  def test_codex_setup_installs_state_hooks_and_their_trust_only_with_the_channel
+    Dir.mktmpdir do |tmp|
+      home = File.join(tmp, "home")
+      state = File.join(tmp, "state")
+      FileUtils.mkdir_p([home, state])
+      forwarded = File.join(tmp, "forward.toml")
+      File.write(forwarded, %(model = "gpt-x"\n[features]\nhooks = true\n))
+      codex_setup(forwarded, home)
+      refute File.exist?(File.join(home, "hooks.json")), "no channel, no hooks"
+
+      Shotgun::StateBroker.agent_files.each { |name, text| File.write(File.join(state, name), text) }
+      FileUtils.rm_f(File.join(home, "config.toml"))
+      config = TomlRB.parse(codex_setup(forwarded, home, state: state))
+      assert_equal Shotgun::StateBroker.codex_hooks, JSON.parse(File.read(File.join(home, "hooks.json")))
+      assert_equal "gpt-x", config["model"]
+      assert_equal true, config.dig("features", "hooks")
+      trusted = config.dig("hooks", "state")
+      assert_equal Shotgun::StateBroker::CODEX_TRUST.keys.map { |e| "/home/dev/.codex/hooks.json:#{e}:0:0" }.sort, trusted.keys.sort
+      assert_equal Shotgun::StateBroker::CODEX_TRUST["stop"], trusted["/home/dev/.codex/hooks.json:stop:0:0"]["trusted_hash"]
+    end
+  end
+
+  # every hook in codex_hooks has a trust record, and nothing else does
+  def test_codex_trust_covers_exactly_the_hooks
+    events = Shotgun::StateBroker.codex_hooks["hooks"].keys.map { |e| e.gsub(/([a-z])([A-Z])/, '\\1_\\2').downcase }
+    assert_equal events.sort, Shotgun::StateBroker::CODEX_TRUST.keys.sort
+  end
+
+  private
+
+  # runs the wrapper with only `bin` on PATH (a host that has the real
+  # agent installed must not satisfy the check)
+  def run_wrapper(agent, bin, command)
+    argv = Shotgun::Agent.command(Shotgun::Agent.fetch(agent), command)
+    Open3.capture3({"PATH" => bin}, "/bin/sh", *argv[1..])
+  end
+
+  def codex_setup(forwarded, home, state: "/nonexistent/state")
+    script = Shotgun::Agent.fetch("codex").setup
+                           .gsub(Shotgun::Agent::CODEX_FORWARDED_CONFIG, forwarded)
+                           .gsub("/home/dev/.codex", home)
+                           .gsub(Shotgun::Agent::STATE_DIR, state)
+    _, err, status = Open3.capture3("/bin/sh", "-c", script)
+    assert status.success?, err
+    File.read(File.join(home, "config.toml"))
+  end
+
 end

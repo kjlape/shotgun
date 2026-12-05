@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# record-codex-hook-trust — print the CODEX_TRUST table for lib/shotgun/state_broker.rb.
+#
+# Codex runs a hook from hooks.json only once it is trusted, and records that
+# as a hash per hook in config.toml (`hooks.state."<file>:<event>:0:0"`). How
+# it derives the hash is undocumented, so shotgun ships hashes recorded from
+# the pinned Codex. Run this after changing StateBroker.codex_hooks or
+# Codex's version in container/Containerfile (rebuild the image first), and
+# paste the output over CODEX_TRUST.
+#
+# It starts Codex's TUI in a throwaway container of the given image (no
+# network, no host mounts beyond a read-only scratch dir, a fake provider, no
+# credentials), picks "Trust all and continue" in its hook review, and prints
+# what Codex wrote.
+#
+# Usage: bin/record-codex-hook-trust [image]   (default localhost/shotgun-agent:latest)
+set -euo pipefail
+image="${1:-localhost/shotgun-agent:latest}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+ruby -I"$root/lib" -rshotgun -e 'File.write(ARGV[0], Shotgun::StateBroker.agent_files.fetch("codex-hooks.json"))' "$work/hooks.json"
+
+cat > "$work/tui.py" <<'PY'
+import os, pty, re, select, struct, fcntl, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir("/tmp/w"); os.execvp("codex", ["codex"])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+def pump(seconds):
+    # answer the terminal queries Codex's TUI waits on
+    end = time.time() + seconds
+    while time.time() < end:
+        if not select.select([fd], [], [], 0.2)[0]: continue
+        try: b = os.read(fd, 65536)
+        except OSError: return
+        if b"\x1b[6n" in b: os.write(fd, b"\x1b[1;1R")
+        if b"]10;?" in b: os.write(fd, b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\")
+        if b"]11;?" in b: os.write(fd, b"\x1b]11;rgb:0000/0000/0000\x1b\\")
+        if b"[c" in b: os.write(fd, b"\x1b[?62;22c")
+        if b"[?u" in b: os.write(fd, b"\x1b[?0u")
+        for m in re.findall(rb"\x1b\[\?(\d+)\$p", b): os.write(fd, b"\x1b[?" + m + b";2$y")
+pump(10); os.write(fd, b"2"); pump(3); os.write(fd, b"\r"); pump(5)
+os.kill(pid, 9)
+PY
+
+cat > "$work/run.sh" <<'SH'
+set -e
+export CODEX_HOME=/home/dev/.codex TERM=xterm-256color
+mkdir -p "$CODEX_HOME" /tmp/w
+cp /h/hooks.json "$CODEX_HOME/hooks.json"
+cat > "$CODEX_HOME/config.toml" <<T
+model_provider = "fake"
+[model_providers.fake]
+name = "fake"
+base_url = "http://127.0.0.1:9/v1"
+experimental_bearer_token = "x"
+wire_api = "responses"
+[projects."/tmp/w"]
+trust_level = "trusted"
+T
+python3 /h/tui.py >/dev/null 2>&1 || true
+grep -A1 '^\[hooks.state\."' "$CODEX_HOME/config.toml" | grep -v '^--$'
+SH
+
+podman run --rm --network none --userns=keep-id:uid=65535,gid=65535 -v "$work:/h:ro" --entrypoint sh "$image" /h/run.sh |
+  ruby -e '
+    lines = $stdin.read.lines.map(&:strip).reject(&:empty?)
+    abort "no trust records: did the hook review change?" if lines.empty?
+    puts "  CODEX_TRUST = {"
+    rows = lines.each_slice(2).map do |key, hash|
+      event = key[/:([a-z_]+):0:0"\]\z/, 1]
+      %(    "#{event}" => #{hash.split("=", 2).last.strip})
+    end
+    puts rows.join(",\n")
+    puts "  }.freeze"'

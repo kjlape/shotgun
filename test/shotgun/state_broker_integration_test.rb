@@ -109,6 +109,25 @@ class Shotgun::StateBrokerIntegrationTest < Minitest::Test
     assert_includes got, "working"
   end
 
+  # Codex's hooks run only when trusted: the recorded trust (CODEX_TRUST)
+  # must match what this image's Codex computes, or nothing is reported.
+  # Offline: a provider with a dummy token at a dead local URL, forwarded
+  # through the test HOME's ~/.codex/config.toml.
+  def test_codex_reports_its_session_and_prompt_through_trusted_hooks
+    FileUtils.mkdir_p(File.join(@home, ".codex"))
+    File.write(File.join(@home, ".codex", "config.toml"), <<~TOML)
+      model_provider = "fake"
+      [model_providers.fake]
+      name = "fake"
+      base_url = "http://127.0.0.1:9/v1"
+      experimental_bearer_token = "x"
+      wire_api = "responses"
+    TOML
+    got = run_until_working("codex", %w[codex exec --skip-git-repo-check hi])
+    assert_equal "idle", got.first, "SessionStart reports idle: #{got.inspect}"
+    assert_includes got, "working"
+  end
+
   private
 
   # Starts an agent with --events, waits for a "working" state, then stops

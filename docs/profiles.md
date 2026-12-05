@@ -717,6 +717,12 @@ that directory, never from the host's hook configuration:
   with yours: a prompt or tool use reports `working`, a permission or
   question dialog `blocked`, a finished or failed turn and a new session
   `idle`. Only when the command starts with `claude`.
+- **Codex:** its setup copies the same hooks into the session-only
+  `~/.codex/hooks.json` (the host's `hooks.json` is never forwarded) and adds
+  Codex's trust records for exactly those hooks to the session's config
+  copy, so they run without a review prompt. The records are recorded from
+  the image's pinned Codex (`bin/record-codex-hook-trust`); a different
+  Codex in a custom image may ask to review them or skip them.
 
 ### Detected profile changes
 
