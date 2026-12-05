@@ -240,6 +240,9 @@ module Shotgun
         exit = Shotgun::Lifecycle.read_exit(dir, id)
         assert_equal(mode == "kill" ? "killed" : "stopped", exit["reason"])
         assert_nil exit["exit_code"]
+        assert_equal "c0ffee00c0ffee00", exit["container_id"], "the container it stopped"
+        assert_equal true, exit["launcher_gone"]
+        refute Shotgun::Clean.never_started?(exit)
 
         out, _err, status = Open3.capture3(env, exe, mode, id)
         assert_equal 0, status.exitstatus

@@ -816,7 +816,9 @@ module Shotgun
     # cleans up as on any exit (egress proxy and network, exit record); when
     # it is gone (SIGKILLed), or doesn't within Lifecycle::LAUNCHER_WAIT,
     # stop removes the egress proxy and network itself and writes the exit
-    # record. The session volume stays, as after any exit, for deliver.
+    # record, marked launcher_gone (with the container id it stopped, if
+    # any) so clean never takes it for a session no agent ran in. The
+    # session volume stays, as after any exit, for deliver.
     # @return [Integer] 0 (stopped, or already ended), 2 unknown or invalid
     #   id, 3 podman failure
     def self.stop(argv, mode)
@@ -859,7 +861,8 @@ module Shotgun
       unless ended
         cleanup_session(record)
         lc.write_exit(dir, id, lc.exit_record(code: nil, reason: mode == "kill" ? "killed" : "stopped",
-                                              message: "ended by shotgun #{mode}; the launcher was gone"))
+                                              message: "ended by shotgun #{mode}; the launcher was gone",
+                                              container_id: containers.first, launcher_gone: true))
       end
       puts "#{mode == "kill" ? "killed" : "stopped"} session #{id}"
       0

@@ -51,7 +51,8 @@ class Shotgun::Clean
   # say)
   HELD = %w[running starting unknown].freeze
   # exit reasons that, with no container id, mean podman never created the
-  # container, so nothing ran in the session volume
+  # container, so nothing ran in the session volume (only in the launcher's
+  # own record: one `shotgun stop` wrote for a gone launcher can't know)
   NEVER_STARTED = %w[launch_failed refused stopped killed dry_run approval_required].freeze
   # what `shotgun clean` prunes in image tags: Images.repo_image's tags
   REPO_TAG = %r{\Alocalhost/shotgun-[a-z0-9]*-[0-9a-f]{6}:repo\z}
@@ -63,9 +64,12 @@ class Shotgun::Clean
   EMPTY = Plan.new(actions: [], kept: []).freeze
 
   # @param exit [Hash, nil]  @return [Boolean] the session ended before
-  #   podman created its container (no container_id), so no agent ran
+  #   podman created its container (no container_id), so no agent ran. Never
+  #   for a record `shotgun stop` wrote after the launcher was gone
+  #   ("launcher_gone"): the container may have run and ended by then.
   def self.never_started?(exit)
-    exit.is_a?(Hash) && exit["container_id"].nil? && NEVER_STARTED.include?(exit["reason"])
+    exit.is_a?(Hash) && exit["container_id"].nil? && !exit["launcher_gone"] &&
+      NEVER_STARTED.include?(exit["reason"])
   end
 
   # What clean does with one session.

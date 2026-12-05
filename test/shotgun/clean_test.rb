@@ -64,6 +64,16 @@ class Shotgun::CleanTest < Minitest::Test
     assert_equal [["volume", "n", "undelivered"]], summary(plan_of([entry(record("n"), exit: agent)]))[:kept]
   end
 
+  # `shotgun stop` writes the exit record itself when the launcher is gone;
+  # it can't know whether a container ran before it got there
+  def test_a_stop_written_record_is_never_taken_for_never_started
+    gone = Shotgun::Lifecycle.exit_record(code: nil, reason: "stopped", launcher_gone: true)
+    assert_equal true, gone["launcher_gone"]
+    refute Shotgun::Clean.never_started?(gone)
+    assert_equal [["volume", "n", "undelivered"]], summary(plan_of([entry(record("n"), exit: gone)]))[:kept]
+    refute Shotgun::Lifecycle.exit_record(code: 143, reason: "stopped").key?("launcher_gone")
+  end
+
   def test_a_gone_volume_leaves_only_its_record_to_prune
     plan = plan_of([entry(record("g"))], exists: ->(_) { false })
     assert_equal({actions: [["record", "g", "ended"]], kept: []}, summary(plan))

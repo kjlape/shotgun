@@ -151,6 +151,28 @@ module Shotgun
       assert_match(/removed 1 volume, 1 session record/, out)
     end
 
+    # The launcher was SIGKILLed after the agent committed and the container
+    # is gone: `shotgun stop` writes the exit record, which can't say no
+    # agent ran, so clean keeps the undelivered volume.
+    def test_a_volume_whose_exit_record_stop_wrote_is_kept_without_all
+      id = "20260928-070000-ssss"
+      rec = session(id)
+      dead = Process.spawn("true")
+      Process.wait(dead)
+      Shotgun::Session.write(@dir, rec.merge("pid" => dead))
+      out, err, status = Open3.capture3(env, exe, "stop", id)
+      assert_equal 0, status.exitstatus, err
+      assert_equal "stopped session #{id}\n", out
+      assert_equal "stopped", Shotgun::Lifecycle.read_exit(@dir, id)["reason"]
+      allow_shim_rm
+
+      out, err, status = clean(@repo, "--yes")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/^undelivered/, out)
+      assert File.exist?(File.join(@shim, "volumes", volume(id))), "possible work: kept without --all"
+      assert File.exist?(record_path(id))
+    end
+
     def test_workspace_and_dry_run_records_are_pruned_but_a_starting_session_is_not
       workspace("20260928-050000-wwww")
       workspace("20260928-040000-dddd", exit: Shotgun::Lifecycle.exit_record(code: 0, reason: "dry_run"))

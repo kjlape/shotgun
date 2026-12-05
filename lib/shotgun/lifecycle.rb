@@ -161,13 +161,16 @@ class Shotgun::Lifecycle
     ["agent_exited", status]
   end
 
+  # @param launcher_gone [Boolean] `shotgun stop` wrote it, not the launcher:
+  #   a missing container_id then doesn't mean no container ever ran
   # @return [Hash] the exit record: {"exit_code", "reason",
   #   "agent_exit_status" (nil when the agent never ran), "ended", and
-  #   "message"/"container_id" when known}
-  def self.exit_record(code:, reason:, agent_status: nil, message: nil, container_id: nil)
+  #   "message"/"container_id"/"launcher_gone" when known}
+  def self.exit_record(code:, reason:, agent_status: nil, message: nil, container_id: nil, launcher_gone: false)
     {"exit_code" => code, "reason" => reason, "agent_exit_status" => agent_status,
      "ended" => Time.now.utc.iso8601,
-     **({"message" => message} if message), **({"container_id" => container_id} if container_id)}
+     **({"message" => message} if message), **({"container_id" => container_id} if container_id),
+     **({"launcher_gone" => true} if launcher_gone)}
   end
 
   # Writes <id>.exit once: the first writer wins and later ones are ignored.
