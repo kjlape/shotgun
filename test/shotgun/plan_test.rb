@@ -410,26 +410,6 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
-  private
-
-  # A copy of the override_git fixture as a git repo with one commit.
-  def git_fixture(tmp)
-    repo = File.join(File.realpath(tmp), "gitrepo")
-    FileUtils.cp_r(File.join(FIXTURES, "override_git"), repo)
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
-    system(*git, "init", "-q", "-b", "main", repo, exception: true)
-    system(*git, "-C", repo, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
-    repo
-  end
-
-  def with_env(vars)
-    old = vars.to_h { |k, _| [k, ENV[k]] }
-    vars.each { |k, v| ENV[k] = v }
-    yield
-  ensure
-    old.each { |k, v| ENV[k] = v }
-  end
-
   def test_reports_the_profile_change_since_the_last_launch
     Dir.mktmpdir do |tmp|
       tmp = File.realpath(tmp)
@@ -520,5 +500,25 @@ class Shotgun::PlanTest < Minitest::Test
   def test_unknown_agent_aborts_the_plan
     error = assert_raises(Shotgun::Error) { Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [], agent: "aider") }
     assert_match(/unknown agent "aider"/, error.message)
+  end
+
+  private
+
+  # A copy of the override_git fixture as a git repo with one commit.
+  def git_fixture(tmp)
+    repo = File.join(File.realpath(tmp), "gitrepo")
+    FileUtils.cp_r(File.join(FIXTURES, "override_git"), repo)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    system(*git, "init", "-q", "-b", "main", repo, exception: true)
+    system(*git, "-C", repo, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
+    repo
+  end
+
+  def with_env(vars)
+    old = vars.to_h { |k, _| [k, ENV[k]] }
+    vars.each { |k, v| ENV[k] = v }
+    yield
+  ensure
+    old.each { |k, v| ENV[k] = v }
   end
 end
