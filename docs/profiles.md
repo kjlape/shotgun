@@ -823,8 +823,12 @@ if a terminal is attached, and never defaults to yes:
   egress](#network-egress)).
 - A repo with `signing = true` whose agent key is missing or expired is
   refused (exit 2) before anything is asked or started, with one JSON line
-  on stderr: `{"headless":"refused","reason":"signing_key_missing"|"signing_key_expired","repo":"…",…,"exit_code":2}`
-  (an expired key adds `"expires"`). It is never 75: no approval can create
+  on stderr: `{"headless":"refused","reason":"signing_key_missing"|"signing_key_expired"|"signing_key_changed","repo":"…",…,"exit_code":2}`
+  (an expired key adds `"expires"`). The key is checked again just before
+  it is handed to the session: one removed since the launch was planned is
+  `signing_key_missing`, one replaced by a different key is
+  `signing_key_changed` (launch again to use the current key); nothing
+  runs and no key copy is made. It is never 75: no approval can create
   a key, so a supervisor must not ask for one and retry. With `--events`,
   its `exit` event carries the same `refusal` reason. See [Signed agent
   commits](#signed-agent-commits).

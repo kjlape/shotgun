@@ -36,18 +36,18 @@ module Shotgun::KeyTransport::PodmanSecret
     ["--secret", "#{name(id)},type=mount,target=#{key_path(id)},uid=#{UID},gid=#{UID},mode=0400"]
   end
 
-  # Creates the session's secret from the host key file, the bytes on stdin.
-  # @param id [String]  @param key_path [String] host private key
+  # Creates the session's secret, the key bytes on stdin. A same-named
+  # secret is removed first: `secret create` has no portable --replace, and
+  # the id is already claimed, so one can only be left by a SIGKILLed
+  # launcher whose record is gone (clean found nothing to sweep).
+  # @param id [String]  @param key_bytes [String] the private key
   # @param podman [#call] args, stdin → [output, success]
-  # @raise [Shotgun::Error] when the key can't be read or podman refuses
-  def self.prepare(id, key_path, podman: method(:podman))
+  # @raise [Shotgun::Error] when podman refuses
+  def self.prepare(id, key_bytes, podman: method(:podman))
     Shotgun::Session.validate_id!(id)
-    key = begin
-      File.binread(key_path)
-    rescue SystemCallError => e
-      raise Shotgun::Error, "signing: can't read the agent key: #{e.message}"
-    end
-    out, ok = podman.call(["secret", "create", "--label", "#{LABEL}=#{id}", name(id), "-"], key)
+    # its warnings are moot: a secret it could not remove fails the create
+    teardown(id, podman: podman)
+    out, ok = podman.call(["secret", "create", "--label", "#{LABEL}=#{id}", name(id), "-"], key_bytes)
     raise Shotgun::Error, "signing: podman secret create failed: #{out.to_s.strip}" unless ok
   end
 
