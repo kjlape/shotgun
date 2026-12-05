@@ -1,0 +1,70 @@
+# Unattended app readiness: roadmap
+
+**Source:** readiness review of Shotgun against a private multi-tenant Rails app, 2026-12-04, including a dry run (`SHOTGUN_NO_LAUNCH=1 shotgun --headless <app repo>`).
+**Sibling roadmap:** [fleetd-integration-roadmap.md](fleetd-integration-roadmap.md). Several items here are the same items, ranked for a different goal.
+
+This is the index for making Shotgun the sandbox a team's coding agents run real app work in, unattended. It holds the premise, the north star, the gaps found, the priority order and the open decisions. Each item gets its own file (new or existing) when it is picked up.
+
+## Premise
+
+The target app is a multi-tenant Rails app: Ruby and node via mise, Postgres and Redis via `docker-compose.yml`, and Chrome for PDF rendering and system specs. Agent work on it is driven by a workflow runner: a workflow starts Claude Code or Codex in a per-run git worktree, decides when a turn ends by asking herdr whether the agent is idle, and runs setup, focused specs and delivery as scripts.
+
+Today Shotgun is mature for one person running pi, attended, on a repo with no secrets in its tree. Its filesystem jail, no-host-socket rule, approvals and git guards are solid, and the unit suite is green (522 runs, 0 failures, 34 integration skips). It is not ready for unattended work on such an app, for the reasons below.
+
+Design rule for every item: it must be useful or harmless for a standalone Shotgun user. Nothing here makes Shotgun know about a particular app or workflow runner. App-specific pieces (its image, its `.pi-sandbox`) live in the app's repo or the workflow repo, not here.
+
+## North star
+
+**A workflow run can start Claude Code or Codex on an app worktree inside Shotgun, unattended, run the app's focused specs there, know when the agent is done or blocked, and land the commits, while the agent cannot read the app's secrets or the host's credentials, nor send data anywhere but the model API and package registries.**
+
+## What the dry run showed
+
+- Detected profile: `compose` (from `docker-compose.yml`). That means nested podman with `seccomp=unconfined`, `unmask=all`, `/dev/fuse` and `/dev/net/tun`, the widest unattended surface Shotgun has.
+- Outside git mode the host repo is mounted read/write at `/workspace`, `.git` included. The app's `.env` files are in the tree and readable. They hold model and third-party API keys, a signing key and the database password.
+- Forwarded read-only: `~/.pi/agent/auth.json` (pi's credentials), pi settings, skills and extensions (one of them a third-party integration with its own API key).
+- The image is `localhost/shotgun-agent:latest`: Alpine, podman, node, pi. No Ruby, no native-gem build deps, no Chrome.
+- `~/.config/shotgun/sessions/` is empty: git mode and `deliver` have never run outside the test suite.
+
+## Gaps and priority order
+
+| Tier | Item | File | Why it sits here |
+|---|---|---|---|
+| **P1: blocks the app** | D1. Bring your own CLI coding agent | `pitches/byo-cli-coding-agent.md` (stub) | The app's agent work runs on Claude Code and Codex. The image installs pi only and `Harness` forwards pi's config only. Needs scope: how an agent is described, installed, and given its credentials read-only. |
+| **P1** | D2. Secrets in the workspace stay unreadable | new: `enhancements/workspace-secret-masking.md` | `.env*` and `config/master.key` are inside the writable mount. Either mask named files (empty read-only overlays, declared in `.pi-sandbox`, request-only like everything else) or require git mode, whose clone never holds gitignored files. Decide which; masking also protects non-git-mode users. |
+| **P1** | D3. Network egress policy | `network-egress-policy.md` (P3 there) | With D2 open or not, an unattended agent with unbounded egress can send whatever it reads. Minimum: an allowlist for the model API and package registries (rubygems, npm, the container registries compose pulls from). Nested compose complicates per-container policy; a policy at the outer sandbox's netns covers it. |
+| **P1** | D4. A done/blocked/working signal a driver can trust | `pitches/herdr-state-broker.md` (pitched) and `machine-readable-session-lifecycle.md` (P1, not started) | The workflow runner ends a turn when herdr reports the agent idle; inside the sandbox that is screen-scraping, and "idle" can mean a login menu or a failed provider call. Either item is enough to start; the broker is the one a herdr-based runner uses as-is. |
+| **P1** | D5. Git mode against a linked worktree, end to end | new repro in `bugs/` first, then fix whatever it finds | The runner hands the agent a linked worktree (`.git` is a file pointing into the main checkout's common dir). Git mode, commits in the session clone and `deliver` back to the worktree's branch have never run for real. |
+| **P2: makes it pleasant** | D6. App image recipe | lives in the app or workflow repo, built with `shotgun scaffold` and the `containerfile` key | Ruby with native gem deps (`pg`, `nokogiri`, PDF libraries), node and yarn, Chrome. Not Shotgun code, but Shotgun's contract check (uid 65535, entrypoint) has to accept it. |
+| **P2** | D7. App services without the compose profile | decision, then possibly an image change | Running Postgres and Redis inside the agent image keeps the app on the `repo` profile and off nested podman's vfs storage, which is slow and disk-hungry for Postgres. If compose stays, see D10. |
+| **P2** | D8. Session volume cleanup | `session-volume-cleanup.md` | One volume per workflow run adds up fast. Also prune the per-repo `shotgun-repo-*` image tags (dozens locally, all one image). |
+| **P2** | D9. Resource limits | `resource-limits.md` | A runaway spec run or Chrome leak starves the host and the other runs. |
+| **P3: hardening** | D10. Unattended profile restriction | `unattended-profile-restriction.md` | Lets a runner forbid `compose` (or everything but `repo`) for unattended launches. Only matters if D7 keeps compose. |
+| **P3** | D11. Close the supervisor-state repro | `bugs/supervisor-state-unreachable-repro.md` | Prove a sandbox cannot reach a runner's state root, herdr's socket or the runner's config dir. |
+| **Later** | D12. Teammates not on Linux | `spikes/bubblewrap-backend/` (Linux too) | Shotgun is rootless-podman-on-Linux and not packaged. Fine while one machine runs the agents; a blocker the day another person needs to. |
+
+Within a tier, order is as listed. D2 and D3 together close the exfiltration path; neither alone does. D5's repro is useful before D1 starts, since every agent will use it.
+
+## Done when
+
+1. A workflow for the app launches Claude Code through Shotgun in `--headless` mode on a run's worktree.
+2. Inside the sandbox, the app's spec runner on a focused set of specs passes against Postgres and Redis.
+3. A test agent that tries to `cat .env`, read `~/.claude`, or `curl` a non-allowlisted host fails at each.
+4. The runner sees the turn end from a reported state, not a screen guess.
+5. The agent's commits reach the run's branch through `deliver`, and the session's volume is removed afterward.
+
+## Open decisions
+
+| Decision | Blocks | Notes |
+|---|---|---|
+| Mask secret files, require git mode, or both | D2 | Masking helps every profile; git mode alone leaves non-git-mode users exposed. |
+| How an agent's credentials enter the sandbox | D1 | Read-only file forward (as pi's `auth.json` today) vs an env var vs a proxy holding the key. A proxy also keeps the key itself out of reach of the agent. |
+| Egress mechanism and default | D3 | Same open decision as the fleetd roadmap; unattended use needs a decision first. |
+| Compose or in-image services for the app | D7, D10 | In-image is faster and narrower; compose matches how the app's developers run it. |
+| Broker or JSON lifecycle first | D4 | A herdr-based runner needs herdr-visible state; another supervisor needs JSON. |
+
+## Out of scope
+
+- App-specific code in Shotgun (detection rules, image recipes, credential names).
+- Shotgun speaking a workflow runner's protocol or holding its keys; the runner drives Shotgun as a command, like any supervisor.
+- `deliver` running without a person; the human-initiated rule stands, so the runner's delivery step stays a human or a host-side script outside the sandbox.
+- Protecting against a podman or kernel escape.
