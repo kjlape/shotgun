@@ -1173,7 +1173,7 @@ module Shotgun
       puts "  deliver --clean           remove the volumes of the sessions just delivered"
       puts "  exit status: the agent's own; 2 refused, 3 launch failed, 75 headless approval needed (--events tells them apart)"
       puts "  signing create|status     make the agent signing key (--name, --email, [--expires 30d|4w|YYYY-MM-DD]) or show it; exit 1 from status when it is missing or expired"
-      puts "  signing remove [--yes]    delete the agent signing key (asks y/N on a terminal); remove it from your forge too"
+      puts "  signing remove [--yes]    delete the agent signing key and ended sessions' leftover key copies (asks y/N on a terminal); remove it from your forge too"
       puts "  scaffold [--file <path>]  write a starting Containerfile into the current repo and set the containerfile key"
       0
     end
