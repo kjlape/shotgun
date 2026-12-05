@@ -52,6 +52,9 @@ RUN mkdir -p /home/dev/.config/containers
 COPY storage.conf containers.conf /home/dev/.config/containers/
 RUN chown -R dev:dev /home/dev/.config
 COPY entrypoint.sh /usr/local/bin/shotgun-entrypoint
+# the egress allowlist proxy (lib/shotgun/egress.rb): shotgun runs it with
+# this image's node in its own container, beside the sandbox, never in it
+COPY egress-proxy.mjs /usr/local/lib/shotgun/egress-proxy.mjs
 
 USER dev
 WORKDIR /workspace
