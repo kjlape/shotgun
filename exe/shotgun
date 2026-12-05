@@ -682,7 +682,7 @@ module Shotgun
           # the branch already landed: a failed mark must not abort the
           # remaining sessions or pose as a failed delivery
           begin
-            Shotgun::Session.write(dir, Shotgun::Session.mark_delivered(item.record))
+            Shotgun::Session.write(dir, Shotgun::Deliver.delivered_record(item))
             delivered << item.record
           rescue StandardError => e
             unmarked << Shotgun::Deliver.unmarked_line(item, e.message)

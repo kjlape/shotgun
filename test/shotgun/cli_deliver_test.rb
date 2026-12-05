@@ -4,6 +4,7 @@ require "fileutils"
 require "json"
 require "tmpdir"
 require "rbconfig"
+require_relative "../signing_helper"
 
 module Shotgun
   # `shotgun deliver` end to end through the CLI, with podman replaced by a
@@ -71,6 +72,49 @@ module Shotgun
       out, err, status = deliver(@repo)
       assert_equal 0, status.exitstatus, err
       assert_equal "nothing to deliver\n", out
+    end
+
+    def test_a_session_that_ran_with_signing_reports_what_arrived
+      skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+      key = SigningHelper.with_signing_key(File.join(@tmp, "keyhome"))
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      system(*GIT, "-C", clone(id), "-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(File.join(@tmp, "keyhome"))}",
+             "commit", "-q", "--allow-empty", "-S", "-m", "signed work", exception: true)
+      Shotgun::Session.write(@dir, record(id).merge("signing" => key.to_record))
+      plain = "20260927-084216-aaaa"
+      session(plain, subjects: ["plain work"])
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_includes out, "shotgun/#{id}  1 commit, signed by agent key  \"signed work\""
+      assert_includes out, "shotgun/#{plain}  1 commit   "
+      assert_equal({"agent" => 1, "unsigned" => 0, "other" => 0}, record(id)["signatures"])
+      refute record(plain).key?("signatures")
+    end
+
+    def test_delivery_still_lands_when_the_host_cannot_verify
+      key = SigningHelper.with_signing_key(File.join(@tmp, "keyhome")) if SigningHelper.ssh_keygen?
+      id = "20260927-084215-k3f9"
+      session(id, subjects: ["work"])
+      Shotgun::Session.write(@dir, record(id).merge("signing" => (key ? key.to_record : {"fingerprint" => "SHA256:x", "public_key" => "ssh-ed25519 AAAA"})))
+      empty_path = File.join(@tmp, "nogit")
+      FileUtils.mkdir_p(empty_path)
+      # a PATH without ssh-keygen: every other tool, linked in
+      ENV.fetch("PATH").split(File::PATH_SEPARATOR).each do |d|
+        Dir.glob(File.join(d, "*")).each do |f|
+          name = File.basename(f)
+          next if name == "ssh-keygen" || name == "podman" || !File.executable?(f) || File.directory?(f)
+
+          File.symlink(f, File.join(empty_path, name)) unless File.exist?(File.join(empty_path, name))
+        end
+      end
+      File.symlink(File.join(@shim, "volumes"), File.join(empty_path, "volumes"))
+      FileUtils.cp(File.join(@shim, "podman"), File.join(empty_path, "podman"))
+      out, err, status = Open3.capture3({"HOME" => @home, "PATH" => empty_path}, exe, "deliver", @repo)
+      assert_equal 0, status.exitstatus, err
+      assert_includes out, "1 commit, signatures not checked"
+      assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}")
     end
 
     def test_defaults_to_the_current_directory
