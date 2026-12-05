@@ -54,13 +54,25 @@ Within a tier, order is as listed. D2 and D3 together close the exfiltration pat
 
 ## Open decisions
 
+All five were decided on 2026-12-05; see the next section for the rulings.
+
 | Decision | Blocks | Notes |
 |---|---|---|
-| Mask secret files, require git mode, or both | D2 | Masking helps every profile; git mode alone leaves non-git-mode users exposed. |
-| How an agent's credentials enter the sandbox | D1 | Read-only file forward (as pi's `auth.json` today) vs an env var vs a proxy holding the key. A proxy also keeps the key itself out of reach of the agent. |
-| Egress mechanism and default | D3 | Same open decision as the fleetd roadmap; unattended use needs a decision first. |
-| Compose or in-image services for the app | D7, D10 | In-image is faster and narrower; compose matches how the app's developers run it. |
-| Broker or JSON lifecycle first | D4 | A herdr-based runner needs herdr-visible state; another supervisor needs JSON. |
+| Mask secret files, require git mode, or both | D2 | Masking helps every profile; git mode alone leaves non-git-mode users exposed. **Decided: mask.** |
+| How an agent's credentials enter the sandbox | D1 | Read-only file forward (as pi's `auth.json` today) vs an env var vs a proxy holding the key. A proxy also keeps the key itself out of reach of the agent. **Decided: read-only file forward.** |
+| Egress mechanism and default | D3 | Same open decision as the fleetd roadmap; unattended use needs a decision first. **Decided: opt-in allowlist proxy.** |
+| Compose or in-image services for the app | D7, D10 | In-image is faster and narrower; compose matches how the app's developers run it. **Decided: in-image recommended; D10 still built.** |
+| Broker or JSON lifecycle first | D4 | A herdr-based runner needs herdr-visible state; another supervisor needs JSON. **Decided: build both.** |
+
+## Decided 2026-12-05
+
+- **D2: mask secret files.** Named files in the workspace are covered by empty read-only overlays in every profile, so the agent sees an empty file where the secret was. The list is declared in `.pi-sandbox` and has sensible defaults (`.env*`, `config/master.key`, `config/credentials/*.key`). Git mode is not required for protection; it stays an independent choice.
+- **D1: read-only file forward.** An agent's credentials enter the sandbox the way pi's `auth.json` does today: a read-only file forward. Each agent integration names exactly which files it may forward, and nothing outside that list is forwarded. A key-holding proxy stays a later option, not part of this work.
+- **D3: opt-in allowlist egress proxy.** Off by default. When enabled through `.pi-sandbox` or a launch flag, egress is deny-by-default: an HTTP(S) CONNECT proxy allows listed hosts and the sandbox network otherwise cannot reach the outside. It is enforced at the outer sandbox's network namespace, so nested compose containers are covered by the same policy.
+- **D4: build both** the herdr state broker and the machine-readable JSON lifecycle.
+- **D7: in-image services are the recommendation for the app**, which keeps the app on the `repo` profile. D10 (unattended profile restriction) is still built as hardening.
+- **D6 is out of scope** for Shotgun except making sure its image contract check accepts such an image.
+- **D12 stays Later.**
 
 ## Out of scope
 
