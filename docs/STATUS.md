@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-10-24
+**Last updated:** 2026-12-05
 
 ---
 
@@ -61,6 +61,7 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
+- [agent-commit-signing](pitches/agent-commit-signing.md): agent commits signed with a dedicated, Shotgun-managed SSH key delivered as a podman secret (git mode only, no passphrase, no host sockets)
 - [herdr-state-broker](pitches/herdr-state-broker.md): in-band agent state for herdr via a one-way, per-pane reporting channel (never the raw socket); outcome of the herdr interface spike
 
 ---
