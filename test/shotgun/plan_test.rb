@@ -179,6 +179,64 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  # Secret files in the repo get an empty read-only overlay in every profile,
+  # after the /workspace bind, and the summary names each one.
+  def test_secret_files_are_masked_in_every_profile
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      repo = File.join(tmp, "repo")
+      FileUtils.mkdir_p(File.join(repo, "config"))
+      File.write(File.join(repo, ".env"), "KEY=1\n")
+      File.write(File.join(repo, ".env.example"), "KEY=\n")
+      File.write(File.join(repo, "config", "master.key"), "abc\n")
+      with_env("HOME" => home, "WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+        empty = File.join(home, Shotgun::Paths::MASK_SOURCE)
+        Shotgun::PROFILES.each do |profile|
+          File.write(File.join(repo, ".pi-sandbox"), %(profile = "#{profile}"\n))
+          plan = Shotgun::Plan.for(repo, [])
+          %w[.env config/master.key].each do |rel|
+            bind = "#{empty}:/workspace/#{rel}:ro,z"
+            assert_equal 1, plan.argv.count(bind), "#{profile} #{rel}"
+            assert_operator plan.argv.index(bind), :>, plan.argv.index("#{repo}:/workspace:z"), profile
+            assert_operator plan.argv.index(bind), :<, plan.argv.index(Shotgun::Launch::DEFAULT_IMAGE), profile
+            assert_includes plan.summary, "masked (empty, read-only): #{rel}"
+          end
+          refute_includes plan.argv.join(" "), ".env.example", profile
+        end
+        assert_equal 0, File.size(empty)
+      end
+    end
+  end
+
+  # git mode's clone only holds tracked files; the host checkout at /host is
+  # what holds the secrets
+  def test_git_mode_masks_secrets_under_host
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      File.write(File.join(repo, ".env"), "KEY=1\n")
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(repo, [])
+        empty = File.join(tmp, "home", Shotgun::Paths::MASK_SOURCE)
+        assert_includes plan.argv, "#{empty}:/host/.env:ro,z"
+        refute_includes plan.argv.join(" "), "/workspace/.env"
+        assert_includes plan.summary, "masked (empty, read-only): .env"
+      end
+    end
+  end
+
+  def test_no_secrets_no_overlay_and_no_empty_file
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
+        refute(plan.summary.any? { |l| l.start_with?("masked") })
+        refute File.exist?(File.join(tmp, "home", Shotgun::Paths::MASK_SOURCE))
+      end
+    end
+  end
+
   def test_request_is_what_pi_sandbox_asks_beyond_detection
     assert_nil Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), []).request
     assert_nil Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), []).request

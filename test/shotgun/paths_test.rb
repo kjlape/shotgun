@@ -25,6 +25,48 @@ class Shotgun::PathsTest < Minitest::Test
     refute Shotgun::Paths.inside?("/x", "/a/b")
   end
 
+  def test_mask_source_is_an_empty_read_only_file_under_home
+    source = Shotgun::Paths.mask_source
+    assert_equal File.join(@home, ".cache", "shotgun", "empty"), source
+    assert_equal 0, File.size(source)
+    assert_equal 0o444, File.stat(source).mode & 0o777
+    assert_equal source, Shotgun::Paths.mask_source, "reused on the next launch"
+  end
+
+  # whatever wrote into it, the overlay would no longer be empty
+  def test_mask_source_refuses_a_non_empty_file
+    source = Shotgun::Paths.mask_source
+    File.chmod(0o644, source)
+    File.write(source, "x")
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.mask_source }
+    assert_match(/must be an empty regular file/, error.message)
+  end
+
+  def test_mask_source_refuses_a_symlink
+    FileUtils.mkdir_p(File.join(@home, ".cache", "shotgun"))
+    File.write(File.join(@home, "notes.txt"), "")
+    File.symlink(File.join(@home, "notes.txt"), File.join(@home, Shotgun::Paths::MASK_SOURCE))
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.mask_source }
+    assert_match(/is a symlink/, error.message)
+    # one into a protected dir is refused before anything is touched
+    FileUtils.mkdir_p(File.join(@home, ".ssh"))
+    File.write(File.join(@home, ".ssh", "id_rsa"), "")
+    File.delete(File.join(@home, Shotgun::Paths::MASK_SOURCE))
+    File.symlink(File.join(@home, ".ssh", "id_rsa"), File.join(@home, Shotgun::Paths::MASK_SOURCE))
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.mask_source }
+    assert_match(/reaches ~\/\.ssh/, error.message)
+  end
+
+  # ~/.cache itself may be a link (to a cache disk, say); its target is
+  # checked like any mount source
+  def test_mask_source_refuses_a_cache_dir_that_reaches_a_protected_path
+    FileUtils.mkdir_p(File.join(@home, ".ssh"))
+    File.symlink(File.join(@home, ".ssh"), File.join(@home, ".cache"))
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.mask_source }
+    assert_match(/reaches ~\/\.ssh/, error.message)
+    refute File.exist?(File.join(@home, ".ssh", "shotgun")), "nothing is created in the protected dir"
+  end
+
   def test_repo_root_resolves_symlinks
     link = File.join(@tmp, "link")
     File.symlink(@repo, link)

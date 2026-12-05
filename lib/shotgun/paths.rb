@@ -1,3 +1,4 @@
+require "fileutils"
 require_relative "error"
 
 class Shotgun::Paths
@@ -67,6 +68,55 @@ class Shotgun::Paths
     .config/shotgun
     .config/herdr .local/state/herdr
   ].freeze
+
+  # The one host file Mask binds read-only over every masked secret file,
+  # under $HOME but outside every protected path.
+  MASK_SOURCE = File.join(".cache", "shotgun", "empty")
+
+  # Creates (when missing) and vets the empty file masked secrets are covered
+  # with (Mask.args). It is mounted into every sandbox that masks a file, so
+  # it is held to the rules of any other mount: no $HOME or ancestor, no
+  # protected path, no symlink at its own name (a planted link could swap
+  # another file in), and it must be a regular file this user owns with no
+  # content, so the overlay really is empty. Kept 0444; a non-empty file
+  # refuses the launch instead of being truncated, since something wrote it.
+  # @return [String] the file's real path
+  # @raise [Shotgun::Error] when the file can't be created or fails a check
+  def self.mask_source
+    home = self.home
+    path = File.join(home, MASK_SOURCE)
+    # checked before anything is created, and again on the result: a
+    # symlinked ~/.cache must not lead shotgun to write into a protected dir
+    refuse_mask_source(resolve(path), home)
+    FileUtils.mkdir_p(File.dirname(path), mode: 0o700)
+    begin
+      File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o444).close
+    rescue Errno::EEXIST
+      nil # vetted below
+    end
+    raise Shotgun::Error, "mask: #{path} is a symlink; remove it" if File.symlink?(path)
+
+    real = File.realpath(path)
+    refuse_mask_source(real, home)
+
+    stat = File.lstat(real)
+    unless stat.file? && stat.owned? && stat.size.zero?
+      raise Shotgun::Error, "mask: #{real} must be an empty regular file you own; remove it and launch again"
+    end
+
+    File.chmod(0o444, real) unless (stat.mode & 0o777) == 0o444
+    real
+  rescue SystemCallError => e
+    raise Shotgun::Error, "mask: can't prepare #{path}: #{e.message}"
+  end
+
+  def self.refuse_mask_source(abs, home)
+    reason = home_exposure(abs, home)
+    hit = protected_hit(abs, home)
+    raise Shotgun::Error, "mask: refusing #{abs} as the overlay: it is #{reason}" if reason
+    raise Shotgun::Error, "mask: refusing #{abs} as the overlay: it reaches ~/#{hit}" if hit
+  end
+  private_class_method :refuse_mask_source
 
   # Expands and validates extra host paths. .pi-sandbox is committed in the
   # repo, so its entries are untrusted: only two forms are allowed, and "~/..."

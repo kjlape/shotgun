@@ -1,12 +1,16 @@
 require_relative "error"
+require_relative "mask"
 
 # extra_mounts: [[host_path, container_path(, options)], ...] from Paths.mounts
 #   and GitDir; options default to "z"
 # workspace_volume: git mode's per-session volume (Session.volume); when set,
 #   the repo is bound read-only at /host and this volume is /workspace
 # labels: {key => value} container labels, e.g. {Session::LABEL => id}
+# masks: [Mask::Entry] secret files/dirs in the repo to cover with empty
+#   read-only overlays (Mask.resolve); mask_source: the empty host file they
+#   bind (Paths.mask_source), needed when any entry is a file
 RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts,
-                        :workspace_volume, :labels, keyword_init: true)
+                        :workspace_volume, :labels, :masks, :mask_source, keyword_init: true)
 
 class Shotgun::Launch
   DEFAULT_IMAGE = "localhost/shotgun-agent:latest"
@@ -33,6 +37,9 @@ class Shotgun::Launch
   #   -v <repo_dir>:/host:ro,z -v <workspace_volume>:/workspace [--label k=v]:
   #   nothing of the host repo is writable, and the shared z (not Z) keeps
   #   parallel sessions on one repo from relabeling each other out of it.
+  #   Masked secrets (Mask.args) come last, under the repo's mount point —
+  #   /workspace, or /host in git mode, whose clone holds only tracked files.
+  #   Every other profile builds on this argv, so they all carry them.
   # @param launch [RepoLaunch]
   # @return [Array<String>]
   def self.podman_args(launch)
@@ -45,6 +52,8 @@ class Shotgun::Launch
       *workspace_args(repo, launch),
       "-v", "#{launch.state_volume}:/home/dev/.pi",
       *(launch.extra_mounts || []).flat_map { |host, target, opts = "z"| ["-v", "#{host}:#{target}:#{opts}"] },
+      *Shotgun::Mask.args(launch.masks || [], root: launch.workspace_volume ? "/host" : "/workspace",
+                                              source: launch.mask_source),
       "-w", "/workspace",
       image
     ]

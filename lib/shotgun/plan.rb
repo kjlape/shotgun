@@ -51,6 +51,11 @@ class Shotgun::Plan
   # ordering is request → approve → build → launch — the CLI approves the
   # request (Approval.check) and only then builds, rechecking the bytes
   # against the snapshot immediately before podman runs (Images.build).
+  # Secret files in the mounted tree (Mask.resolve: .env and friends) are
+  # covered with empty read-only overlays in every profile and in git mode
+  # (under /host there); each one is listed in the summary. The empty file
+  # they bind is created and vetted here (Paths.mask_source), like
+  # GitDir.guards creates missing hooks dirs, so a dry run shows real argv.
   # Ended, undelivered session records add a notice right after the profile
   # line, whether or not git = true is still set: records from earlier git
   # sessions still hold work.
@@ -98,6 +103,10 @@ class Shotgun::Plan
     # before any build happens
     built_image = containerfile && Shotgun::Images.repo_image(abs)
 
+    # secrets in the mounted tree (the working tree, or /host in git mode)
+    masks = Shotgun::Mask.resolve(abs)
+    mask_source = Shotgun::Paths.mask_source if masks.masked.any? { |entry| !entry.dir }
+
     launch = RepoLaunch.new(
       repo_dir: abs,
       state_volume: Shotgun::Slug.state_volume(abs),
@@ -105,7 +114,9 @@ class Shotgun::Plan
       command: command,
       extra_mounts: [*mounts, *([git_mount] if git_mount), *git_guards, *forward.mounts],
       workspace_volume: session&.fetch("volume"),
-      labels: session && {Shotgun::Session::LABEL => session["id"]}
+      labels: session && {Shotgun::Session::LABEL => session["id"]},
+      masks: masks.masked,
+      mask_source: mask_source
     )
 
     argv, extra_summary =
@@ -147,6 +158,7 @@ class Shotgun::Plan
       *(["#{session ? "read-only" : "mounting"}: #{git_mount[0]} → #{git_mount[1]} (git worktree)"] if git_mount),
       *(["read-only: git hooks, config and core.hooksPath dir"] if git_guards.any?),
       *skipped.map { |entry| "skipping #{entry}: does not exist on the host" },
+      *Shotgun::Mask.summary_lines(masks),
       *forward.summary_lines,
       "agent state: #{launch.state_volume}",
       "approvals: off",
