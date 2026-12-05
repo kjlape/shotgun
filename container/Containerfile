@@ -3,11 +3,13 @@
 # (see slices/archive/shotgun-sandbox-launcher/04-compose-nested-engine.md).
 FROM docker.io/library/alpine:3.24
 
+# openssh-keygen: git signs SSH commits through `ssh-keygen -Y sign`.
 RUN apk add --no-cache \
       podman podman-docker podman-compose \
       fuse3 shadow curl bash slirp4netns git iptables \
       nodejs npm ripgrep fd \
-      libgcc libstdc++ bubblewrap
+      libgcc libstdc++ bubblewrap \
+      openssh-keygen
 
 # the agent. pi has no permission prompts at all — the sandbox is the policy,
 # which is what the launcher's "approvals: off" promises.

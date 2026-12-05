@@ -367,6 +367,25 @@ class Shotgun::Session
     raise Shotgun::Error, "podman is not installed"
   end
 
+  SIGNING_CHECK = <<~SH.freeze
+    if ! command -v ssh-keygen >/dev/null 2>&1; then
+      echo "shotgun: signing = true needs ssh-keygen in the image; rebuild the default image from container/ or install openssh-keygen in yours (docs/profiles.md, The image contract)" >&2
+      exit 127
+    fi
+  SH
+
+  # @param signing [Hash, nil]  @return [String] git config lines, "" when nil
+  def self.signing_config(signing)
+    return "" unless signing
+
+    <<~SH
+      git config gpg.format ssh
+      git config user.signingkey #{Shellwords.escape(signing.fetch(:key_path))}
+      git config commit.gpgsign true
+      git config tag.gpgsign true
+    SH
+  end
+
   # Wraps the agent command so the clone exists before the agent starts:
   # clone /host (read-only) into the session volume at /workspace, switch to
   # shotgun/<id> at the launch-time base, and give the clone an identity.
@@ -375,20 +394,26 @@ class Shotgun::Session
   # values are Shellwords-escaped into the script; the command goes through
   # "$@" untouched. name/email come from GitDir.identity, read on the host
   # (values only, never a mount); nil falls back to FALLBACK_NAME/EMAIL.
+  # With signing, name/email are the agent identity from the key (D11), not
+  # the host's, and key_path is the transport's in-container path; the clone
+  # then SSH-signs commits and tags by default, and the script stops with 127
+  # before cloning when the image has no ssh-keygen (D12).
   # @param id [String]  @param base [String] 40-hex SHA
   # @param name [String, nil]  @param email [String, nil]
   # @param command [Array<String>] the agent command; empty → pi (Agent::DEFAULT)
+  # @param signing [Hash, nil] {key_path: String} or nil for no signing
   # @return [Array<String>]
-  def self.setup_command(id:, base:, name:, email:, command:)
+  def self.setup_command(id:, base:, name:, email:, command:, signing: nil)
     command = [Shotgun::Agent::DEFAULT] if command.nil? || command.empty?
+    check = signing ? SIGNING_CHECK : ""
     script = <<~SH
       set -e
-      git clone --quiet --no-checkout --no-hardlinks /host /workspace
+      #{check}git clone --quiet --no-checkout --no-hardlinks /host /workspace
       cd /workspace
       git switch --quiet -c #{Shellwords.escape(branch(id))} #{Shellwords.escape(base)}
       git config user.name #{Shellwords.escape(name || FALLBACK_NAME)}
       git config user.email #{Shellwords.escape(email || FALLBACK_EMAIL)}
-      exec "$@"
+      #{signing_config(signing)}exec "$@"
     SH
     ["sh", "-c", script, "shotgun-setup", *command]
   end
