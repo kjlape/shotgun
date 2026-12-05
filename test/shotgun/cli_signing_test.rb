@@ -127,6 +127,40 @@ module Shotgun
       assert_match(/\(expired\)/, out)
     end
 
+    def test_remove_yes_deletes_and_says_what_to_do_next
+      create
+      fp = Signing.load(home: @home).fingerprint
+      out, err, st = run_cli("remove", "--yes")
+      assert_equal 0, st.exitstatus, err
+      assert_includes out, fp
+      assert_match(/forge/, out)
+      assert_match(/running sessions/, out)
+      refute File.exist?(File.join(@home, ".local/share/shotgun/signing"))
+      assert_equal 1, run_cli("status")[2].exitstatus
+    end
+
+    def test_remove_without_a_terminal_or_yes_refuses
+      create
+      _o, err, st = run_cli("remove")
+      assert_equal 2, st.exitstatus
+      assert_match(/no terminal to confirm on \(pass --yes\)/, err)
+      assert Signing.load(home: @home)
+    end
+
+    def test_create_remove_create_rotates
+      create
+      assert_equal 0, run_cli("remove", "--yes")[2].exitstatus
+      _o, err, st = create
+      assert_equal 0, st.exitstatus, err
+    end
+
+    def test_remove_with_no_key_is_a_no_op
+      out, _e, st = run_cli("remove", "--yes")
+      assert_equal 0, st.exitstatus
+      assert_match(/no agent key/, out)
+      assert_equal 0, run_cli("remove")[2].exitstatus
+    end
+
     def test_unknown_subcommand_is_a_usage_error
       assert_equal 2, run_cli("nope")[2].exitstatus
     end

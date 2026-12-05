@@ -103,6 +103,29 @@ module Shotgun
       assert_raises(Shotgun::Error) { S.load(home: @home) }
     end
 
+    def test_remove_deletes_files_and_the_empty_dir
+      skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
+      SigningHelper.with_signing_key(@home)
+      key = S.load(home: @home)
+      assert_equal key, S.remove(home: @home)
+      refute File.exist?(S.dir(@home))
+      assert_nil S.load(home: @home)
+    end
+
+    def test_remove_without_a_key_returns_nil
+      assert_nil S.remove(home: @home)
+    end
+
+    def test_remove_refuses_a_symlinked_dir
+      skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
+      SigningHelper.with_signing_key(@home)
+      real = File.join(@home, "elsewhere")
+      File.rename(S.dir(@home), real)
+      File.symlink(real, S.dir(@home))
+      assert_raises(Shotgun::Error) { S.remove(home: @home) }
+      assert File.file?(File.join(real, "key.json"))
+    end
+
     def test_expired_fixture
       skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
       SigningHelper.with_signing_key(@home)
