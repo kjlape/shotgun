@@ -26,12 +26,13 @@ require_relative "error"
 #   of redrawing)
 # state: the agent-state channel is on (StateBroker): argv mounts the
 #   session's state dir, which the CLI creates right before launch
+# limits: the Limits::Set the container runs under
 # allowed_profiles: --allow-profiles' set (Profile.allowed), nil when the
 #   caller gave none; the resolved profile is in it (Plan.for refuses
 #   otherwise)
 Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image, :containerfile,
                   :repo_dir, :profile_change, :egress, :agent, :masked, :mounts, :session_id_given,
-                  :state, :allowed_profiles, keyword_init: true)
+                  :state, :allowed_profiles, :limits, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
@@ -104,6 +105,14 @@ class Shotgun::Plan
   #   --allow-profiles (Profile.allowed); the resolved profile, detected or
   #   pinned by .pi-sandbox, must be in it, checked right after resolution so
   #   nothing is asked, approved or mounted for a refused launch
+  # Resource limits (Limits.resolve) are on for every launch: the host's
+  # flags win, .pi-sandbox [limits] can only lower the host-sized defaults
+  # (a higher value is capped and the summary says so), so they need no
+  # approval; the summary shows them and the CLI records them.
+  # @param limits [Hash{String => String}] the host's --memory/--cpus/
+  #   --pids-limit values by Limits key
+  # @param host [Limits::Host, nil] what the defaults are sized from; nil:
+  #   this machine (Limits.host)
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
   # @return [Plan]
@@ -114,7 +123,7 @@ class Shotgun::Plan
   # @raise [Shotgun::Profile::NotAllowed] when the resolved profile is outside
   #   allow_profiles
   def self.for(repo_dir, args, egress: false, agent: nil, session_id: nil, state: false,
-               allow_profiles: nil, running: -> { Shotgun::Session.running_ids })
+               allow_profiles: nil, limits: {}, host: nil, running: -> { Shotgun::Session.running_ids })
     Shotgun::Agent.fetch(agent) if agent # a bad flag fails before anything is read
     if session_id
       Shotgun::Session.validate_id!(session_id)
@@ -139,6 +148,7 @@ class Shotgun::Plan
     agent_source = agent ? "--agent" : (override.agent && Shotgun::Override::FILENAME)
     agent_grant = spec.name if agent.nil? && spec.name != Shotgun::Agent::DEFAULT
     policy = Shotgun::Egress.resolve(override.egress, flag: egress, agent: spec)
+    resources = Shotgun::Limits.resolve(config: override.limits, flags: limits, host: host || Shotgun::Limits.host)
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
                                                   hosts: extra_paths, git: override.git,
                                                   containerfile: containerfile,
@@ -184,7 +194,8 @@ class Shotgun::Plan
       mask_source: mask_source,
       egress: policy,
       agent: spec,
-      state: (Shotgun::Paths.state_dir_path(id) if state)
+      state: (Shotgun::Paths.state_dir_path(id) if state),
+      limits: resources
     )
 
     argv, extra_summary =
@@ -233,6 +244,7 @@ class Shotgun::Plan
       *(["agent home: #{spec.home} (writable, this session only)"] if spec.home),
       *Shotgun::Egress.summary_lines(policy),
       *(["agent status reports: on (write-only: working, blocked or idle, this session only)"] if state),
+      Shotgun::Limits.summary_line(resources),
       "agent state: #{launch.state_volume}",
       "approvals: off",
       "launching agent…"
@@ -245,7 +257,7 @@ class Shotgun::Plan
              masked: masks.masked.map { |e| e.dir ? "#{e.rel}/" : e.rel },
              mounts: Shotgun::Lifecycle.mounts(argv, image: image || Shotgun::Launch::DEFAULT_IMAGE,
                                                      source: mask_source),
-             session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles)
+             session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles, limits: resources)
   end
 
   # Where a resolved profile came from, for a refusal message.

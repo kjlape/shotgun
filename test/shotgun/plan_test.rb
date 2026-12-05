@@ -50,6 +50,7 @@ class Shotgun::PlanTest < Minitest::Test
           "session: s1",
           "mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace",
           Shotgun::Egress.summary_lines(nil).first,
+          Shotgun::Limits.summary_line(Shotgun::Limits.resolve),
           "agent state: #{Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))}",
           "approvals: off",
           "launching agent…"
@@ -568,6 +569,30 @@ class Shotgun::PlanTest < Minitest::Test
     assert_equal "compose", plan.profile
     assert_equal %w[repo compose], plan.allowed_profiles
     assert_includes plan.summary, "allowed profiles: repo, compose (--allow-profiles)"
+  end
+
+  LIMITS_HOST = Shotgun::Limits::Host.new(memory: 32 * Shotgun::Limits::GIB, cpus: 8)
+
+  def test_limits_are_on_by_default_in_every_profile_before_the_workdir
+    %w[plain-repo compose-repo].each do |fixture|
+      plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [], host: LIMITS_HOST)
+      at = plan.argv.index("--memory")
+      refute_nil at, fixture
+      assert_equal ["--memory", "16g", "--memory-swap", "16g", "--cpus", "6", "--pids-limit", "4096", "-w", "/workspace"],
+                   plan.argv[at, 10], fixture
+      assert_includes plan.summary, "limits: memory 16g (no swap), cpus 6, pids 4096 (defaults)"
+      assert_equal 16 * Shotgun::Limits::GIB, plan.limits.memory
+    end
+  end
+
+  def test_limits_from_flags_and_a_capped_pi_sandbox
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, ".pi-sandbox"), "[limits]\nmemory = \"64g\"\npids = 256\n")
+      plan = Shotgun::Plan.for(dir, [], host: LIMITS_HOST, limits: {"cpus" => "2"})
+      at = plan.argv.index("--memory")
+      assert_equal ["--memory", "16g", "--memory-swap", "16g", "--cpus", "2", "--pids-limit", "256"], plan.argv[at, 8]
+      assert_includes plan.summary.join("\n"), ".pi-sandbox memory 64g capped to the default (raise it with --memory)"
+    end
   end
 
   private

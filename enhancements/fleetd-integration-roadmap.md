@@ -27,7 +27,7 @@ Every item is ranked by how directly it moves a supervisor toward that sentence 
 | **P1** | Machine-readable session lifecycle (E2) | `archive/machine-readable-session-lifecycle.md` (done 2026-12-05) | A supervisor can't tell sessions apart, stop one or read a result without it. |
 | **P1** | Concurrent sessions on one repo (E6) | `archive/concurrent-sessions-on-one-repo.md` (done) | "Several sandboxes" is the point. Mostly verification. |
 | **P2: keeps it running** | Session volume cleanup (E5) | `session-volume-cleanup.md` | Parallel use makes the existing leak (README limitation 6) grow. Not blocking. |
-| **P3: hardening, deprioritized** | Resource limits (E3) | `resource-limits.md` | Protects the host from a runaway agent. The integration works without it. |
+| **P3: hardening, deprioritized** | Resource limits (E3) | done: [archive/resource-limits.md](archive/resource-limits.md) (on by default; `--memory`/`--cpus`/`--pids-limit`) | Protects the host from a runaway agent. The integration works without it. |
 | **P3: hardening, deprioritized** | Unattended profile restriction (E7) | done: [archive/unattended-profile-restriction.md](archive/unattended-profile-restriction.md) (`--allow-profiles`) | Narrows what unattended launches can reach. |
 | **P3: hardening, deprioritized** | Network egress policy (E4) | `network-egress-policy.md` | Security hardening. Do it after the integration minimally works. |
 | **Deferred** | Single sanctioned extra socket (E8) | `pitches/extra-socket-mount.md` (stub) | Fleet-motivated, touches the hard rule, wait for a concrete fleetd need. |

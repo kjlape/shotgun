@@ -355,6 +355,44 @@ image, so that image must be built from a current `container/`.
 it can open connections only to the allowed hosts, on 443 and 80, through
 the proxy; nothing else leaves, DNS included.
 
+## Resource limits
+
+Every launch, in every profile, runs under memory, CPU and pids limits, so
+a runaway test run, a browser leak or a fork bomb is contained in the
+sandbox instead of starving the host:
+
+| Limit | Default | Flag |
+|---|---|---|
+| memory | half the host's memory (whole GiB), **no swap** beyond it | `--memory <size>` (`512m`, `8g`) |
+| CPUs | three quarters of the host's CPUs | `--cpus <n>` (`1.5` ok) |
+| pids (processes and threads) | 4096 | `--pids-limit <n>` |
+
+`max` lifts a limit (`--memory max`). The flags are the host's own choice:
+no approval, any value, fine with `--headless`. A repo can only lower them:
+
+```toml
+[limits]
+memory = "4g"
+cpus = 2
+pids = 1024
+```
+
+`.pi-sandbox` sits in the writable workspace, so a value above the default
+is capped to the default (the summary says so); raise a limit with the flag.
+The summary shows the limits and where each came from, and the record and
+`launch` event carry them (`limits`).
+
+**Guarantee:** the sandbox's cgroup carries the limits, and everything the
+sandbox starts lives below it, **nested compose containers included**: the
+kernel charges their memory, CPU and tasks to the sandbox's limits. Memory
+past the limit is reclaimed by the OOM killer inside the sandbox (the
+offending process dies; the host and other sessions don't feel it). Not
+covered: disk use (volumes and the repo have no quota), and several sessions
+together, each within its own limits, can still add up to the whole host;
+pass lower limits when running many. Podman needs the `memory`, `cpu` and
+`pids` cgroup controllers delegated to your user (systemd does this by
+default on cgroups v2); without one, pass `max` for that limit.
+
 ## Sandbox image
 
 By default every sandbox runs the same image, `localhost/shotgun-agent:latest`

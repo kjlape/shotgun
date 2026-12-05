@@ -3,6 +3,7 @@ require_relative "mask"
 require_relative "egress"
 require_relative "agent"
 require_relative "state_broker"
+require_relative "limits"
 
 # extra_mounts: [[host_path, container_path(, options)], ...] from Paths.mounts
 #   and GitDir; options default to "z"
@@ -19,9 +20,11 @@ require_relative "state_broker"
 #   environment (Agent.args) go into the base argv. nil: none (pi's are empty)
 # state: the session's agent-state dir (Paths.state_dir_path) when the
 #   agent-state channel is on, mounted read-only (StateBroker.args); nil: off
+# limits: the Limits::Set (memory, CPUs, pids) for the container; nil: none
+#   set (podman's defaults; Plan always sets them)
 RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts,
                         :workspace_volume, :labels, :masks, :mask_source, :egress, :agent, :state,
-                        keyword_init: true)
+                        :limits, keyword_init: true)
 
 class Shotgun::Launch
   DEFAULT_IMAGE = "localhost/shotgun-agent:latest"
@@ -55,6 +58,10 @@ class Shotgun::Launch
   #   The egress allowlist's network, DNS and proxy flags (Egress.args) come
   #   next, for the same reason: compose, gui and gui-compose inherit them,
   #   and nested containers sit inside the network they set.
+  #   Resource limits (Limits.args: --memory/--memory-swap, --cpus,
+  #   --pids-limit) follow them for the same reason: every profile carries
+  #   them, and a nested container's cgroup sits below the sandbox's, so the
+  #   kernel charges it to these limits.
   # @param launch [RepoLaunch]
   # @return [Array<String>]
   def self.podman_args(launch)
@@ -73,6 +80,7 @@ class Shotgun::Launch
       *Shotgun::Egress.args(launch.egress),
       *Shotgun::Agent.args(launch.agent),
       *Shotgun::StateBroker.args(launch.state),
+      *Shotgun::Limits.args(launch.limits),
       "-w", "/workspace",
       image
     ]

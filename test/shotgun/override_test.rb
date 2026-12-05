@@ -12,6 +12,23 @@ module Shotgun
       end
     end
 
+    def test_limits_table_parses_and_is_nil_when_absent
+      Dir.mktmpdir do |dir|
+        assert_nil Override.load(dir).limits
+        File.write(File.join(dir, ".pi-sandbox"), "[limits]\nmemory = \"2g\"\ncpus = 2\npids = 512\n")
+        assert_equal({"memory" => 2 * 1024**3, "cpus" => 2.0, "pids" => 512}, Override.load(dir).limits)
+      end
+    end
+
+    def test_limits_table_refuses_max_and_bad_values
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, ".pi-sandbox"), "[limits]\nmemory = \"max\"\n")
+        assert_raises(Shotgun::Error) { Override.load(dir) }
+        File.write(File.join(dir, ".pi-sandbox"), "[limits]\ncpus = \"lots\"\n")
+        assert_raises(Shotgun::Error) { Override.load(dir) }
+      end
+    end
+
     def test_missing_file_is_noop
       in_tmp_repo do |dir|
         o = Override.load(dir)

@@ -14,7 +14,8 @@ Paths.validate_repo      refuse /, $HOME, home ancestors, protected paths
 GitTopology.verify!      refuse a commondir redirect in the repo's git dir
                          (file reads only; git mode too)
 Override.load            parse ./.pi-sandbox (TOML: profile, paths, git,
-                         image, containerfile, mask, unmask, [egress], agent)
+                         image, containerfile, mask, unmask, [egress], agent,
+                         [limits])
 Profile.detect           RepoFacts → "repo" | "compose" | "gui" | "gui-compose"
 Override.resolve         a pinned profile wins over detection
 Profile.restrict!        --allow-profiles: refuse a resolved profile outside
@@ -27,6 +28,9 @@ Agent.fetch              the coding agent: --agent, else .pi-sandbox `agent`,
 Egress.resolve           the egress allowlist (--egress wins over [egress]),
                          or open, plus the agent's hosts; names the
                          per-launch network
+Limits.resolve           memory/CPU/pids limits: --memory/--cpus/--pids-limit
+                         win, .pi-sandbox [limits] only lowers (capped), else
+                         host-sized defaults (Limits.host)
 Approval.request         what .pi-sandbox asks for beyond detection (or nil;
                          `unmask` patterns and, under --egress, [egress]
                          hosts beyond the built-in list are part of it, and
@@ -116,7 +120,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 
 | File | Responsibility | Edit when… |
 |---|---|---|
-| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `sessions`, `stop`, `kill`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), `--agent`, `--session-id`, `--events`, `--allow-profiles`, exit codes (the agent's own, or 2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
+| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `sessions`, `stop`, `kill`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), `--agent`, `--session-id`, `--events`, `--allow-profiles`, `--memory`/`--cpus`/`--pids-limit`, exit codes (the agent's own, or 2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
 | `lib/shotgun.rb` | require list | adding a module |
 | `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
@@ -125,6 +129,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS`, `mask_source` (the empty overlay file's checks), `state_dir` (the agent-state dir's checks, never holding herdr's socket) | changing anything a mount can reach |
 | `lib/shotgun/mask.rb` | secret masking: `DEFAULTS`/`DEFAULT_EXCEPTIONS`, pattern matching, the launch-time walk (`resolve`), overlay argv (`args`: read-only empty-file bind, read-only tmpfs for dirs) and summary lines | changing what counts as a secret or how it is covered |
 | `lib/shotgun/egress.rb` | the opt-in egress allowlist: `[egress]` validation, `DEFAULT_HOSTS`, `resolve` (flag vs `.pi-sandbox`, `Policy#grants`), sandbox argv (`args`: internal network, `--dns 127.0.0.1`, proxy variables) and `pin`, summary lines, proxy lifecycle (`start`/`stop`/`sweep`) | changing what the sandbox can reach over the network |
+| `lib/shotgun/limits.rb` | resource limits: host-sized defaults (`host`, `defaults`), value parsing, `[limits]` validation, `resolve` (flags win, `.pi-sandbox` capped), `args` (`--memory`/`--memory-swap`/`--cpus`/`--pids-limit`), summary line and record hash | changing how the sandbox's resources are bounded |
 | `container/egress-proxy.mjs` | the allowlist proxy (CONNECT and plain http, ports 443/80, resolved-address checks), run with node from the default image beside the sandbox | changing how the allowlist is enforced |
 | `lib/shotgun/approval.rb` | approval requests, profile changes since the last launch, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
 | `lib/shotgun/agent.rb` | the built-in agents (pi, Claude Code, Codex) as data: default command, binary, session-only home (`--tmpfs …,U`), env, egress hosts, in-sandbox setup; `command` (the wrapper) and `args` | adding or changing an agent |
@@ -133,7 +138,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/git_dir.rb` | linked-worktree common-dir mount; read-only hooks/config/hooksPath guards | git-related escapes |
 | `lib/shotgun/git_topology.rb` | host-side git checks by file reads: `verify!` refuses commondir redirects before launch; `snapshot`/`review`/`warning_lines` name `.git` entries, bare repos, submodule git dirs and redirects a session created | git escapes a mount can't pin (paths that don't exist yet) |
 | `lib/shotgun/scaffold.rb` | `shotgun scaffold`: the contract-correct starting Containerfile (companion files embedded base64 in one template) and the line-preserving `.pi-sandbox` edit | changing the scaffolded recipe or its config edit |
-| `lib/shotgun/launch.rb` | base `repo` argv: keep-id userns, `/workspace`, state volume, secret overlays (`/host` in git mode), `-i`/`-t` | changing base mounts or flags |
+| `lib/shotgun/launch.rb` | base `repo` argv: keep-id userns, `/workspace`, state volume, secret overlays (`/host` in git mode), egress, resource limits, `-i`/`-t` | changing base mounts or flags |
 | `lib/shotgun/compose_launch.rb` | nested-engine argv: uid/gid maps, fuse, tun, seccomp, `DOCKER_HOST`; `gui_compose_args` | nested Podman issues |
 | `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
 | `lib/shotgun/runner.rb` | spawns podman on the inherited TTY (no other descriptors) with `--name shotgun-<hex>` (picked by the CLI for the record) and an optional `--cidfile`; on SIGHUP/SIGTERM, or if podman dies from a signal, runs `podman stop` on that name so a closed terminal leaves no orphan (SIGKILL of shotgun cannot be caught); `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
@@ -167,6 +172,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 - No host container socket, ever. Compose talks only to the nested engine.
 - herdr's control socket never reaches a sandbox: not mounted, no `HERDR_*` variable (podman passes no host environment), its dirs are `PROTECTED_DIRS`, and `Paths.state_dir` refuses a state dir holding it. The only herdr-bound path is the agent-state FIFO, which carries one of three words for this session's own pane; the launcher, on the host, does the talking. Don't add message types to it without a decision of their own (the pitch's rabbit hole).
 - Under the egress allowlist the sandbox's only network is its internal one (no gateway, no DNS server), set in `Launch`'s base argv so every profile and every nested container inherits it. The proxy container gets no mounts, no host sockets and no `$HOME`; only `--egress` (host-side) or `.pi-sandbox` turn it on, and `.pi-sandbox` hosts beyond the built-in list under `--egress` go through `Approval`.
+- Resource limits (`Limits.args`) are in `Launch`'s base argv, so every profile carries them and nested containers are charged to them. `.pi-sandbox` may only lower them; raising is the host's flag.
 - Secret files found at launch are covered in every profile by `Launch`'s base argv, which every other profile builds on. Masking may be added freely; exposing a masked secret (`unmask`) goes through `Approval` like any grant.
 - `.pi-sandbox` lives in the writable workspace, so it's untrusted. Anything beyond detection goes through `Approval`.
 - Every path, including forwarded config and symlink targets, is checked with `Paths.home_exposure` and `Paths.protected_hit`.

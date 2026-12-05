@@ -339,6 +339,26 @@ module Shotgun
       assert_nil events.last["refusal"]
     end
 
+    def test_limit_flags_reach_the_summary_the_dry_run_argv_and_the_launch_event
+      out, err, status = Open3.capture3(env("SHOTGUN_NO_LAUNCH" => "1"), exe, "--yolo", "--memory", "2g", "--cpus=1",
+                                        "--pids-limit", "max", "--events", @events, @repo, "true")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/^limits: memory 2g \(no swap\), cpus 1, pids unlimited \(memory from --memory; cpus from --cpus; pids from --pids-limit\)$/, out)
+      assert_match(/would run: .*--memory 2g --memory-swap 2g --cpus 1 --pids-limit -1 -w \/workspace/, err)
+      limits = events.first["limits"]
+      assert_equal "2g", limits["memory"]
+      assert_equal 2 * 1024**3, limits["memory_bytes"]
+      assert_equal 1.0, limits["cpus"]
+      assert_nil limits["pids"]
+    end
+
+    def test_a_malformed_limit_flag_is_refused
+      _out, err, status = Open3.capture3(env, exe, "--memory", "lots", "--events", @events, @repo)
+      assert_equal 2, status.exitstatus
+      assert_match(/--memory: expected a size like 512m or 8g/, err)
+      assert_equal "refused", events.last["reason"]
+    end
+
     private
 
     def env(extra = {})

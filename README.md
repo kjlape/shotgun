@@ -411,6 +411,17 @@ defaults = false               # optional: only `allow`
 
 The sandbox then runs on an internal network with no route out; a proxy allows the listed hosts on ports 443 and 80, and direct connections and DNS fail, nested compose containers included. The pre-launch summary lists the allowlist; when the session ends, shotgun names the hosts the proxy refused. See [docs/profiles.md](docs/profiles.md#network-egress).
 
+### Resource Limits
+
+Every sandbox runs under memory (half the host's, no swap beyond it), CPU (three quarters of the host's) and pids (4096) limits, nested compose containers included, so a runaway spec run or browser leak can't starve the host. Change them with `--memory 8g`, `--cpus 4`, `--pids-limit 2048` (`max` lifts one); a repo can only lower them:
+
+```toml
+[limits]
+memory = "4g"   # above the default is capped; raise with --memory
+```
+
+See [docs/profiles.md](docs/profiles.md#resource-limits).
+
 ### Choosing the Agent
 
 Pi is the default. `--agent claude` (Claude Code) or `--agent codex` (Codex) runs that agent instead; both are in the default image. A repo can set `agent = "claude"` in `.pi-sandbox`, which needs your approval once (the flag needs none and works with `--headless`).
@@ -431,7 +442,7 @@ shotgun kill run-42                        # SIGKILL now
 ```
 
 - **`--session-id <id>`**: 1-64 letters, digits, `-` or `_`, starting with a letter or digit. It names the session record, the container label and, in git mode, the session volume (`shotgun-<repo>-<hash>-<id>`) and branch (`shotgun/<id>`). An id any earlier session already used, in any repo, is refused (exit 2). Without it Shotgun generates one (`20261205-084215-k3f9`).
-- **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `egress` {`enabled`, `source`, `network`, `hosts`}, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container), `state` (see [Agent state](#agent-state-working-blocked-idle)) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
+- **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `egress` {`enabled`, `source`, `network`, `hosts`}, `limits` {`memory`, `memory_bytes`, `cpus`, `pids` (null = unlimited), `sources`, `capped`}, `allowed_profiles`, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container), `state` (see [Agent state](#agent-state-working-blocked-idle)) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
 - **`--allow-profiles <p,…>`**: refuse the launch (exit 2, `refusal: "profile_not_allowed"` on the `exit` event) unless its resolved profile, detected or pinned by `.pi-sandbox`, is one of these. Only restricts; repeating it intersects. Unattended agents: `--headless --allow-profiles repo`.
 - **`shotgun stop|kill <id>`** works on a session started by any shotgun process, including one whose launcher was killed. It ends the session the way a normal exit does: the container (run with `--rm`) goes, and the egress proxy and network are removed; the session volume stays for `deliver`. A stop that arrives before the container starts keeps it from starting. Stopping already-ended sessions exits 0.
 
@@ -509,6 +520,9 @@ Mask.resolve
 Egress.resolve
   │
   │ → the egress allowlist (--egress or [egress]), or open
+Limits.resolve
+  │
+  │ → memory/CPU/pids limits (flags, [limits] can only lower, host defaults)
 Approval.request
   │
   │ → what .pi-sandbox asks for beyond detection (or nil)

@@ -123,6 +123,7 @@ class Shotgun::Lifecycle
         "network" => egress&.network,
         "hosts" => egress&.enabled ? egress.hosts : []
       },
+      "limits" => Shotgun::Limits.to_h(plan.limits),
       "masked" => plan.masked.size,
       "masked_paths" => plan.masked,
       "mounts" => plan.mounts

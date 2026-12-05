@@ -21,6 +21,7 @@ module Shotgun
         session: transcript
         mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace
         egress: open (unrestricted; --egress or .pi-sandbox [egress] policy = "allowlist" limits it)
+        #{Shotgun::Limits.summary_line(Shotgun::Limits.resolve)}
         agent state: #{Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))}
         approvals: off
         launching agent…
