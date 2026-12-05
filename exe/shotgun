@@ -813,13 +813,14 @@ module Shotgun
     # started its container yet won't, and reports "stopped"/"killed". Then
     # the container (found by its label) gets podman stop (SIGTERM, then
     # SIGKILL after Runner::STOP_TIMEOUT) or podman kill. A live launcher
-    # cleans up as on any exit (egress proxy and network, exit record); when
-    # it is gone (SIGKILLed), or doesn't within Lifecycle::LAUNCHER_WAIT,
-    # stop removes the egress proxy and network itself and writes the exit
-    # record, marked launcher_gone (with the container id it stopped, if
-    # any) so clean never takes it for a session no agent ran in. The
-    # session volume stays, as after any exit, for deliver.
-    # @return [Integer] 0 (stopped, or already ended), 2 unknown or invalid
+    # cleans up as on any exit (egress proxy and network, exit record); one
+    # still alive but silent after Lifecycle::LAUNCHER_WAIT is left to it
+    # (the stop is reported as requested). When the launcher is gone
+    # (SIGKILLed), stop removes the egress proxy and network itself and
+    # writes the exit record, marked launcher_gone (with the container id it
+    # stopped, if any) so clean never takes it for a session no agent ran
+    # in. The session volume stays, as after any exit, for deliver.
+    # @return [Integer] 0 (stopped, requested, or already ended), 2 unknown or invalid
     #   id, 3 podman failure
     def self.stop(argv, mode)
       return usage_error("#{mode} takes one session id") unless argv.size == 1
@@ -854,8 +855,14 @@ module Shotgun
       end
       lc.signal(id, containers, mode)
       ended = wait_for(lc::LAUNCHER_WAIT) { lc.read_exit(dir, id) } if launcher
-      if !ended && launcher && lc.alive?(record["pid"]) && containers.empty?
-        puts "#{mode} requested: session #{id} is still starting and will not launch"
+      # a launcher still alive will clean up and write the real exit record
+      # itself (first writer wins), so stop must not do either under it
+      if !ended && launcher && lc.alive?(record["pid"])
+        puts(if containers.empty?
+               "#{mode} requested: session #{id} is still starting and will not launch"
+             else
+               "#{mode} requested: session #{id} was signalled; its launcher has not recorded the end yet"
+             end)
         return 0
       end
       unless ended

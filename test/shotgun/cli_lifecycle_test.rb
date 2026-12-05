@@ -250,6 +250,35 @@ module Shotgun
       end
     end
 
+    # The container is signalled but the launcher, still alive, hasn't
+    # recorded the end within the wait (shortened here): it still will, so
+    # stop leaves its egress, state dir and exit record to it.
+    def test_stop_leaves_a_live_launchers_cleanup_and_exit_record_to_it
+      launcher = Process.spawn("sleep", "30")
+      id = "slow-1"
+      dir = Shotgun::Session.dir(@repo, home: @home)
+      network = "shotgun-egress-slow"
+      Shotgun::Session.claim(dir, Shotgun::Session.workspace_record(@repo, id: id)
+                                                  .merge("pid" => launcher, "egress" => {"network" => network}))
+      File.write(File.join(@fake, "running"), "#{id}\n")
+      out, err, status = Open3.capture3(env, RbConfig.ruby, "-e", <<~RUBY, "stop", id)
+        require #{File.expand_path("../../lib/shotgun", __dir__).inspect}
+        Shotgun::Lifecycle.send(:remove_const, :LAUNCHER_WAIT)
+        Shotgun::Lifecycle::LAUNCHER_WAIT = 1
+        load #{exe.inspect}
+      RUBY
+      assert_equal 0, status.exitstatus, err
+      assert_equal "stop requested: session #{id} was signalled; its launcher has not recorded the end yet\n", out
+      assert_includes log, "stop --time 5 c0ffee00c0ffee00"
+      refute(log.any? { |l| l.include?(network) }, "the live launcher removes its own egress")
+      assert_nil Shotgun::Lifecycle.read_exit(dir, id), "the launcher writes the real exit record"
+    ensure
+      if launcher
+        Process.kill("KILL", launcher)
+        Process.wait(launcher)
+      end
+    end
+
     def test_stop_refuses_unknown_and_malformed_ids
       _out, err, status = Open3.capture3(env, exe, "stop", "nope")
       assert_equal 2, status.exitstatus
