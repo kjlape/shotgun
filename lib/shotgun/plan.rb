@@ -1,7 +1,10 @@
 require_relative "error"
 
 # request: the Approval::Request to approve before launch, nil when there is none
-# session: git mode's Session.new_record, written by the CLI before launch; nil without git
+# record: the session's record (Session.new_record in git mode, else
+#   Session.workspace_record), written by the CLI after approval and before
+#   launch; every launch has one
+# session: record in git mode; nil without git
 # image: the image every profile argv runs — the .pi-sandbox image key, or the
 #   per-repo tag derived from its containerfile key; nil (default image) without
 #   either. Explicit metadata so the CLI pulls it without reverse-parsing argv.
@@ -16,8 +19,14 @@ require_relative "error"
 #   approves (or silently records) it with the request (Approval.check).
 # egress: the Egress::Policy; when enabled, the CLI starts its network and
 #   proxy right before launch and pins the proxy's address into argv
-Plan = Struct.new(:profile, :argv, :summary, :request, :session, :image, :containerfile,
-                  :repo_dir, :profile_change, :egress, keyword_init: true)
+# agent: the Agent::Spec launched
+# masked: the repo-relative paths covered by overlays (Mask.resolve)
+# mounts: what argv mounts, as Lifecycle.mounts reports it
+# session_id_given: the id came from --session-id (a clash refuses instead
+#   of redrawing)
+Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image, :containerfile,
+                  :repo_dir, :profile_change, :egress, :agent, :masked, :mounts, :session_id_given,
+                  keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
@@ -74,17 +83,28 @@ class Shotgun::Plan
   # what runs: pi keeps the launch's args (or the image's CMD) untouched;
   # another agent's default command, or the args, run behind Agent.command's
   # wrapper (binary check, setup), inside git mode's setup when git = true.
+  # Every launch is a session (Session): its id is --session-id's, checked
+  # for its charset and refused when any session already has it, or a fresh
+  # Session.id; the container carries it as the Session::LABEL label, which
+  # is how `shotgun sessions` and `shotgun stop` find it.
   # @param egress [Boolean] --egress was passed
   # @param agent [String, nil] --agent's value; nil: the default
+  # @param session_id [String, nil] --session-id's value; nil: generated
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
   # @return [Plan]
   # @raise [Shotgun::Error] on any validation failure — including a git dir
   #   redirect GitTopology.verify! refuses, or a
   #   Containerfile that escapes the repo, can't be read, or breaks the image
-  #   contract
-  def self.for(repo_dir, args, egress: false, agent: nil, running: -> { Shotgun::Session.running_ids })
+  #   contract, or a --session-id that is malformed or taken
+  def self.for(repo_dir, args, egress: false, agent: nil, session_id: nil,
+               running: -> { Shotgun::Session.running_ids })
     Shotgun::Agent.fetch(agent) if agent # a bad flag fails before anything is read
+    if session_id
+      Shotgun::Session.validate_id!(session_id)
+      raise Shotgun::Error, "session id #{session_id} is already in use" if Shotgun::Session.taken?(session_id)
+    end
+    id = session_id || Shotgun::Session.id
     facts = Shotgun::Scan.repo_facts(repo_dir)
     Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
@@ -115,7 +135,6 @@ class Shotgun::Plan
       git_mount = Shotgun::GitDir.mount(abs, root: "/host")
       git_mount &&= [*git_mount, "ro,z"]
       git_guards = []
-      id = Shotgun::Session.id
       base = Shotgun::GitDir.head(abs)
       identity = Shotgun::GitDir.identity(abs)
       session = Shotgun::Session.new_record(abs, id: id, base: base)
@@ -126,6 +145,7 @@ class Shotgun::Plan
       git_guards = Shotgun::GitDir.guards(abs)
       command = agent_command
     end
+    record = session || Shotgun::Session.workspace_record(abs, id: id)
 
     # planning never shells out to podman: the tag the CLI will build after
     # approval is deterministic (repo_image), so argv and summary can name it
@@ -141,7 +161,7 @@ class Shotgun::Plan
       command: command,
       extra_mounts: [*mounts, *([git_mount] if git_mount), *git_guards, *forward.mounts],
       workspace_volume: session&.fetch("volume"),
-      labels: session && {Shotgun::Session::LABEL => session["id"]},
+      labels: {Shotgun::Session::LABEL => id},
       masks: masks.masked,
       mask_source: mask_source,
       egress: policy,
@@ -182,7 +202,7 @@ class Shotgun::Plan
           ["read-only: #{abs} → /host",
            "private clone: session #{session["id"]} → /workspace (branch #{session["branch"]})"]
         else
-          ["mounting: #{abs} → /workspace"]
+          ["session: #{id}", "mounting: #{abs} → /workspace"]
         end),
       *mounts.map { |host, target| "mounting: #{host} → #{target}" },
       *(["#{session ? "read-only" : "mounting"}: #{git_mount[0]} → #{git_mount[1]} (git worktree)"] if git_mount),
@@ -197,9 +217,14 @@ class Shotgun::Plan
       "launching agent…"
     ]
 
-    Plan.new(profile: profile, argv: argv, summary: summary, request: request, session: session,
-             image: override.image || built_image, containerfile: containerfile, repo_dir: abs,
-             profile_change: profile_change, egress: policy)
+    image = override.image || built_image
+    Plan.new(profile: profile, argv: argv, summary: summary, request: request, record: record, session: session,
+             image: image, containerfile: containerfile, repo_dir: abs,
+             profile_change: profile_change, egress: policy, agent: spec,
+             masked: masks.masked.map { |e| e.dir ? "#{e.rel}/" : e.rel },
+             mounts: Shotgun::Lifecycle.mounts(argv, image: image || Shotgun::Launch::DEFAULT_IMAGE,
+                                                     source: mask_source),
+             session_id_given: !session_id.nil?)
   end
 
   # A hint only: launch never delivers or prompts because of it.

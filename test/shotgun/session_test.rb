@@ -69,6 +69,73 @@ class Shotgun::SessionTest < Minitest::Test
     assert_equal 300, Shotgun::Session.all(dir).map { |r| r["volume"] }.uniq.size
   end
 
+  def test_validate_id_takes_only_names_a_volume_branch_and_label_accept
+    %w[run-42 a A_b-9 0].each { |id| assert_equal id, Shotgun::Session.validate_id!(id) }
+    assert_equal "x" * 64, Shotgun::Session.validate_id!("x" * 64)
+    ["", "-lead", "_lead", "a.b", "a..b", "x.lock", "a/b", "a b", "a:b", "../x", "x" * 65, "é", nil].each do |id|
+      assert_raises(Shotgun::Error, id.inspect) { Shotgun::Session.validate_id!(id) }
+    end
+  end
+
+  def test_a_caller_id_is_refused_not_redrawn_when_taken
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    Shotgun::Session.claim(dir, Shotgun::Session.workspace_record(@repo, id: "run-1"), redraw: false)
+    err = assert_raises(Shotgun::Session::Taken) do
+      Shotgun::Session.claim(dir, Shotgun::Session.new_record(@repo, id: "run-1", base: "a" * 40), redraw: false)
+    end
+    assert_match(/run-1 is already in use/, err.message)
+    assert_equal false, JSON.parse(File.read(File.join(dir, "run-1.json")))["git"]
+  end
+
+  def test_an_id_is_unique_across_repos
+    other = File.join(@tmp, "other")
+    Shotgun::Session.claim(Shotgun::Session.dir(@repo, home: @home), Shotgun::Session.workspace_record(@repo, id: "run-1"),
+                           redraw: false)
+    assert_raises(Shotgun::Session::Taken) do
+      Shotgun::Session.claim(Shotgun::Session.dir(other, home: @home),
+                             Shotgun::Session.workspace_record(other, id: "run-1"), redraw: false)
+    end
+    assert Shotgun::Session.taken?("run-1", home: @home)
+    refute Shotgun::Session.taken?("run-2", home: @home)
+    assert_empty Dir.glob(File.join(Shotgun::Session.dir(other, home: @home), "*"))
+  end
+
+  def test_find_by_id_alone_through_the_index_or_an_old_record
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    Shotgun::Session.claim(dir, Shotgun::Session.workspace_record(@repo, id: "run-1"))
+    # a record from before the index: written, not claimed
+    Shotgun::Session.write(dir, Shotgun::Session.new_record(@repo, id: "20260101-000000-aaaa", base: "a" * 40))
+    found_dir, record = Shotgun::Session.find("run-1", home: @home)
+    assert_equal dir, found_dir
+    assert_equal "run-1", record["id"]
+    assert_equal "20260101-000000-aaaa", Shotgun::Session.find("20260101-000000-aaaa", home: @home)[1]["id"]
+    assert Shotgun::Session.taken?("20260101-000000-aaaa", home: @home)
+    assert_nil Shotgun::Session.find("nope", home: @home)
+  end
+
+  def test_workspace_records_are_listed_but_never_delivered
+    dir = Shotgun::Session.dir(@repo, home: @home)
+    Shotgun::Session.claim(dir, Shotgun::Session.workspace_record(@repo, id: "ws", started: Time.new(2026, 1, 2)))
+    Shotgun::Session.claim(dir, Shotgun::Session.new_record(@repo, id: "gm", base: "a" * 40, started: Time.new(2026, 1, 1)))
+    assert_equal %w[gm], Shotgun::Session.all(dir).map { |r| r["id"] }
+    assert_equal %w[ws gm], Shotgun::Session.records(dir).map { |r| r["id"] }
+    other = File.join(@tmp, "other")
+    Shotgun::Session.claim(Shotgun::Session.dir(other, home: @home),
+                           Shotgun::Session.workspace_record(other, id: "o", started: Time.new(2026, 1, 3)))
+    assert_equal %w[o ws gm], Shotgun::Session.records_everywhere(home: @home).map { |r| r["id"] }
+    assert_equal 1, Shotgun::Session.pending_count(dir, running: -> { [] }), "only the git record"
+  end
+
+  def test_reid_follows_the_volume_into_the_mounts_list
+    record = Shotgun::Session.new_record(@repo, id: "20260101-000000-aaaa", base: "a" * 40)
+    record["mounts"] = [{"type" => "volume", "source" => record["volume"], "target" => "/workspace", "mode" => "rw"},
+                        {"type" => "bind", "source" => @repo, "target" => "/host", "mode" => "ro"}]
+    renamed = Shotgun::Session.reid(record, "20260101-000000-bbbb")
+    assert_equal [renamed["volume"], @repo], renamed["mounts"].map { |m| m["source"] }
+    assert_equal({"id" => "x", "repo" => @repo, "git" => false, "started" => "t"},
+                 Shotgun::Session.reid({"id" => "y", "repo" => @repo, "git" => false, "started" => "t"}, "x"))
+  end
+
   def test_swap_id_rewrites_every_occurrence
     argv = ["run", "-v", "vol-OLD:/workspace", "--label", "shotgun.session=OLD", "sh", "-c", "switch -c shotgun/OLD"]
     assert_equal argv.map { |a| a.gsub("OLD", "NEW") }, Shotgun::Session.swap_id(argv, "OLD", "NEW")
@@ -91,7 +158,7 @@ class Shotgun::SessionTest < Minitest::Test
                                              started: Time.new(2026, 9, 27, 8, 42, 15))
     new = Shotgun::Session.new_record(@repo, id: "20260927-114002-bbbb", base: "b" * 40,
                                              started: Time.new(2026, 9, 27, 11, 40, 2))
-    assert_equal({"id" => "20260927-084215-aaaa", "repo" => @repo,
+    assert_equal({"id" => "20260927-084215-aaaa", "repo" => @repo, "git" => true,
                   "volume" => Shotgun::Session.volume(@repo, "20260927-084215-aaaa"),
                   "branch" => "shotgun/20260927-084215-aaaa", "base" => "a" * 40,
                   "started" => Time.new(2026, 9, 27, 8, 42, 15).iso8601, "delivered" => false}, old)

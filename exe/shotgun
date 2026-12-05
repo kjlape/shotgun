@@ -3,98 +3,123 @@ lib = File.expand_path("../lib", __dir__)
 $LOAD_PATH.unshift(lib) unless $LOAD_PATH.include?(lib)
 
 require_relative "../lib/shotgun"
+require "tmpdir"
 
 module Shotgun
   module CLI
     def self.dispatch(argv)
-      yolo, headless, egress, agent = take_flags(argv)
+      opts = take_flags(argv)
       command = argv.shift
       case command
       when "detect" then detect(argv)
-      when "run" then run_cmd(argv, yolo: yolo, headless: headless, egress: egress, agent: agent)
+      when "run" then launch_command(argv, "run", opts)
       when "deliver" then deliver(argv)
       when "clean" then clean(argv)
       when "scaffold" then scaffold(argv)
       when "--help", "-h", "help" then help(argv)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
-        default_launch([command] + argv, yolo: yolo, headless: headless, egress: egress, agent: agent)
+        launch_command([command] + argv, "shotgun", opts)
       end
     end
 
-    # Drops leading --yolo (approve .pi-sandbox requests and profile changes
-    # without asking), --headless (never ask: abort with exit 75 and a JSON
-    # reason when approval is needed) and --egress (the egress allowlist,
-    # whatever .pi-sandbox says; see Egress) flags, in any order.
-    # --egress only narrows, so a supervisor may pass it with --headless.
-    # --agent <name> (or --agent=<name>) picks the coding agent (Agent); it is
-    # the host's own choice, so it needs no approval and works headless. A
-    # missing name becomes "" and Agent.fetch reports it.
-    # Flags go before the repo; everything after it belongs to the command.
-    # @return [Array(Boolean, Boolean, Boolean, String)] yolo, headless,
-    #   egress, agent (nil when not given)
-    def self.take_flags(argv)
-      flags = {"--yolo" => false, "--headless" => false, Shotgun::Egress::FLAG => false}
-      agent = nil
+    AGENT_FLAG = "--agent"
+    # --yolo approves .pi-sandbox requests and profile changes without
+    # asking; --headless never asks (abort with exit 75 and a JSON reason
+    # when approval is needed); --egress turns the egress allowlist on,
+    # whatever .pi-sandbox says (see Egress). --egress only narrows, so a
+    # supervisor may pass it with --headless.
+    BOOLEAN_FLAGS = {"--yolo" => :yolo, "--headless" => :headless, Shotgun::Egress::FLAG => :egress}.freeze
+    # --agent <name> picks the coding agent (Agent); it is the host's own
+    # choice, so it needs no approval and works headless. --session-id <id>
+    # names the session (Session.validate_id!; refused when taken). --events
+    # <path> appends JSON lines about the launch to path (Lifecycle::Events).
+    # Each also takes --flag=value; a missing value becomes "" and is
+    # reported where it is used.
+    VALUE_FLAGS = {AGENT_FLAG => :agent, "--session-id" => :session_id, "--events" => :events}.freeze
+    FLAG_DEFAULTS = {yolo: false, headless: false, egress: false, agent: nil, session_id: nil, events: nil}.freeze
+
+    # Drops the leading launch flags (BOOLEAN_FLAGS, VALUE_FLAGS), in any
+    # order. Flags go before the repo; everything after it belongs to the
+    # command.
+    # @param opts [Hash] flags seen so far (a later one wins)
+    # @return [Hash] opts with these flags applied (FLAG_DEFAULTS' keys)
+    def self.take_flags(argv, opts = FLAG_DEFAULTS)
+      opts = opts.dup
       loop do
         arg = argv.first
-        if flags.key?(arg)
-          flags[argv.shift] = true
-        elsif arg == AGENT_FLAG
+        if (key = BOOLEAN_FLAGS[arg])
           argv.shift
-          agent = argv.shift.to_s
-        elsif arg&.start_with?("#{AGENT_FLAG}=")
-          agent = argv.shift.delete_prefix("#{AGENT_FLAG}=")
+          opts[key] = true
+        elsif (key = VALUE_FLAGS[arg])
+          argv.shift
+          opts[key] = argv.shift.to_s
+        elsif arg && (flag = VALUE_FLAGS.keys.find { |f| arg.start_with?("#{f}=") })
+          opts[VALUE_FLAGS[flag]] = argv.shift.delete_prefix("#{flag}=")
         else
           break
         end
       end
-      [*flags.values, agent]
+      opts
     end
 
-    AGENT_FLAG = "--agent"
-
-    # [--yolo] <repo> [--] [args…]: everything after the repo is the command,
+    # [flags] <repo> [--] [args…]: everything after the repo is the command,
     # verbatim; an optional leading "--" is dropped (later ones belong to the command)
-    def self.split_args(argv)
-      yolo, headless, egress, agent = take_flags(argv)
+    # @return [Array(String, Array<String>, Hash)] repo, command, flags
+    def self.split_args(argv, opts = FLAG_DEFAULTS)
+      opts = take_flags(argv, opts)
       repo_dir, *inner = argv
       inner.shift if inner.first == "--"
-      [repo_dir, inner, yolo, headless, egress, agent]
-    end
-
-    def self.default_launch(argv, yolo: false, headless: false, egress: false, agent: nil)
-      launch_command(argv, "shotgun", yolo: yolo, headless: headless, egress: egress, agent: agent)
-    end
-
-    def self.run_cmd(argv, yolo: false, headless: false, egress: false, agent: nil)
-      launch_command(argv, "run", yolo: yolo, headless: headless, egress: egress, agent: agent)
+      [repo_dir, inner, opts]
     end
 
     # Shared body of the default launch and `run`. --yolo with --headless is a
     # usage error before anything is planned: headless means no one is there to
-    # have chosen to skip approval.
-    # @return [Integer] the exit status
-    def self.launch_command(argv, name, yolo:, headless:, egress: false, agent: nil)
-      repo_dir, args, flag, headless_flag, egress_flag, agent_flag = split_args(argv)
-      yolo ||= flag
-      headless ||= headless_flag
-      egress ||= egress_flag
-      agent = agent_flag unless agent_flag.nil?
-      return usage_error("--yolo cannot be combined with --headless") if yolo && headless
-
+    # have chosen to skip approval. With --events, everything after the repo
+    # check ends in one "exit" event (Lifecycle).
+    # @return [Integer] the exit status (Lifecycle's table: the agent's own,
+    #   or 2 refused, 3 launch failure, 75 headless approval required)
+    def self.launch_command(argv, name, opts)
+      repo_dir, args, opts = split_args(argv, opts)
       repo_dir or return usage_error("#{name} requires a repo directory")
-      plan = plan_for(repo_dir, args, egress: egress, agent: agent) or return 2
-      code = approve(plan, yolo: yolo, headless: headless) and return code
+      begin
+        events = Shotgun::Lifecycle::Events.open(opts[:events], repo: repo_dir)
+      rescue Shotgun::Error => e
+        return usage_error(e.message)
+      end
+      refused = lambda do |message, id = opts[:session_id]|
+        usage_error(message)
+        finish(events, id, Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::EXIT_REFUSED,
+                                                           reason: "refused", message: message))
+      end
+      return refused.call("--yolo cannot be combined with --headless") if opts[:yolo] && opts[:headless]
+
+      begin
+        plan = Shotgun::Plan.for(repo_dir, args, egress: opts[:egress], agent: opts[:agent],
+                                                 session_id: opts[:session_id])
+      rescue Shotgun::Error => e
+        return refused.call(e.message)
+      end
+      if (outcome = approve(plan, yolo: opts[:yolo], headless: opts[:headless]))
+        return finish(events, plan.record["id"], outcome)
+      end
+
       plan.summary.each { |line| puts line }
-      launch_plan(plan)
+      launch_plan(plan, events)
+    end
+
+    # Emits the "exit" event.
+    # @return [Integer] the exit record's exit_code
+    def self.finish(events, id, outcome)
+      events.emit("exit", {"session_id" => id}.merge(outcome))
+      outcome["exit_code"]
     end
 
     # Asks the user to approve what .pi-sandbox requests and a widened
     # detected profile (see Approval.check). Headless never asks: it prints the
     # request, then one JSON line (see ApprovalRequired#to_json_line), and
     # returns the dedicated exit code.
-    # @return [Integer, nil] nil to go ahead; otherwise the exit status (after
+    # @return [Hash, nil] nil to go ahead; otherwise the exit record (after
     #   saying why): 75 headless-needs-approval, 2 declined or unaskable
     def self.approve(plan, yolo:, headless: false)
       Shotgun::Approval.check(plan.request, change: plan.profile_change, yolo: yolo, headless: headless)
@@ -104,10 +129,12 @@ module Shotgun
       e.lines.each { |line| warn "  #{line}" }
       warn "shotgun: #{e.message}"
       warn e.to_json_line
-      Shotgun::ApprovalRequired::EXIT_CODE
+      Shotgun::Lifecycle.exit_record(code: Shotgun::ApprovalRequired::EXIT_CODE, reason: "approval_required",
+                                     message: e.message)
+                        .merge("approval" => e.reason, "requests" => e.lines)
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"
-      2
+      Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::EXIT_REFUSED, reason: "refused", message: e.message)
     end
 
     def self.detect(argv)
@@ -137,38 +164,109 @@ module Shotgun
       0
     end
 
-    def self.plan_for(repo_dir, args, egress: false, agent: nil)
-      # Planning is podman-free by construction: the containerfile snapshot is
-      # hashed and contract-checked with file reads only, so SHOTGUN_NO_LAUNCH
-      # needs no special plan path — the dry run skips podman entirely in
-      # launch_plan, while approval checks (above) still apply.
-      Shotgun::Plan.for(repo_dir, args, egress: egress, agent: agent)
-    rescue Shotgun::Error => e
-      usage_error(e.message)
-      nil
-    end
-
-    # Launches the planned sandbox: resolves the image, writes git mode's
-    # session record, then runs the agent under a git-topology review.
+    # Launches the planned sandbox: resolves the image, writes the session
+    # record, then runs the agent under a git-topology review.
     # SHOTGUN_NO_LAUNCH stays a no-podman dry run: no pull, no build, no
     # egress proxy, no launch. The session record is written after the build
     # (and under SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must
-    # know about every session volume a launch could have put commits in.
-    # @return [Integer] the agent's exit status, 3 on a Shotgun::Error
-    def self.launch_plan(plan)
-      argv = resolve_image(plan)
-      with_egress(plan, argv) do |argv|
-        if (record = plan.session)
-          # claim creates the record exclusively; a clashing id is redrawn, and
-          # the argv planned under the old one follows it
-          claimed = Shotgun::Session.claim(Shotgun::Session.dir(record["repo"]), record)
-          argv = Shotgun::Session.swap_id(argv, record["id"], claimed["id"]) unless claimed["id"] == record["id"]
-        end
-        run_with_topology_review(plan, argv)
+    # know about every session volume a launch could have put commits in,
+    # and `shotgun stop` about every container. The record names the
+    # container and the launcher's pid before podman runs; a "launch" event
+    # carries the same fields, "started" the container id once podman has
+    # created it, and "exit" the exit record, also kept as <id>.exit.
+    # @return [Integer] the agent's exit status, 2 when a --session-id is
+    #   taken, 3 on a Shotgun::Error (Lifecycle's table)
+    def self.launch_plan(plan, events = Shotgun::Lifecycle::Events.new(nil))
+      id = plan.record["id"]
+      begin
+        argv = resolve_image(plan)
+        container = Shotgun::Runner.container_name
+        dir = Shotgun::Session.dir(plan.repo_dir)
+        record = plan.record.merge(Shotgun::Lifecycle.launch_fields(plan, container: container))
+        # claim creates the record exclusively; a clashing generated id is
+        # redrawn, and the argv planned under the old one follows it
+        claimed = Shotgun::Session.claim(dir, record, redraw: !plan.session_id_given)
+      rescue Shotgun::Session::Taken => e
+        warn "shotgun: #{e.message}"
+        return finish(events, id, Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::EXIT_REFUSED,
+                                                                  reason: "refused", message: e.message))
+      rescue Shotgun::Error => e
+        warn "shotgun: #{e.message}"
+        return finish(events, id, launch_failed(e))
       end
+      argv = Shotgun::Session.swap_id(argv, id, claimed["id"]) unless claimed["id"] == id
+      id = claimed["id"]
+      events.emit("launch", {"session_id" => id}.merge(claimed))
+      outcome = run_session(plan, argv, claimed, dir, events)
+      Shotgun::Lifecycle.write_exit(dir, id, outcome)
+      finish(events, id, outcome)
+    end
+
+    # @return [Hash] the exit record of a launch that failed (exit 3)
+    def self.launch_failed(error)
+      Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::EXIT_LAUNCH_FAILED, reason: "launch_failed",
+                                     message: error.message)
+    end
+
+    # Brings up egress, then runs the container unless a `shotgun stop|kill`
+    # came first. The exit record is written as soon as the container ends,
+    # before the proxy is removed, so `shotgun sessions` says "ended" at once.
+    # @return [Hash] the exit record
+    def self.run_session(plan, argv, record, dir, events)
+      id = record["id"]
+      outcome = nil
+      Dir.mktmpdir("shotgun-cid") do |tmp|
+        with_egress(plan, argv) do |argv|
+          if (mode = Shotgun::Lifecycle.stop_request(dir, id))
+            outcome = Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::STOP_CODES.fetch(mode),
+                                                     reason: mode == "kill" ? "killed" : "stopped")
+            next
+          end
+
+          outcome = attended_run(plan, argv, record, dir, events, File.join(tmp, "cid"))
+          Shotgun::Lifecycle.write_exit(dir, id, outcome)
+        end
+      end
+      outcome
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"
-      3
+      outcome || launch_failed(e)
+    end
+
+    # Runs the container, emitting "started" with its id once podman has
+    # created it (podman writes the --cidfile then), and classifies the end.
+    # @return [Hash] the exit record
+    def self.attended_run(plan, argv, record, dir, events, cidfile)
+      id = record["id"]
+      return Shotgun::Lifecycle.exit_record(code: run_with_topology_review(plan, argv), reason: "dry_run") if ENV["SHOTGUN_NO_LAUNCH"]
+
+      read_cid = -> { (File.read(cidfile).strip if File.size?(cidfile)) }
+      started = false
+      emit_started = lambda do |cid|
+        started = true
+        events.emit("started", "session_id" => id, "container" => record["container"], "container_id" => cid)
+      end
+      done = false
+      watcher = events.enabled? ? Thread.new do
+        until done
+          (cid = read_cid.call) ? (break emit_started.call(cid)) : sleep(0.05)
+        end
+      end : nil
+      info = {}
+      begin
+        status = run_with_topology_review(plan, argv, name: record["container"], cidfile: cidfile, info: info)
+      ensure
+        done = true
+        watcher&.join
+      end
+      cid = read_cid.call
+      emit_started.call(cid) if cid && !started && events.enabled?
+      reason, code = Shotgun::Lifecycle.classify(status, stop: Shotgun::Lifecycle.stop_request(dir, id),
+                                                         interrupted: info[:interrupted])
+      Shotgun::Lifecycle.exit_record(code: code, reason: reason,
+                                     agent_status: (status unless reason == "launch_failed"),
+                                     message: ("podman run exited #{status}" if reason == "launch_failed"),
+                                     container_id: cid)
     end
 
     # Runs the block with the egress proxy up and its address pinned into
@@ -227,10 +325,10 @@ module Shotgun
     # metadata right before the agent starts, and name whatever is new or
     # redirected once it has ended. The container runs attached with --rm,
     # so every session ends here, unless this process itself is killed.
-    def self.run_with_topology_review(plan, argv)
+    def self.run_with_topology_review(plan, argv, **runner)
       before = Shotgun::GitTopology.snapshot(plan.repo_dir) unless plan.session || ENV["SHOTGUN_NO_LAUNCH"]
       begin
-        Shotgun::Runner.run(argv)
+        Shotgun::Runner.run(argv, **runner)
       ensure
         if before
           Shotgun::GitTopology.warning_lines(Shotgun::GitTopology.review(plan.repo_dir, before))
@@ -453,8 +551,9 @@ module Shotgun
 
     # One usage line, shared by --help and every usage error, so the two can
     # never drift apart.
-    USAGE = "shotgun [--yolo|--headless] [--egress] [--agent <name>] <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
-            "shotgun run [--yolo|--headless] [--egress] [--agent <name>] <repo> [--] [args…] | shotgun deliver [<repo>] | " \
+    LAUNCH_FLAGS = "[--yolo|--headless] [--egress] [--agent <name>] [--session-id <id>] [--events <path>]"
+    USAGE = "shotgun #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
+            "shotgun run #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun deliver [<repo>] | " \
             "shotgun clean [<repo>] [--all] | shotgun scaffold [--file <path>]"
 
     # --help/-h/help: prints the usage line (every subcommand with its
@@ -467,6 +566,9 @@ module Shotgun
       puts "usage: #{USAGE}"
       puts "  --egress                  deny network egress except through an allowlist proxy (see docs/profiles.md)"
       puts "  --agent <name>            run #{Shotgun::Agent::BUILTIN.keys.join(", ")} (default: #{Shotgun::Agent::DEFAULT}); forwards only that agent's vetted config"
+      puts "  --session-id <id>         name the session (letters, digits, - and _; refused if taken)"
+      puts "  --events <path>           append JSON lines about the session (launch, started, exit) to path"
+      puts "  exit status: the agent's own; 2 refused, 3 launch failed, 75 headless approval needed (--events tells them apart)"
       puts "  scaffold [--file <path>]  write a starting Containerfile into the current repo and set the containerfile key"
       0
     end

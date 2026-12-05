@@ -8,6 +8,7 @@ require_relative "agent"
 # workspace_volume: git mode's per-session volume (Session.volume); when set,
 #   the repo is bound read-only at /host and this volume is /workspace
 # labels: {key => value} container labels, e.g. {Session::LABEL => id}
+#   (every launch carries its session id; see Session)
 # masks: [Mask::Entry] secret files/dirs in the repo to cover with empty
 #   read-only overlays (Mask.resolve); mask_source: the empty host file they
 #   bind (Paths.mask_source), needed when any entry is a file
@@ -40,8 +41,9 @@ class Shotgun::Launch
   #   other sandboxes; GitDir.guards pass their own (ro/rw, no relabel).
   #   -i always, so piped stdin and its EOF reach the command; -t only when
   #   both stdin and stdout are TTYs (podman refuses a tty on a piped stdin).
+  #   Labels (--label k=v, the session id) follow the workspace mounts.
   #   Git mode (workspace_volume set) swaps the repo bind for
-  #   -v <repo_dir>:/host:ro,z -v <workspace_volume>:/workspace [--label k=v]:
+  #   -v <repo_dir>:/host:ro,z -v <workspace_volume>:/workspace:
   #   nothing of the host repo is writable, and the shared z (not Z) keeps
   #   parallel sessions on one repo from relabeling each other out of it.
   #   Masked secrets (Mask.args) come last, under the repo's mount point —
@@ -60,6 +62,7 @@ class Shotgun::Launch
     args = [
       "podman", "run", *flags, KEEP_ID,
       *workspace_args(repo, launch),
+      *(launch.labels || {}).flat_map { |k, v| ["--label", "#{k}=#{v}"] },
       "-v", "#{launch.state_volume}:/home/dev/.pi",
       *(launch.extra_mounts || []).flat_map { |host, target, opts = "z"| ["-v", "#{host}:#{target}:#{opts}"] },
       *Shotgun::Mask.args(launch.masks || [], root: launch.workspace_volume ? "/host" : "/workspace",
@@ -77,12 +80,11 @@ class Shotgun::Launch
     args
   end
 
-  # @return [Array<String>] the /workspace (and in git mode /host) mounts and labels
+  # @return [Array<String>] the /workspace (and in git mode /host) mounts
   def self.workspace_args(repo, launch)
     return ["-v", "#{repo}:/workspace:z"] unless launch.workspace_volume
 
-    ["-v", "#{repo}:/host:ro,z", "-v", "#{launch.workspace_volume}:/workspace",
-     *(launch.labels || {}).flat_map { |k, v| ["--label", "#{k}=#{v}"] }]
+    ["-v", "#{repo}:/host:ro,z", "-v", "#{launch.workspace_volume}:/workspace"]
   end
 
   # True when the run is interactive (both ends are TTYs)

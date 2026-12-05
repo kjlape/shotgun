@@ -79,4 +79,25 @@ class Shotgun::RunnerTest < Minitest::Test
       assert File.read(log).lines.any? { |l| l.start_with?("stop") }
     end
   end
+
+  def test_a_given_name_and_cidfile_and_the_teardown_flag
+    with_fake_podman do |dir, log, env|
+      File.write("#{log}.stopped", "")
+      cid = File.join(dir, "cid")
+      lib = File.expand_path("../../lib", __dir__)
+      script = "require 'shotgun'; info = {}; " \
+               "code = Shotgun::Runner.run(%w[podman run --rm img], name: 'shotgun-feed', cidfile: #{cid.inspect}, info: info); " \
+               "exit(info[:interrupted] == false ? code : 99)"
+      pid = Process.spawn(env, RbConfig.ruby, "-I", lib, "-e", script, out: File::NULL, err: File::NULL)
+      Process.wait(pid)
+      assert_equal 0, $?.exitstatus
+      run = File.read(log).lines.find { |l| l.start_with?("run") }
+      assert_equal "run --cidfile #{cid} --name shotgun-feed --rm img\n", run
+    end
+  end
+
+  def test_names_container_with_the_given_name
+    assert_equal ["shotgun-feed", ["podman", "run", "--name", "shotgun-feed", "img"]],
+                 Shotgun::Runner.name_container(["podman", "run", "img"], "shotgun-feed")
+  end
 end

@@ -44,9 +44,10 @@ class Shotgun::PlanTest < Minitest::Test
     Dir.mktmpdir do |tmp|
       tmp = File.realpath(tmp)
       with_env("HOME" => File.join(tmp, "home")) do
-        plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
+        plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [], session_id: "s1")
         assert_equal [
           "detected profile: repo",
+          "session: s1",
           "mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace",
           Shotgun::Egress.summary_lines(nil).first,
           "agent state: #{Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))}",
@@ -128,9 +129,9 @@ class Shotgun::PlanTest < Minitest::Test
       repo = File.join(tmp, "repo")
       Dir.mkdir(repo)
       FileUtils.touch File.join(repo, "Gemfile")
-      before = Shotgun::Plan.for(repo, ["echo", "hi"], running: -> { [] })
+      before = Shotgun::Plan.for(repo, ["echo", "hi"], session_id: "same", running: -> { [] })
       File.write File.join(repo, ".pi-sandbox"), "image = \"\"\ncontainerfile = \"\"\n"
-      after = Shotgun::Plan.for(repo, ["echo", "hi"], running: -> { [] })
+      after = Shotgun::Plan.for(repo, ["echo", "hi"], session_id: "same", running: -> { [] })
       assert_equal before.argv, after.argv
       assert_equal before.summary, after.summary
       assert_nil after.image
@@ -287,6 +288,46 @@ class Shotgun::PlanTest < Minitest::Test
         assert_includes plain.summary, "mounting: #{repo} → /workspace"
         assert_includes plain.summary, "read-only: git hooks, config and core.hooksPath dir"
         assert_equal ["echo", "hi"], plain.argv.last(2)
+      end
+    end
+  end
+
+  def test_a_caller_session_id_names_the_volume_branch_and_label
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(repo, ["echo", "hi"], session_id: "job-7")
+        assert_equal "job-7", plan.record["id"]
+        assert_equal "#{Shotgun::Slug.state_volume(repo)}-job-7", plan.session["volume"]
+        assert_equal "shotgun/job-7", plan.session["branch"]
+        assert_includes plan.argv, "shotgun.session=job-7"
+        assert_includes plan.argv, "#{plan.session["volume"]}:/workspace"
+        assert plan.session_id_given
+
+        File.write(File.join(repo, ".pi-sandbox"), "git = false\n")
+        plain = Shotgun::Plan.for(repo, ["echo", "hi"], session_id: "job-8")
+        assert_nil plain.session
+        assert_equal({"id" => "job-8", "repo" => repo, "git" => false}, plain.record.except("started"))
+        assert_includes plain.argv, "shotgun.session=job-8"
+        assert_includes plain.summary, "session: job-8"
+        refute Shotgun::Plan.for(repo, []).session_id_given
+      end
+    end
+  end
+
+  def test_a_malformed_or_taken_session_id_is_refused
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      home = File.join(tmp, "home")
+      with_env("HOME" => home) do
+        err = assert_raises(Shotgun::Error) { Shotgun::Plan.for(repo, [], session_id: "../x") }
+        assert_match(/invalid session id/, err.message)
+        other = File.join(tmp, "other")
+        Shotgun::Session.claim(Shotgun::Session.dir(other), Shotgun::Session.workspace_record(other, id: "dup"))
+        err = assert_raises(Shotgun::Error) { Shotgun::Plan.for(repo, [], session_id: "dup") }
+        assert_match(/session id dup is already in use/, err.message)
       end
     end
   end

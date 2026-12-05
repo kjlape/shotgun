@@ -13,10 +13,12 @@ module Shotgun
       Dir.mktmpdir do |tmp|
         home = File.join(tmp, "home")
         FileUtils.mkdir_p(home)
-        out, err, status = Open3.capture3(no_launch_env.merge("HOME" => home), exe, File.join(FIXTURES, "plain-repo"))
+        out, err, status = Open3.capture3(no_launch_env.merge("HOME" => home), exe, "--session-id", "transcript",
+                                          File.join(FIXTURES, "plain-repo"))
       # runner fails without podman → runtime exit 3, but transcript must be exact first
       assert_equal <<~EXPECTED, out
         detected profile: repo
+        session: transcript
         mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace
         egress: open (unrestricted; --egress or .pi-sandbox [egress] policy = "allowlist" limits it)
         agent state: #{Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))}
