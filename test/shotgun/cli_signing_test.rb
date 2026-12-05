@@ -1,0 +1,134 @@
+require_relative "../test_helper"
+require_relative "../signing_helper"
+require "open3"
+
+module Shotgun
+  # `shotgun signing create|status` through exe/shotgun, under a tmp HOME.
+  class CliSigningTest < Minitest::Test
+    def setup
+      @home = File.realpath(Dir.mktmpdir)
+      @gitconfig = File.join(@home, "gitconfig")
+      File.write(@gitconfig, "")
+      skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
+    end
+
+    def teardown
+      FileUtils.rm_rf(@home)
+    end
+
+    def run_cli(*args)
+      Open3.capture3({"HOME" => @home, "GIT_CONFIG_GLOBAL" => @gitconfig}, exe, "signing", *args)
+    end
+
+    def exe = File.expand_path("../../exe/shotgun", __dir__)
+
+    def create(*extra)
+      run_cli("create", "--name", "Kaleb's agent", "--email", "agent+shotgun@example.com", *extra)
+    end
+
+    def test_create_prints_the_block
+      out, err, st = create
+      assert_equal 0, st.exitstatus, err
+      assert_match(/created agent signing key SHA256:\w{4}….{3}$/, out)
+      assert_match(/identity: Kaleb's agent <agent\+shotgun@example.com>/, out)
+      assert_match(/expires:  \d{4}-\d\d-\d\d \(Shotgun stops using it after this date\)/, out)
+      assert_match(/no passphrase/, out)
+      assert_match(/\*signing\* key/, out)
+      assert_match(/^  ssh-ed25519 \S+ agent\+shotgun@example.com$/, out)
+      assert File.file?(File.join(@home, ".local/share/shotgun/signing/agent_ed25519"))
+    end
+
+    def test_create_accepts_flag_equals_form_and_expires
+      _out, err, st = run_cli("create", "--name=N", "--email=e@x", "--expires=2w")
+      assert_equal 0, st.exitstatus, err
+      assert_equal (Date.today + 14).iso8601, Signing.load(home: @home).expires
+    end
+
+    def test_missing_name_or_email_writes_nothing
+      _o, err, st = run_cli("create", "--email", "e@x")
+      assert_equal 2, st.exitstatus
+      assert_match(/--name/, err)
+      _o, _e, st = run_cli("create", "--name", "N")
+      assert_equal 2, st.exitstatus
+      refute File.exist?(File.join(@home, ".local"))
+    end
+
+    def test_bad_and_past_expires_are_usage_errors
+      ["never", "2020-01-01", "5y"].each do |bad|
+        _o, _e, st = create("--expires", bad)
+        assert_equal 2, st.exitstatus, bad
+      end
+      refute File.exist?(File.join(@home, ".local"))
+      _o, err, st = create("--expires", "0d")
+      assert_equal 0, st.exitstatus, err
+    end
+
+    def test_second_create_names_the_fingerprint_and_remove
+      out, = create
+      fp = out[/SHA256:\w{4}/]
+      _o, err, st = create
+      assert_equal 2, st.exitstatus
+      assert_includes err, Signing.load(home: @home).fingerprint
+      assert_match(/shotgun signing remove/, err)
+      assert fp
+    end
+
+    def test_warns_when_email_matches_global_git_email
+      File.write(@gitconfig, "[user]\n\temail = agent+shotgun@example.com\n")
+      _o, err, st = create
+      assert_equal 0, st.exitstatus
+      assert_match(/warning.*user\.email/, err)
+    end
+
+    def test_no_ssh_keygen_on_path
+      _o, err, st = Open3.capture3({"HOME" => @home, "PATH" => "/nonexistent", "GIT_CONFIG_GLOBAL" => @gitconfig},
+                                   RbConfig.ruby, exe, "signing", "create", "--name", "N", "--email", "e@x")
+      assert_equal 2, st.exitstatus
+      assert_match(/ssh-keygen/, err)
+      refute File.exist?(File.join(@home, ".local"))
+    end
+
+    def test_symlinked_store_is_refused
+      FileUtils.mkdir_p([File.join(@home, ".local/share/shotgun"), File.join(@home, "elsewhere")])
+      File.symlink(File.join(@home, "elsewhere"), File.join(@home, ".local/share/shotgun/signing"))
+      assert_equal 2, create[2].exitstatus
+      assert_equal 2, run_cli("status")[2].exitstatus
+    end
+
+    def test_status_with_a_usable_key
+      create
+      out, _e, st = run_cli("status")
+      assert_equal 0, st.exitstatus
+      assert_includes out, Signing.load(home: @home).fingerprint
+      assert_match(/identity:\s+Kaleb's agent <agent\+shotgun@example.com>/, out)
+      assert_match(/created:/, out)
+      assert_match(/expires:\s+\d{4}-\d\d-\d\d \(30 days left\)/, out)
+      assert_includes out, File.join(@home, ".local/share/shotgun/signing")
+    end
+
+    def test_status_near_expiry_wording
+      create("--expires", "3d")
+      out, _e, st = run_cli("status")
+      assert_equal 0, st.exitstatus
+      assert_match(/\(3 days left\), in 3 days/, out)
+    end
+
+    def test_status_without_a_key_exits_1
+      out, _e, st = run_cli("status")
+      assert_equal 1, st.exitstatus
+      assert_match(/no agent signing key/, out)
+    end
+
+    def test_status_with_an_expired_key_exits_1
+      create
+      SigningHelper.write_expired_key(@home)
+      out, _e, st = run_cli("status")
+      assert_equal 1, st.exitstatus
+      assert_match(/\(expired\)/, out)
+    end
+
+    def test_unknown_subcommand_is_a_usage_error
+      assert_equal 2, run_cli("nope")[2].exitstatus
+    end
+  end
+end

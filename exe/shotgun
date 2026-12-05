@@ -16,6 +16,7 @@ module Shotgun
       when "deliver" then deliver(argv)
       when "clean" then clean(argv)
       when "scaffold" then scaffold(argv)
+      when "signing" then signing(argv)
       when "sessions" then sessions(argv)
       when "stop", "kill" then stop(argv, command)
       when "--help", "-h", "help" then help(argv)
@@ -451,6 +452,84 @@ module Shotgun
       puts "created #{rel}"
       puts "set containerfile = \"#{rel}\" in #{Shotgun::Override::FILENAME}"
       0
+    end
+
+    # signing create|status: the agent signing key (see Signing). Host-only
+    # file work plus ssh-keygen; no prompt, no approval, no podman. --yolo
+    # means nothing here and is dropped, as in deliver and clean.
+    # @return [Integer] create: 0, or 2 on a usage error or refusal; status: 0
+    #   for a usable key, 1 when it is missing or expired, 2 on a refusal
+    def self.signing(argv)
+      argv = argv.reject { |a| a == "--yolo" }
+      case argv.shift
+      when "create" then signing_create(argv)
+      when "status" then signing_status(argv)
+      else usage_error("signing takes create or status")
+      end
+    end
+
+    # create --name <n> --email <e> [--expires <when>]: also --flag=value.
+    def self.signing_create(argv)
+      opts = {}
+      until argv.empty?
+        arg = argv.shift
+        flag, value = arg.split("=", 2)
+        return usage_error("signing create takes --name, --email and --expires") unless %w[--name --email --expires].include?(flag)
+
+        value = argv.shift if value.nil?
+        return usage_error("signing create: #{flag} needs a value") if value.nil? || value.empty?
+
+        opts[flag.delete_prefix("--").to_sym] = value
+      end
+      return usage_error("signing create needs --name") unless opts[:name]
+      return usage_error("signing create needs --email") unless opts[:email]
+
+      today = Date.today
+      begin
+        expires = Shotgun::Signing.parse_expires(opts[:expires] || Shotgun::Signing::DEFAULT_EXPIRES, today: today)
+        warn "shotgun: warning: #{opts[:email]} is also your git user.email; commits from your own identity and the agent's would be indistinguishable" if host_git_email&.casecmp?(opts[:email])
+        key = Shotgun::Signing.create(name: opts[:name], email: opts[:email], expires: expires, today: today)
+      rescue Shotgun::Error => e
+        return usage_error(e.message)
+      end
+      puts "-> created agent signing key #{key.short_fingerprint}"
+      puts "  identity: #{key.identity}"
+      puts "  expires:  #{key.expires} (Shotgun stops using it after this date)"
+      puts "  no passphrase: sessions run unattended, so a passphrase would sit next to the key"
+      puts
+      puts "  register this public key as a *signing* key on your forge:"
+      puts "  #{key.public_key}"
+      0
+    end
+
+    # @return [String, nil] the global git user.email (D24), if any
+    def self.host_git_email
+      out, _err, status = Open3.capture3("git", "config", "--global", "user.email")
+      status.success? && !out.strip.empty? ? out.strip : nil
+    rescue SystemCallError
+      nil
+    end
+
+    def self.signing_status(argv)
+      return usage_error("signing status takes no arguments") unless argv.empty?
+
+      today = Date.today
+      begin
+        key = Shotgun::Signing.load
+      rescue Shotgun::Error => e
+        return usage_error(e.message)
+      end
+      if key.nil?
+        puts "no agent signing key (create one with `shotgun signing create`)"
+        return 1
+      end
+      tail = key.near_expiry?(today) ? ", in #{key.days_left(today)} days" : ""
+      puts "fingerprint: #{key.fingerprint}"
+      puts "identity:    #{key.identity}"
+      puts "created:     #{key.created}"
+      puts "expires:     #{key.expires_text(today)}#{tail}"
+      puts "store:       #{Shotgun::Signing.dir}"
+      key.expired?(today) ? 1 : 0
     end
 
     # deliver [<repo>] [--clean]: lands every ended, undelivered git-mode
@@ -935,6 +1014,7 @@ module Shotgun
             "shotgun run #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun deliver [<repo>] [--clean] | " \
             "shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | " \
             "shotgun scaffold [--file <path>] | " \
+            "shotgun signing create --name <n> --email <e> [--expires <when>] | shotgun signing status | " \
             "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id>"
 
     # --help/-h/help: prints the usage line (every subcommand with its
@@ -956,6 +1036,7 @@ module Shotgun
       puts "  clean …                   remove ended sessions' leftovers: delivered volumes, records, egress and state leftovers (--everywhere: also image tags)"
       puts "  deliver --clean           remove the volumes of the sessions just delivered"
       puts "  exit status: the agent's own; 2 refused, 3 launch failed, 75 headless approval needed (--events tells them apart)"
+      puts "  signing create|status     make the agent signing key (--name, --email, [--expires 30d|4w|YYYY-MM-DD]) or show it; exit 1 from status when it is missing or expired"
       puts "  scaffold [--file <path>]  write a starting Containerfile into the current repo and set the containerfile key"
       0
     end
