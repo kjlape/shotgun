@@ -1,12 +1,14 @@
 # Architecture
 
-Shotgun turns a repo directory into one `podman run …` command, then execs it. Almost everything is pure functions that build argv arrays. Only `Runner`, `GitTopology` (it reads the workspace's git metadata), `Approval` (it prompts and writes a file), `Images` (podman pull/build for a `.pi-sandbox` image/containerfile), `GitDir.guards` (it creates missing hooks/config), the `Session` store and `Deliver` (host git and podman, for `shotgun deliver`) touch the outside world.
+Shotgun turns a repo directory into one `podman run …` command, then execs it. Almost everything is pure functions that build argv arrays. Only `Runner`, `GitTopology` (it reads the workspace's git metadata), `Approval` (it prompts and writes a file), `Images` (podman pull/build for a `.pi-sandbox` image/containerfile), `GitDir.guards` (it creates missing hooks/config), the `Session` store, `Lifecycle` (exit and stop files next to the records, `podman ps|stop|kill`, the `--events` file) and `Deliver` (host git and podman, for `shotgun deliver`) touch the outside world.
 
 ## Launch pipeline
 
 `exe/shotgun` (the `Shotgun::CLI` module lives there, not in `lib/`) parses args and calls `Plan.for(repo, args)`. `Plan.for` in `lib/shotgun/plan.rb` is the whole pipeline in order:
 
 ```
+Session.validate_id!     a --session-id: charset/length, then refused when
+  / taken?               any session (any repo) has it; else Session.id
 Scan.repo_facts          repo files → RepoFacts (has_compose_file, has_gui_markers)
 Paths.validate_repo      refuse /, $HOME, home ancestors, protected paths
 GitTopology.verify!      refuse a commondir redirect in the repo's git dir
@@ -37,13 +39,34 @@ Paths.mask_source        the vetted empty file overlays bind (only when a
                          file is masked)
 GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
   (git = true: GitDir.mount under /host, read-only; no guards;
-   Session id/record, GitDir.head/identity, Session.setup_command)
-→ Launch / ComposeLaunch / GUILaunch  build argv for the profile
+   Session.new_record, GitDir.head/identity, Session.setup_command;
+   otherwise Session.workspace_record)
+→ Launch / ComposeLaunch / GUILaunch  build argv for the profile (every
+                            one labelled shotgun.session=<id>)
+→ Lifecycle.mounts        what argv mounts, for the record and events
 → summary lines           (+ Session.pending_counts notice: ended, undelivered
                             sessions, held-back ones listed apart; silent when podman can't be asked)
 ```
 
-The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt — for the `.pi-sandbox` request and for a detected profile wider than the one the repo last launched with, `Plan#profile_change`), prints the summary, and — unless `SHOTGUN_NO_LAUNCH` — pulls a named `image` (`Images.ensure_pulled`) or builds the granted `containerfile` (`Images.build`: it rechecks the approved bytes immediately before podman runs and feeds podman a private 0600 copy of them, so bytes approved are bytes built, then verifies the built image's user, uid/gid, workdir and entrypoint by its immutable ID — `Images.verify` — and the launch argv runs that ID in place of the tag), with the egress allowlist on, creates the internal network and starts the proxy (`Egress.start`, which first sweeps leftovers of killed launches) and pins the proxy's address into argv, writes git mode's session record, and calls `Runner.run(argv)`; the proxy and network are removed in an `ensure` afterwards (`Egress.stop`, which also prints the hosts the proxy refused). Outside git mode it takes a `GitTopology.snapshot` of the workspace's git metadata right before `Runner.run` and, once the session ends, prints `GitTopology.warning_lines` for anything new, changed or redirected (`GitTopology.review`). A built tag is never pulled; the dry run (`SHOTGUN_NO_LAUNCH=1`) skips the pull/build entirely while keeping the approval check. `shotgun --help`/`-h`/`help` prints the usage line and exits 0; there is no `--plan` flag.
+The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt — for the `.pi-sandbox` request and for a detected profile wider than the one the repo last launched with, `Plan#profile_change`), prints the summary, and — unless `SHOTGUN_NO_LAUNCH` — pulls a named `image` (`Images.ensure_pulled`) or builds the granted `containerfile` (`Images.build`: it rechecks the approved bytes immediately before podman runs and feeds podman a private 0600 copy of them, so bytes approved are bytes built, then verifies the built image's user, uid/gid, workdir and entrypoint by its immutable ID — `Images.verify` — and the launch argv runs that ID in place of the tag), with the egress allowlist on, creates the internal network and starts the proxy (`Egress.start`, which first sweeps leftovers of killed launches) and pins the proxy's address into argv, writes the session record (every launch; see below), and calls `Runner.run(argv)`; the proxy and network are removed in an `ensure` afterwards (`Egress.stop`, which also prints the hosts the proxy refused). Outside git mode it takes a `GitTopology.snapshot` of the workspace's git metadata right before `Runner.run` and, once the session ends, prints `GitTopology.warning_lines` for anything new, changed or redirected (`GitTopology.review`). A built tag is never pulled; the dry run (`SHOTGUN_NO_LAUNCH=1`) skips the pull/build entirely while keeping the approval check. `shotgun --help`/`-h`/`help` prints the usage line and exits 0; there is no `--plan` flag.
+
+## Session lifecycle (`--session-id`, `--events`, `sessions`, `stop`, `kill`)
+
+Every launch is a session. After approval and the image build, `CLI.launch_plan` picks the container name (`Runner.container_name`), merges `Lifecycle.launch_fields` (profile, agent, image, container, launcher pid, egress, masked count, mounts) into the plan's record and claims it with `Session.claim`: first a symlink `~/.config/shotgun/sessions/ids/<id>` (atomic, so an id is unique across repos and `stop <id>` finds it without a scan), then `<repo slug>/<id>.json`. A generated id that clashes is redrawn; a `--session-id` is refused (`Session::Taken`, exit 2). The record is written once; deliver alone later adds `delivered`/`held_back` to git-mode records. `Session.all` (deliver, clean, the launch notice) skips workspace records (`"git" => false`); `Session.records`/`records_everywhere` list both.
+
+```
+launch_plan       resolve_image → claim → "launch" event
+run_session       with_egress { <id>.stop present? → "stopped"/"killed", no
+                  container; else attended_run } → <id>.exit (first writer
+                  wins) → "exit" event
+attended_run      Runner.run(name:, cidfile:) with a watcher thread that emits
+                  "started" once podman writes the cidfile;
+                  Lifecycle.classify(status, stop request, interrupted)
+```
+
+`Lifecycle::Events` writes the `--events` file (JSON lines, flushed, thread-safe; refused inside the repo). Exit statuses: the agent's own, passed through, or 2 refused, 3 launch failed (podman run's 125 included), 75 approval required; the exit record's `reason` (`agent_exited`, `stopped`, `killed`, `interrupted`, `approval_required`, `refused`, `launch_failed`, `dry_run`) tells an agent's 2 from Shotgun's.
+
+State is never written as "running": `Lifecycle.state` derives it from podman (the label), the `.exit` file and the launcher's pid (`running`, `starting`, `ended`, `delivered`, `unknown`). `shotgun stop|kill <id>` (`CLI.stop`) writes `<id>.stop` first (a launcher that hasn't started its container won't), signals the labelled containers (`podman stop --time 5` or `podman kill --signal KILL`), and waits for the launcher's exit record; when the launcher is gone it removes the egress proxy and network itself (`Egress.stop`) and writes the exit record with no status.
 
 ## Delivery (`shotgun deliver`)
 
@@ -85,7 +108,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 
 | File | Responsibility | Edit when… |
 |---|---|---|
-| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), `--agent`, exit codes (2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
+| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `sessions`, `stop`, `kill`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), `--agent`, `--session-id`, `--events`, exit codes (the agent's own, or 2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
 | `lib/shotgun.rb` | require list | adding a module |
 | `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
@@ -105,8 +128,9 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/launch.rb` | base `repo` argv: keep-id userns, `/workspace`, state volume, secret overlays (`/host` in git mode), `-i`/`-t` | changing base mounts or flags |
 | `lib/shotgun/compose_launch.rb` | nested-engine argv: uid/gid maps, fuse, tun, seccomp, `DOCKER_HOST`; `gui_compose_args` | nested Podman issues |
 | `lib/shotgun/gui_launch.rb` | Wayland socket and optional X11 passthrough | GUI profile issues |
-| `lib/shotgun/runner.rb` | spawns podman on the inherited TTY with a generated `--name shotgun-<hex>`; on SIGHUP/SIGTERM, or if podman dies from a signal, runs `podman stop` on that name so a closed terminal leaves no orphan (SIGKILL of shotgun cannot be caught); `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
-| `lib/shotgun/session.rb` | git mode (`git = true`): session ids, branch and volume names, host-side records under `~/.config/shotgun/sessions/`, pending/running sessions, the pre-agent clone script | changing git-mode sessions or delivery inputs |
+| `lib/shotgun/runner.rb` | spawns podman on the inherited TTY (no other descriptors) with `--name shotgun-<hex>` (picked by the CLI for the record) and an optional `--cidfile`; on SIGHUP/SIGTERM, or if podman dies from a signal, runs `podman stop` on that name so a closed terminal leaves no orphan (SIGKILL of shotgun cannot be caught); `SHOTGUN_NO_LAUNCH` test hook | process and signal handling |
+| `lib/shotgun/session.rb` | every launch's session id (`validate_id!` for `--session-id`), host-side records under `~/.config/shotgun/sessions/` and their `ids/` index (`claim`, `find`, `taken?`); git mode's branch and volume names, pending/running sessions, the pre-agent clone script | changing sessions or delivery inputs |
+| `lib/shotgun/lifecycle.rb` | the machine-readable lifecycle: `Events` (`--events`), `launch_fields`, `mounts`, exit codes and `classify`, `.exit`/`.stop` files, `state`, container lookup and `signal` for stop/kill | changing what a supervisor sees or can do |
 | `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, per-session preflight (`Problem`, `held_back_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, output lines | changing how agent commits reach the host |
 | `lib/shotgun/workspace_status.rb` | read-only uncommitted-work check of a session clone through a disposable trusted git dir, under `podman unshare` | changing what counts as uncommitted work |
 | `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
@@ -128,7 +152,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 ## Invariants (don't break these)
 
 - The only read/write host mounts are the repo (`/workspace`, shared SELinux label `:z`), the named state volume (`/home/dev/.pi`), and `~/.dotdir` paths the user approved. An agent's writable home (`/home/dev/.claude`, `/home/dev/.codex`) is a tmpfs, not a host path, and is gone when the session ends.
-- In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes the session record after approval and before launch.
+- In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes every launch's session record after approval and before launch.
 - Host git reads a session volume only after `Deliver.check_clone`, and in exactly two ways: `WorkspaceStatus` reads Git-visible workspace state through a trusted, configuration-isolated temp git dir (inside `podman unshare`, writing only its own temp files), and `git fetch` uses it as upload-pack's source (`--strict`). Everything written into the host repo is written by the host user; delivery creates branches with an empty old value, so it never moves an existing one, and no session volume is mounted anywhere new.
 - No host container socket, ever. Compose talks only to the nested engine.
 - Under the egress allowlist the sandbox's only network is its internal one (no gateway, no DNS server), set in `Launch`'s base argv so every profile and every nested container inherits it. The proxy container gets no mounts, no host sockets and no `$HOME`; only `--egress` (host-side) or `.pi-sandbox` turn it on, and `.pi-sandbox` hosts beyond the built-in list under `--egress` go through `Approval`.

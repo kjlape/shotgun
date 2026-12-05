@@ -673,6 +673,18 @@ if a terminal is attached, and never defaults to yes:
   adds beyond it need an earlier interactive yes (see [Network
   egress](#network-egress)).
 
+### Supervising sessions
+
+Every launch is a session with an id (`--session-id <id>`, or generated),
+recorded under `~/.config/shotgun/sessions/`, a protected path no sandbox can
+reach, and carried as the container's `shotgun.session` label. `--events
+<path>` writes JSON lines about the launch to a file the host names (refused
+inside the repo, where the agent could forge them); `shotgun sessions` lists
+sessions and `shotgun stop|kill <id>` ends one. These only observe or end a
+session: none of them widens what a sandbox can reach, and the sandbox has no
+way to call them (no Shotgun store, no podman socket). See the README's
+Supervising Sessions for the event fields and exit statuses.
+
 ### Detected profile changes
 
 Detection reads files in the writable `/workspace` too, so the agent can

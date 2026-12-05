@@ -12,10 +12,11 @@ A Ruby CLI that launches an LLM coding agent (e.g. Pi) inside a **rootless Podma
 6. [Safe Leverage Patterns](#safe-leverage-patterns)
 7. [Git Mode (Optional)](#git-mode)
 8. [Customizing via `.pi-sandbox`](#customizing-via-.pisandbox)
-9. [Integration & Testing](#integration--testing)
-10. [Architecture](#architecture)
-11. [Known Limitations](#known-limitations)
-12. [Contributing](#contributing)
+9. [Supervising Sessions](#supervising-sessions)
+10. [Integration & Testing](#integration--testing)
+11. [Architecture](#architecture)
+12. [Known Limitations](#known-limitations)
+13. [Contributing](#contributing)
 
 ---
 
@@ -139,6 +140,11 @@ bundle exec exe/shotgun path/to/repo rake db:migrate
 # Run Claude Code or Codex instead of pi (signed in via read-only credentials):
 bundle exec exe/shotgun --agent claude path/to/repo
 bundle exec exe/shotgun --headless --agent codex path/to/repo -- codex exec --sandbox workspace-write "fix the build"
+
+# Unattended, with an id of your own and a JSON event stream (see Supervising Sessions):
+bundle exec exe/shotgun --headless --session-id run-42 --events /tmp/run-42.jsonl path/to/repo
+bundle exec exe/shotgun sessions --json
+bundle exec exe/shotgun stop run-42
 
 # Launch without asking for approvals (use with caution):
 bundle exec exe/shotgun --yolo path/to/repo
@@ -411,6 +417,34 @@ Only the chosen agent's vetted files are forwarded, read-only: Claude Code's `~/
 
 ---
 
+## Supervising Sessions
+
+Every launch is a session with an id, whether or not git mode is on. The summary prints it (`session: <id>`, or the private-clone line in git mode), the container carries it as the `shotgun.session` label, and its record lives in `~/.config/shotgun/sessions/` (a protected path the sandbox never sees). A supervisor can start, watch, list and end sessions without scraping text:
+
+```bash
+shotgun --headless --session-id run-42 --events /run/runner/run-42.jsonl path/to/repo -- claude -p "fix the spec"
+shotgun sessions [path/to/repo] [--json]   # running, starting, ended, delivered (or unknown when podman can't be asked)
+shotgun stop run-42                        # SIGTERM, then SIGKILL after 5s
+shotgun kill run-42                        # SIGKILL now
+```
+
+- **`--session-id <id>`**: 1-64 letters, digits, `-` or `_`, starting with a letter or digit. It names the session record, the container label and, in git mode, the session volume (`shotgun-<repo>-<hash>-<id>`) and branch (`shotgun/<id>`). An id any earlier session already used, in any repo, is refused (exit 2). Without it Shotgun generates one (`20261205-084215-k3f9`).
+- **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `egress` {`enabled`, `source`, `network`, `hosts`}, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
+- **`shotgun stop|kill <id>`** works on a session started by any shotgun process, including one whose launcher was killed. It ends the session the way a normal exit does: the container (run with `--rm`) goes, and the egress proxy and network are removed; the session volume stays for `deliver`. A stop that arrives before the container starts keeps it from starting. Stopping already-ended sessions exits 0.
+
+Exit statuses of a launch:
+
+| Status | Reason (`exit` event) | Meaning |
+|---|---|---|
+| the agent's | `agent_exited`, `stopped`, `killed`, `interrupted` | The agent ran; its status passes through (128+signal when it was signalled) |
+| 2 | `refused` | Usage error, a refused path or setting, a declined approval, or a taken session id |
+| 3 | `launch_failed` | Podman missing or failing (pull, build, egress proxy, `podman run` itself exiting 125), or the record couldn't be written |
+| 75 | `approval_required` | `--headless` and something needs a person's approval (the event also carries `approval` and `requests`) |
+
+An agent can exit 2, 3 or 75 itself, so a supervisor that must tell them apart reads the `reason` (from `--events`, or the `exit` field of `shotgun sessions --json`), not the status alone. Under `SHOTGUN_NO_LAUNCH` the reason is `dry_run`.
+
+---
+
 ## Integration & Testing
 
 ### Running Tests
@@ -483,7 +517,7 @@ Launch / ComposeLaunch / GUILaunch
 
 | File | Responsibility |
 |---|---|
-| `exe/shotgun` | CLI dispatch, detection, launching, delivery |
+| `exe/shotgun` | CLI dispatch, detection, launching, delivery, `sessions`/`stop`/`kill` |
 | `lib/shotgun/plan.rb` | Pipeline orchestration and summary text |
 | `lib/shotgun/scan.rb` | Detection heuristics |
 | `lib/shotgun/profile.rb` | Profile definitions and detection mapping |
@@ -492,6 +526,8 @@ Launch / ComposeLaunch / GUILaunch
 | `lib/shotgun/agent.rb` | Built-in agents (pi, Claude Code, Codex): command, session-only home, env, egress hosts |
 | `lib/shotgun/harness.rb` | Per-agent config forward lists (audit comments inside) |
 | `lib/shotgun/egress.rb` | Egress allowlist, sandbox network flags, proxy lifecycle |
+| `lib/shotgun/session.rb` | Session ids, records and their index under `~/.config/shotgun/sessions/` |
+| `lib/shotgun/lifecycle.rb` | `--events` stream, exit records and reasons, session states, stop/kill |
 | `lib/shotgun/launch.rb` | Base `repo` podman argv |
 | `lib/shotgun/compose_launch.rb` | Nested-engine argv |
 | `lib/shotgun/gui_launch.rb` | Wayland socket extras |
@@ -513,6 +549,7 @@ Launch / ComposeLaunch / GUILaunch
 7. **Secret masking is decided at launch:** a secret file created during the session is not masked, and a host program that saves a masked file by renaming a new file over it (many editors do) exposes the new content for the rest of the session. Only the working tree is masked: anything ever committed stays readable through git.
 8. **Network egress is unbounded by default:** unless you pass `--egress` or set `[egress] policy = "allowlist"` in `.pi-sandbox`, the sandbox can reach anything the host network can, so anything the agent reads it can send anywhere. Under the policy, allowed hosts that accept data (a model API, GitHub with a token) are still channels, only ports 443 and 80 are offered, and a policy set only in `.pi-sandbox` can be turned off by the agent for the next launch; use `--egress` when it must hold.
 9. **Agent credentials are read-only and readable:** a forwarded token can't be refreshed and saved by the agent (it may refresh in memory, or fail when it expires; with providers that rotate refresh tokens a sandbox refresh can sign the host's copy out), and anything in the sandbox can read it. A key-holding proxy is not built.
+10. **Session records accumulate:** every launch (dry runs too) leaves a small record under `~/.config/shotgun/sessions/`, and its id stays taken; nothing prunes them yet. A launcher killed with SIGKILL writes no exit record, so `shotgun sessions` shows its session as ended with no exit until `shotgun stop` records one.
 
 ---
 
