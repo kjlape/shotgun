@@ -424,7 +424,7 @@ Only the chosen agent's vetted files are forwarded, read-only: Claude Code's `~/
 Every launch is a session with an id, whether or not git mode is on. The summary prints it (`session: <id>`, or the private-clone line in git mode), the container carries it as the `shotgun.session` label, and its record lives in `~/.config/shotgun/sessions/` (a protected path the sandbox never sees). A supervisor can start, watch, list and end sessions without scraping text:
 
 ```bash
-shotgun --headless --session-id run-42 --events /run/runner/run-42.jsonl path/to/repo -- claude -p "fix the spec"
+shotgun --headless --allow-profiles repo --session-id run-42 --events /run/runner/run-42.jsonl path/to/repo -- claude -p "fix the spec"
 shotgun sessions [path/to/repo] [--json]   # running, starting, ended, delivered (or unknown when podman can't be asked)
 shotgun stop run-42                        # SIGTERM, then SIGKILL after 5s
 shotgun kill run-42                        # SIGKILL now
@@ -432,6 +432,7 @@ shotgun kill run-42                        # SIGKILL now
 
 - **`--session-id <id>`**: 1-64 letters, digits, `-` or `_`, starting with a letter or digit. It names the session record, the container label and, in git mode, the session volume (`shotgun-<repo>-<hash>-<id>`) and branch (`shotgun/<id>`). An id any earlier session already used, in any repo, is refused (exit 2). Without it Shotgun generates one (`20261205-084215-k3f9`).
 - **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `egress` {`enabled`, `source`, `network`, `hosts`}, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container), `state` (see [Agent state](#agent-state-working-blocked-idle)) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
+- **`--allow-profiles <p,…>`**: refuse the launch (exit 2, `refusal: "profile_not_allowed"` on the `exit` event) unless its resolved profile, detected or pinned by `.pi-sandbox`, is one of these. Only restricts; repeating it intersects. Unattended agents: `--headless --allow-profiles repo`.
 - **`shotgun stop|kill <id>`** works on a session started by any shotgun process, including one whose launcher was killed. It ends the session the way a normal exit does: the container (run with `--rm`) goes, and the egress proxy and network are removed; the session volume stays for `deliver`. A stop that arrives before the container starts keeps it from starting. Stopping already-ended sessions exits 0.
 
 Exit statuses of a launch:
@@ -439,7 +440,7 @@ Exit statuses of a launch:
 | Status | Reason (`exit` event) | Meaning |
 |---|---|---|
 | the agent's | `agent_exited`, `stopped`, `killed`, `interrupted` | The agent ran; its status passes through (128+signal when it was signalled) |
-| 2 | `refused` | Usage error, a refused path or setting, a declined approval, or a taken session id |
+| 2 | `refused` | Usage error, a refused path or setting, a declined approval, a taken session id, or a profile outside `--allow-profiles` |
 | 3 | `launch_failed` | Podman missing or failing (pull, build, egress proxy, `podman run` itself exiting 125), or the record couldn't be written |
 | 75 | `approval_required` | `--headless` and something needs a person's approval (the event also carries `approval` and `requests`) |
 
@@ -496,6 +497,9 @@ Profile.detect
 Override.resolve
   │
   │ → pinned profile wins over detection
+Profile.restrict!
+  │
+  │ → refuse a profile outside --allow-profiles
 Paths.expand_and_validate
   │
   │ → vet .pi-sandbox paths

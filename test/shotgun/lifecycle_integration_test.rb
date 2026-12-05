@@ -76,6 +76,17 @@ class Shotgun::LifecycleIntegrationTest < Minitest::Test
     refute podman_ok("container", "exists", launch["container"])
   end
 
+  def test_a_launch_outside_allow_profiles_creates_no_container
+    File.write(File.join(@repo, "compose.yml"), "services: {}\n")
+    _out, err, status = Open3.capture3(env, exe, "--headless", "--allow-profiles", "repo", "--session-id", @id,
+                                       "--events", @events, @repo, "--", "true")
+    assert_equal 2, status.exitstatus, err
+    assert_equal "profile_not_allowed", events.last["refusal"]
+    out, = Open3.capture3("podman", "ps", "-a", "-q", "--filter", "label=shotgun.session=#{@id}")
+    assert_empty out.strip, "no container was created"
+    refute podman_ok("volume", "exists", Shotgun::Slug.state_volume(@repo)), "no state volume was created"
+  end
+
   private
 
   def start_session

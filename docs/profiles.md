@@ -672,6 +672,17 @@ if a terminal is attached, and never defaults to yes:
   (`shotgun --headless --egress <repo>`); hosts the repo's `.pi-sandbox`
   adds beyond it need an earlier interactive yes (see [Network
   egress](#network-egress)).
+- `--allow-profiles <p,…>` refuses the launch (exit 2) unless the
+  resolved profile, detected or pinned by `.pi-sandbox`, is one of those
+  listed. It only restricts: repeating it intersects the lists, and nothing
+  else changes. A marker file the agent adds (a `compose.yml`, a `.desktop`
+  file) or a `profile` pin can't take an unattended launch to `compose` or
+  `gui` past it. For unattended agents, pass `--headless --allow-profiles
+  repo` (or `repo,compose` if the repo needs nested containers); without it
+  a headless launch resolves any profile, as before. The refusal comes
+  before any prompt, build, record or container; with `--events`, its `exit`
+  event carries `refusal: "profile_not_allowed"`, `profile` and
+  `allowed_profiles`.
 
 ### Supervising sessions
 

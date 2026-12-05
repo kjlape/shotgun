@@ -26,9 +26,12 @@ require_relative "error"
 #   of redrawing)
 # state: the agent-state channel is on (StateBroker): argv mounts the
 #   session's state dir, which the CLI creates right before launch
+# allowed_profiles: --allow-profiles' set (Profile.allowed), nil when the
+#   caller gave none; the resolved profile is in it (Plan.for refuses
+#   otherwise)
 Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image, :containerfile,
                   :repo_dir, :profile_change, :egress, :agent, :masked, :mounts, :session_id_given,
-                  :state, keyword_init: true)
+                  :state, :allowed_profiles, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
@@ -97,6 +100,10 @@ class Shotgun::Plan
   # the CLI creates it after the record is claimed.
   # @param session_id [String, nil] --session-id's value; nil: generated
   # @param state [Boolean] turn the agent-state channel on
+  # @param allow_profiles [Array<String>, nil] a supervisor's
+  #   --allow-profiles (Profile.allowed); the resolved profile, detected or
+  #   pinned by .pi-sandbox, must be in it, checked right after resolution so
+  #   nothing is asked, approved or mounted for a refused launch
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
   # @return [Plan]
@@ -104,8 +111,10 @@ class Shotgun::Plan
   #   redirect GitTopology.verify! refuses, or a
   #   Containerfile that escapes the repo, can't be read, or breaks the image
   #   contract, or a --session-id that is malformed or taken
+  # @raise [Shotgun::Profile::NotAllowed] when the resolved profile is outside
+  #   allow_profiles
   def self.for(repo_dir, args, egress: false, agent: nil, session_id: nil, state: false,
-               running: -> { Shotgun::Session.running_ids })
+               allow_profiles: nil, running: -> { Shotgun::Session.running_ids })
     Shotgun::Agent.fetch(agent) if agent # a bad flag fails before anything is read
     if session_id
       Shotgun::Session.validate_id!(session_id)
@@ -117,6 +126,7 @@ class Shotgun::Plan
     override = Shotgun::Override.load(repo_dir)
     detected = Shotgun::Profile.detect(facts)
     profile, raw_paths = Shotgun::Override.resolve(detected, override)
+    Shotgun::Profile.restrict!(profile, allow_profiles, why: profile_origin(profile, detected, override, facts))
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
     abs = File.expand_path(repo_dir)
     Shotgun::GitTopology.verify!(abs)
@@ -202,6 +212,7 @@ class Shotgun::Plan
     pending, held_back = Shotgun::Session.pending_counts(Shotgun::Session.dir(abs), running: running)
     summary = [
       "detected profile: #{profile}",
+      *(["allowed profiles: #{allow_profiles.join(", ")} (--allow-profiles)"] if allow_profiles),
       *([image_line] if image_line),
       *(["agent: #{spec.name} (#{agent_source})"] if agent_source),
       *([pending_notice(pending)] if pending > 0),
@@ -234,8 +245,19 @@ class Shotgun::Plan
              masked: masks.masked.map { |e| e.dir ? "#{e.rel}/" : e.rel },
              mounts: Shotgun::Lifecycle.mounts(argv, image: image || Shotgun::Launch::DEFAULT_IMAGE,
                                                      source: mask_source),
-             session_id_given: !session_id.nil?, state: state)
+             session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles)
   end
+
+  # Where a resolved profile came from, for a refusal message.
+  # @return [String] ".pi-sandbox pins it", "detected from compose.yml", ...
+  def self.profile_origin(profile, detected, override, facts)
+    return "#{Shotgun::Override::FILENAME} pins it" if override.profile && override.profile != detected
+
+    markers = [*(Array(facts.compose_markers) if Shotgun::Profile::GRANTS.fetch(profile).include?(:nested_engine)),
+               *(Array(facts.gui_markers) if Shotgun::Profile::GRANTS.fetch(profile).include?(:wayland))]
+    markers.empty? ? "detected" : "detected from #{markers.join(", ")}"
+  end
+  private_class_method :profile_origin
 
   # A hint only: launch never delivers or prompts because of it.
   # @param count [Integer] > 0  @return [String]

@@ -58,7 +58,8 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 - Phase 4: D1 done ([pitch](pitches/byo-cli-coding-agent.md), [slices](slices/byo-cli-coding-agent/)): `--agent claude|codex` or an approval-gated `.pi-sandbox` `agent` runs Claude Code or Codex instead of pi, with only that agent's named credential/config files forwarded read-only into a session-only home; both are pinned in the default image, and their hosts are allowed under `--egress`.
 - Phase 5a: D4's lifecycle half done ([machine-readable-session-lifecycle.md](enhancements/archive/machine-readable-session-lifecycle.md)): every launch is a session with an id (`--session-id`, or generated) in its record, label, and git mode's volume and branch; `--events <path>` writes `launch`/`started`/`exit` JSON lines; exit statuses are the agent's own or 2 refused / 3 launch failed / 75 approval required, told apart by the exit `reason`; `shotgun sessions [--json]` lists states and `shotgun stop|kill <id>` ends a session from any shotgun process, cleaning up its egress proxy and network.
 - Phase 5b: D4's broker half done ([pitch](pitches/herdr-state-broker.md), [slices](slices/herdr-state-broker/)): with `--events` or from a herdr pane, the agent reports `working`/`blocked`/`idle` through a per-session write-only FIFO; the launcher emits `state` events and reports to herdr for its own pane (herdr's socket never enters the sandbox). Claude Code, Codex and pi are wired through session-only hooks or an extension; Shotgun's approval prompt reads as `blocked`.
-- Next: D7–D10.
+- Phase 6: D10 done ([unattended-profile-restriction.md](enhancements/archive/unattended-profile-restriction.md)): `--allow-profiles <p,…>` refuses (exit 2, `refusal: "profile_not_allowed"` on the `exit` event) a launch whose detected or pinned profile is outside the supervisor's set; only restricts.
+- Next: D7–D9.
 
 ---
 
@@ -89,7 +90,6 @@ Fixed bugs are in `bugs/archive/`.
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
 - [session-volume-cleanup](enhancements/session-volume-cleanup.md): P2, prune ended sessions' volumes
 - [resource-limits](enhancements/resource-limits.md): P3, per-launch CPU/memory/pids/disk caps
-- [unattended-profile-restriction](enhancements/unattended-profile-restriction.md): P3, caller can forbid profiles in unattended launches
 
 ---
 

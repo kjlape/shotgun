@@ -295,6 +295,50 @@ module Shotgun
       assert_nil events.last["agent_exit_status"]
     end
 
+    def test_allow_profiles_refuses_a_detected_profile_outside_the_set_before_anything_runs
+      File.write(File.join(@repo, "compose.yml"), "services: {}\n")
+      _out, err, status = Open3.capture3(env, exe, "--headless", "--allow-profiles", "repo", "--session-id", "job-9",
+                                         "--events", @events, @repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/shotgun: profile compose \(detected from compose.yml\) is not allowed by --allow-profiles repo/, err)
+      assert_equal %w[exit], events.map { |e| e["event"] }
+      ended = events.last
+      assert_equal "refused", ended["reason"]
+      assert_equal "profile_not_allowed", ended["refusal"]
+      assert_equal "compose", ended["profile"]
+      assert_equal %w[repo], ended["allowed_profiles"]
+      assert_equal "job-9", ended["session_id"]
+      refute File.exist?(File.join(@fake, "log")) && File.read(File.join(@fake, "log")).include?("run "), "podman never ran"
+      assert_empty Shotgun::Session.records(Shotgun::Session.dir(@repo, home: @home)), "no session record"
+    end
+
+    def test_allow_profiles_refuses_a_pinned_profile_and_cannot_be_widened_by_a_second_flag
+      File.write(File.join(@repo, ".pi-sandbox"), "profile = \"compose\"\n")
+      _out, err, status = Open3.capture3(env, exe, "--allow-profiles=repo", "--allow-profiles", "repo,compose",
+                                         "--events", @events, @repo)
+      assert_equal 2, status.exitstatus, err
+      assert_match(/profile compose \(\.pi-sandbox pins it\) is not allowed by --allow-profiles repo;/, err)
+      assert_equal "profile_not_allowed", events.last["refusal"]
+    end
+
+    def test_allow_profiles_lets_an_allowed_profile_launch_and_reports_the_set
+      File.write(File.join(@repo, "compose.yml"), "services: {}\n")
+      out, err, status = Open3.capture3(env("SHOTGUN_NO_LAUNCH" => "1"), exe, "--yolo", "--allow-profiles", "repo,compose",
+                                        "--events", @events, @repo, "true")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/^allowed profiles: repo, compose \(--allow-profiles\)$/, out)
+      assert_equal %w[repo compose], events.first["allowed_profiles"]
+      assert_equal "compose", events.first["profile"]
+    end
+
+    def test_allow_profiles_refuses_an_unknown_profile_name
+      _out, err, status = Open3.capture3(env, exe, "--allow-profiles", "repo,docker", "--events", @events, @repo)
+      assert_equal 2, status.exitstatus
+      assert_match(/unknown profile "docker"/, err)
+      assert_equal "refused", events.last["reason"]
+      assert_nil events.last["refusal"]
+    end
+
     private
 
     def env(extra = {})

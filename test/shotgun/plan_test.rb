@@ -543,6 +543,33 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  def test_allow_profiles_refuses_a_detected_profile_outside_the_set
+    error = assert_raises(Shotgun::Profile::NotAllowed) do
+      Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), [], allow_profiles: %w[repo])
+    end
+    assert_equal "compose", error.profile
+    assert_match(/profile compose \(detected from docker-compose.yml\) is not allowed/, error.message)
+  end
+
+  def test_allow_profiles_refuses_a_pinned_profile_outside_the_set
+    error = assert_raises(Shotgun::Profile::NotAllowed) do
+      Shotgun::Plan.for(File.join(FIXTURES, "pinned-repo"), [], allow_profiles: %w[repo gui])
+    end
+    assert_match(/profile compose \(\.pi-sandbox pins it\)/, error.message)
+  end
+
+  def test_allow_profiles_refuses_gui_and_passes_an_allowed_profile
+    with_env("WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+      assert_raises(Shotgun::Profile::NotAllowed) do
+        Shotgun::Plan.for(File.join(FIXTURES, "gui-repo"), [], allow_profiles: %w[repo compose])
+      end
+    end
+    plan = Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), [], allow_profiles: %w[repo compose])
+    assert_equal "compose", plan.profile
+    assert_equal %w[repo compose], plan.allowed_profiles
+    assert_includes plan.summary, "allowed profiles: repo, compose (--allow-profiles)"
+  end
+
   private
 
   # A copy of the override_git fixture as a git repo with one commit.
