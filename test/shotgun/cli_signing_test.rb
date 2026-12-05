@@ -235,8 +235,11 @@ module Shotgun
 
     def test_remove_without_podman_warns_and_still_removes_the_store
       create
-      keygen = File.dirname(`command -v ssh-keygen`.strip)
-      out, err, st = remove_with(keygen)
+      only = File.join(@home, "only-keygen")
+      FileUtils.mkdir_p(only)
+      real = ENV.fetch("PATH").split(File::PATH_SEPARATOR).map { |d| File.join(d, "ssh-keygen") }.find { |f| File.executable?(f) }
+      File.symlink(real, File.join(only, "ssh-keygen"))
+      out, err, st = remove_with(only)
       assert_equal 0, st.exitstatus, err
       assert_match(/podman is not available/, err)
       assert_match(/removed agent signing key/, out)

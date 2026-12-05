@@ -517,10 +517,14 @@ module Shotgun
       today = Date.today
       begin
         expires = Shotgun::Signing.parse_expires(opts[:expires] || Shotgun::Signing::DEFAULT_EXPIRES, today: today)
+      rescue Shotgun::Error => e
+        return usage_error(e.message)
+      end
+      begin
         warn "shotgun: warning: #{opts[:email]} is also your git user.email; commits from your own identity and the agent's would be indistinguishable" if host_git_email&.casecmp?(opts[:email])
         key = Shotgun::Signing.create(name: opts[:name], email: opts[:email], expires: expires, today: today)
       rescue Shotgun::Error => e
-        return usage_error(e.message)
+        return signing_store_error(e)
       end
       puts "-> created agent signing key #{key.short_fingerprint}"
       puts "  identity: #{key.identity}"
@@ -547,7 +551,7 @@ module Shotgun
       begin
         key = Shotgun::Signing.load
       rescue Shotgun::Error => e
-        return usage_error(e.message)
+        return signing_store_error(e)
       end
       if key.nil?
         puts "no agent signing key (create one with `shotgun signing create`)"
@@ -584,7 +588,7 @@ module Shotgun
         end
         Shotgun::Signing.remove
       rescue Shotgun::Error => e
-        return usage_error(e.message)
+        return signing_store_error(e)
       end
       swept = signing_sweep_secrets
       if key == :malformed
@@ -639,6 +643,12 @@ module Shotgun
     end
 
     # y/N on stderr, like Clean.confirm; only asks on a terminal.
+    # A key-store problem is not a usage mistake: the message alone, exit 2.
+    def self.signing_store_error(error)
+      warn "shotgun: #{error.message}"
+      2
+    end
+
     def self.signing_confirm(question, input: $stdin, output: $stderr)
       return false unless input.tty?
 
