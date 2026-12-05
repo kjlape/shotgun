@@ -53,6 +53,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 - Every launch is a session: `--session-id`, `--events` JSON lines (`launch`, `started`, `state`, `exit`), stable exit codes with a reason, `shotgun sessions [--json]`, `shotgun stop|kill <id>`
 - Agent state (`working`/`blocked`/`idle`) reported through a per-session write-only channel to `state` events and the launching herdr pane; Claude Code, Codex and pi report by themselves
 - `--allow-profiles <p,…>` refuses a launch whose profile is outside the supervisor's set
+- `--git` (git mode) and `--profile <name>` (a profile no wider than the detected one) from the host, without approval: a fresh worktree whose `.pi-sandbox` asks only for those launches headless (branch `supervisor-narrowing-flags`)
 - Memory, CPU and pids limits on every sandbox by default; host flags set any value, `.pi-sandbox` `[limits]` only lowers
 - `shotgun clean` and `shotgun deliver --clean` remove ended sessions' volumes, records and leftovers
 - `shotgun scaffold` hints an app stack (a Rails app's Ruby base, native-gem deps, Chromium, Postgres and Redis) and the other agents; [docs/services.md](docs/services.md) covers running an app's services in the image versus with compose
@@ -98,6 +99,8 @@ Fixed bugs are in `bugs/archive/`.
 ---
 
 ## Open enhancements (tracked in `enhancements/`)
+
+- [containerfile-approval-per-worktree](enhancements/containerfile-approval-per-worktree.md): a repo's `containerfile` approval is per path, so each fresh worktree asks again (headless: exit 75); roadmap D14
 
 - [unattended-app-readiness-roadmap](enhancements/unattended-app-readiness-roadmap.md): index, decisions and priority order for running unattended app work in Shotgun (Shotgun's side complete; the runner's wiring, the app's image and D12 remain outside this repo)
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration

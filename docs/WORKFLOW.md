@@ -14,7 +14,7 @@
 
 ```sh
 exe/shotgun detect <repo> [--paths]      # print the detected profile (and whitelisted paths)
-exe/shotgun [--yolo|--headless] [--egress] [--agent pi|claude|codex] <repo> [--] [cmd…]  # launch (default: the agent); --egress: allowlist egress
+exe/shotgun [--yolo|--headless] [--egress] [--git] [--profile <p>] [--agent pi|claude|codex] <repo> [--] [cmd…]  # launch (default: the agent); --egress: allowlist egress; --git/--profile: narrow without approval
 SHOTGUN_NO_LAUNCH=1 exe/shotgun <repo> sh # print summary + "would run: podman …" on stderr, no launch
 exe/shotgun deliver [<repo>] [--clean]    # land ended git-mode sessions as shotgun/<id> branches (--clean: then remove their volumes)
 exe/shotgun clean [<repo>|--session <id>|--everywhere] [--dry-run] [--yes] [--json]  # remove ended sessions' leftovers

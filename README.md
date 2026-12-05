@@ -271,6 +271,8 @@ When you need the agent to commit and you want those commits on your host repo:
 
 # 2. Launch — the repo will prompt for git mode approval
 bundle exec exe/shotgun path/to/repo
+#    (or ask for git mode yourself, no approval, fine with --headless:
+#     bundle exec exe/shotgun --git path/to/repo)
 
 # 3. Inside the sandbox, the agent can commit freely.
 #    Edits go to /workspace (a session volume), not /host.
@@ -455,14 +457,18 @@ Every launch is a session with an id, whether or not git mode is on. The summary
 
 ```bash
 shotgun --headless --allow-profiles repo --session-id run-42 --events /run/runner/run-42.jsonl path/to/repo -- claude -p "fix the spec"
+shotgun --headless --git --profile repo --session-id run-43 path/to/run-worktree   # git mode on the repo profile, no approval
 shotgun sessions [path/to/repo] [--json]   # running, starting, ended, delivered (or unknown when podman can't be asked)
 shotgun stop run-42                        # SIGTERM, then SIGKILL after 5s
 shotgun kill run-42                        # SIGKILL now
 ```
 
 - **`--session-id <id>`**: 1-64 letters, digits, `-` or `_`, starting with a letter or digit. It names the session record, the container label and, in git mode, the session volume (`shotgun-<repo>-<hash>-<id>`) and branch (`shotgun/<id>`). An id any earlier session already used, in any repo, is refused (exit 2). Without it Shotgun generates one (`20261205-084215-k3f9`).
-- **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `egress` {`enabled`, `source`, `network`, `hosts`}, `limits` {`memory`, `memory_bytes`, `cpus`, `pids` (null = unlimited), `sources`, `capped`}, `allowed_profiles`, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container), `state` (see [Agent state](#agent-state-working-blocked-idle)) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
-- **`--allow-profiles <p,…>`**: refuse the launch (exit 2, `refusal: "profile_not_allowed"` on the `exit` event) unless its resolved profile, detected or pinned by `.pi-sandbox`, is one of these. Only restricts; repeating it intersects. Unattended agents: `--headless --allow-profiles repo`.
+- **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `detected_profile`, `profile_source` (`detected`, `.pi-sandbox` or `--profile`), `git_source` (`.pi-sandbox`, `--git` or null), `egress` {`enabled`, `source`, `network`, `hosts`}, `limits` {`memory`, `memory_bytes`, `cpus`, `pids` (null = unlimited), `sources`, `capped`}, `allowed_profiles`, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container), `state` (see [Agent state](#agent-state-working-blocked-idle)) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
+- **`--allow-profiles <p,…>`**: refuse the launch (exit 2, `refusal: "profile_not_allowed"` on the `exit` event) unless its resolved profile, detected, pinned by `.pi-sandbox` or by `--profile`, is one of these. Only restricts; repeating it intersects. Unattended agents: `--headless --allow-profiles repo`.
+- **`--git`**: git mode from the host (your checkout read-only at `/host`, the agent commits in a private clone that `shotgun deliver` lands). It only narrows, so it needs no approval and works with `--headless`; like `.pi-sandbox`'s `git = true` it is refused (exit 2, `refusal: "git_needs_repo_profile"`) on any profile but `repo`.
+- **`--profile <name>`**: pin a profile no wider than the detected one (`compose` → `repo`, `gui-compose` → `gui`, `compose` or `repo`, `gui` → `repo`). It wins over a `.pi-sandbox` pin and needs no approval; a wider one is refused (exit 2, `refusal: "profile_widening"`), never approved. Widening stays a `.pi-sandbox` pin plus your yes.
+- A per-run worktree is a new path, so no approval names it. When `--git` and `--profile` cover everything its `.pi-sandbox` asks for (`git = true`, a narrowing `profile` pin), a headless launch needs none; anything else it asks for (paths, `unmask`, egress hosts, `agent`, `containerfile`) still needs an earlier yes for that path. The summary shows `profile: repo (--profile; detected: compose)` and `git mode: on (--git)`; the record and `launch` event carry `detected_profile`, `profile_source` and `git_source`.
 - **`shotgun clean --session <id> --yes`** (or `shotgun deliver --clean`) removes a finished session's leftovers without a prompt; see [`shotgun clean`](#shotgun-clean). `--json` reports what was removed.
 - **`shotgun stop|kill <id>`** works on a session started by any shotgun process, including one whose launcher was killed. It ends the session the way a normal exit does: the container (run with `--rm`) goes, and the egress proxy and network are removed; the session volume stays for `deliver`. A stop that arrives before the container starts keeps it from starting. If the launcher is still alive but hasn't recorded the end within 15 seconds, `stop` reports the request as pending and leaves the cleanup and exit record to the launcher. Stopping already-ended sessions exits 0.
 
@@ -471,7 +477,7 @@ Exit statuses of a launch:
 | Status | Reason (`exit` event) | Meaning |
 |---|---|---|
 | the agent's | `agent_exited`, `stopped`, `killed`, `interrupted` | The agent ran; its status passes through (128+signal when it was signalled) |
-| 2 | `refused` | Usage error, a refused path or setting, a declined approval, a taken session id, or a profile outside `--allow-profiles` |
+| 2 | `refused` | Usage error, a refused path or setting, a declined approval, a taken session id, a profile outside `--allow-profiles`, a widening `--profile`, or git mode off the `repo` profile (the last three add a `refusal` token) |
 | 3 | `launch_failed` | Podman missing or failing (pull, build, egress proxy, `podman run` itself exiting 125), or the record couldn't be written |
 | 75 | `approval_required` | `--headless` and something needs a person's approval (the event also carries `approval` and `requests`) |
 

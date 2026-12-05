@@ -84,7 +84,12 @@ the vetted list below) and cannot exec against a host container engine.
 
 A repo can ask for git mode in `.pi-sandbox` (`git = true`). Like a profile
 pin, it needs your one-time approval before launch, and it is refused on any
-profile but `repo`. In git mode the sandbox is laid out differently:
+profile but `repo`. The host can ask for the same with `--git`: git mode
+only narrows what the sandbox can do to your checkout, so the flag needs no
+approval, works with `--headless` and covers a `.pi-sandbox` `git = true`;
+it is refused on any profile but `repo` too (exit 2, `refusal:
+"git_needs_repo_profile"` on the `exit` event, as for `git = true`). In git
+mode the sandbox is laid out differently:
 
 - **`/host` is your checkout, read-only.** The working tree and its git data
   (and a linked worktree's common git dir) are all read-only, so the agent
@@ -438,6 +443,11 @@ re-prompts with a `+`/`-` diff of the change, and declining builds nothing
 (the launch exits 2). With no terminal to ask on, a changed containerfile
 refuses the launch instead of building unreviewed instructions.
 
+The approval and the image tag are per repo path. A new linked worktree of
+the same repo is a new path: it asks again (a headless launch exits 75), and
+its build gets a tag of its own, though podman's layer cache makes the build
+itself cheap when the recipe and the files it copies are unchanged.
+
 The build context is the repo root, so the recipe can `COPY` repo files. The
 digest the approval covers is the Containerfile's bytes only: files the
 recipe `COPY`s and whatever its `RUN` commands download are **not** covered —
@@ -681,7 +691,7 @@ paths = ["tmp/", "~/.bundle"]
 
 `.pi-sandbox` sits in the writable `/workspace`, so the agent can edit it. Any
 request beyond the auto-detected default (a pinned profile that differs from
-detection, or a `~/...` path, which mounts read/write) needs your approval
+detection, unless the host's `--profile` decides the profile, or a `~/...` path, which mounts read/write) needs your approval
 before launch, as does an `unmask` pattern (see [Secret files in the
 repo](#secret-files-in-the-repo)) and, under `--egress`, an `[egress]` host
 beyond the built-in list (see [Network egress](#network-egress)) and an
@@ -735,7 +745,33 @@ if a terminal is attached, and never defaults to yes:
   a headless launch resolves any profile, as before. The refusal comes
   before any prompt, build, record or container; with `--events`, its `exit`
   event carries `refusal: "profile_not_allowed"`, `profile` and
-  `allowed_profiles`.
+  `allowed_profiles`. It is checked against the final profile, so it also
+  covers a `--profile` pin.
+- `--git` turns git mode on (see [`repo` with `git = true`](#repo-with-git--true)).
+  It only narrows, so it needs no approval and combines with `--headless`.
+- `--profile <name>` pins the profile, and `--profile` only narrows: the
+  named profile may not gain a grant the **detected** profile lacks (the
+  nested engine or the Wayland socket). So `compose` and `gui` may drop to
+  `repo`, `gui-compose` to `gui`, `compose` or `repo`, and any profile may
+  name itself; `repo` to anything, or `compose` to `gui` and back, is
+  refused (exit 2, `refusal: "profile_widening"`, `profile` and
+  `detected_profile` on the `exit` event), never approved. It wins over a
+  `.pi-sandbox` `profile` pin, which then asks for nothing; a pin wider than
+  detection stays out of the flag's reach, because widening is a
+  `.pi-sandbox` pin plus your yes. A narrowing it causes is not recorded as
+  the repo's launched profile (see [Detected profile
+  changes](#detected-profile-changes)).
+- A supervisor that runs each job in a fresh linked worktree has a new path
+  every time, and approvals are per path. When `--git` and `--profile`
+  cover everything the worktree's `.pi-sandbox` asks for (`git = true`, a
+  narrowing `profile` pin), the headless launch needs no approval. Anything
+  else it asks for (`~/` paths, `unmask`, egress hosts beyond `--egress`, an
+  `agent` without `--agent`, a `containerfile`) still needs an earlier yes
+  for that path, so it exits 75. An approval saved at a wider profile still
+  covers the same request at the narrower profile `--profile` picks. The
+  summary shows `profile: repo (--profile; detected: compose)` and `git
+  mode: on (--git)`; the session record and the `launch` event carry
+  `detected_profile`, `profile_source` and `git_source`.
 
 ### Supervising sessions
 
@@ -828,7 +864,11 @@ and compares the resolved profile against it on every launch:
   compose.yml`), and asks `[y/N]`. A yes records the new profile; anything
   else refuses to launch (exit 2). With no terminal it refuses; `--yolo`
   launches without asking and records nothing.
-- **Narrower profile:** recorded without asking.
+- **Narrower profile:** recorded without asking, except a narrowing a
+  host's `--profile` causes: that is the launch's choice, not the repo's
+  new baseline, so nothing is recorded and a later plain launch isn't asked
+  about widening back. A widening against the recorded profile still asks
+  under `--profile`.
 
 When `.pi-sandbox` also has a request to approve, a widening change is shown
 inside that one request prompt (`profile since the last launch: repo →

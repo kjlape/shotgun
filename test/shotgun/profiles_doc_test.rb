@@ -95,4 +95,15 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/\*\*A read-only token can't be refreshed and saved by the agent\.\*\*/, doc)
     assert_match(/\*\*The forwarded credential is readable by everything in the sandbox\.\*\*/, doc)
   end
+
+  # The supervisor flags must say they only narrow, need no approval, and
+  # where widening still goes.
+  def test_headless_section_documents_the_narrowing_flags
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    assert_match(/`--profile` only narrows/, doc)
+    assert_match(/refusal: "profile_widening"/, doc)
+    assert_match(/flag needs no\s+approval, works with `--headless`/, doc)
+    assert_match(/refusal:\s+"git_needs_repo_profile"/, doc)
+    assert_match(/still needs an earlier yes\s+for that path/, doc)
+  end
 end
