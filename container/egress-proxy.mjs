@@ -15,7 +15,11 @@
 // Two request forms, both limited to ports 80 and 443:
 //   CONNECT host:port          a TLS tunnel (https); the proxy never sees
 //                              inside it, so the check is on the CONNECT host
-//   GET http://host/path ...   plain http, forwarded with Connection: close
+//   GET http://host/path ...   plain http: one request per connection,
+//                              sent with the URL's Host and Connection:
+//                              close; a mismatched Host header or a chunked
+//                              body is refused, and anything the client
+//                              pipelines after the request is dropped
 // The proxy resolves names itself, so the sandbox needs no DNS at all. A name
 // that resolves to loopback, link-local, multicast, an unspecified address or
 // one of the proxy's own subnets is refused: an allowlisted name must not
@@ -106,7 +110,7 @@ function refuse(client, status, why, what) {
   );
 }
 
-function splice(client, upstream) {
+function guard(client, upstream) {
   for (const s of [client, upstream]) {
     s.setTimeout(IDLE_TIMEOUT_MS, () => s.destroy());
     s.on("error", () => {
@@ -114,8 +118,51 @@ function splice(client, upstream) {
       upstream.destroy();
     });
   }
+}
+
+function splice(client, upstream) {
+  guard(client, upstream);
   client.pipe(upstream);
   upstream.pipe(client);
+}
+
+// Plain http: forwards the checked request's body (length bytes, some
+// already read with the head) and nothing after it. A client's next
+// pipelined request would otherwise go to this upstream unchecked, with
+// whatever Host it names; what follows the body is read and dropped.
+function forwardOne(client, upstream, rest, length) {
+  guard(client, upstream);
+  let remaining = length;
+  const take = (chunk) => {
+    if (remaining <= 0) return;
+    const part = chunk.subarray(0, remaining);
+    remaining -= part.length;
+    upstream.write(part);
+  };
+  take(rest);
+  client.on("data", take);
+  client.on("end", () => {
+    if (remaining > 0) upstream.end();
+  });
+  upstream.pipe(client);
+  client.resume();
+}
+
+// The value of the request's Content-Length: 0 when there is none, null
+// when it is malformed or given twice with different values.
+function contentLength(headers) {
+  const values = headers.filter((l) => /^content-length\s*:/i.test(l)).map((l) => l.slice(l.indexOf(":") + 1).trim());
+  if (values.length === 0) return 0;
+  if (!values.every((v) => /^\d{1,15}$/.test(v) && v === values[0])) return null;
+  return Number(values[0]);
+}
+
+// Whether a Host header names the URL's host: the same name, and the same
+// port once http's default 80 is filled in.
+function sameHost(header, url) {
+  const value = header.slice(header.indexOf(":") + 1).trim().toLowerCase();
+  const m = value.match(/^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/);
+  return !!m && normalize(m[1]) === normalize(url.hostname) && Number(m[2] || 80) === Number(url.port || 80);
 }
 
 function handle(client, head, rest) {
@@ -125,14 +172,13 @@ function handle(client, head, rest) {
     return refuse(client, "400 Bad Request", "malformed request line", JSON.stringify(lines[0].slice(0, 80)));
   }
 
-  let host, port;
+  let host, port, url, headers, length;
   if (method === "CONNECT") {
     const m = target.match(/^(\[[^\]]+\]|[^:]+):(\d+)$/);
     if (!m) return refuse(client, "400 Bad Request", "malformed CONNECT target", target);
     host = normalize(m[1]);
     port = Number(m[2]);
   } else {
-    let url;
     try {
       url = new URL(target);
     } catch {
@@ -141,6 +187,22 @@ function handle(client, head, rest) {
     if (url.protocol !== "http:") return refuse(client, "400 Bad Request", "only http:// is forwarded; use CONNECT", url.protocol);
     host = normalize(url.hostname);
     port = Number(url.port || 80);
+    // the check is on the URL's host, so the upstream must see that host:
+    // a Host header naming another site behind the same address (domain
+    // fronting) is refused, and the one sent is always the URL's
+    const what = `${host}:${port}`;
+    headers = lines.slice(1).filter((l) => l);
+    if (headers.some((l) => /^host\s*:/i.test(l) && !sameHost(l, url))) {
+      return refuse(client, "400 Bad Request", "Host header does not match the URL", what);
+    }
+    // only a body whose end the proxy can see without parsing it, so it can
+    // stop at the end of this one request
+    if (headers.some((l) => /^transfer-encoding\s*:/i.test(l))) {
+      return refuse(client, "411 Length Required", "chunked request bodies are not forwarded over http; use https", what);
+    }
+    length = contentLength(headers);
+    if (length === null) return refuse(client, "400 Bad Request", "malformed Content-Length", what);
+    headers = headers.filter((l) => !/^(host|proxy-[^:]*|connection|keep-alive)\s*:/i.test(l));
   }
 
   const what = `${host}:${port}`;
@@ -158,17 +220,13 @@ function handle(client, head, rest) {
       console.log(`allow ${method === "CONNECT" ? "CONNECT" : method} ${what}`);
       if (method === "CONNECT") {
         client.write(`${version} 200 Connection Established\r\n\r\n`);
+        if (rest.length) upstream.write(rest);
+        splice(client, upstream);
       } else {
-        const url = new URL(target);
-        const headers = lines
-          .slice(1)
-          .filter((l) => l && !/^(proxy-[^:]*|connection|keep-alive)\s*:/i.test(l));
-        if (!headers.some((l) => /^host\s*:/i.test(l))) headers.unshift(`Host: ${url.host}`);
-        headers.push("Connection: close");
-        upstream.write(`${method} ${url.pathname}${url.search} ${version}\r\n${headers.join("\r\n")}\r\n\r\n`);
+        const head = [`Host: ${url.host}`, ...headers, "Connection: close"];
+        upstream.write(`${method} ${url.pathname}${url.search} ${version}\r\n${head.join("\r\n")}\r\n\r\n`);
+        forwardOne(client, upstream, rest, length);
       }
-      if (rest.length) upstream.write(rest);
-      splice(client, upstream);
     });
   });
 }

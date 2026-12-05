@@ -355,6 +355,10 @@ image, so that image must be built from a current `container/`.
   ports.
 - Tools that ignore proxy variables fail rather than leak; some need
   configuring to use the proxy.
+- Plain `http://` goes one request per connection, to the host its URL
+  names: a `Host` header naming another host is refused (no reaching a
+  different site behind an allowed address), as is a chunked request body,
+  and anything pipelined after the request is dropped.
 
 **Guarantee:** under the policy, the sandbox and every container nested in
 it can open connections only to the allowed hosts, on 443 and 80, through
