@@ -410,9 +410,7 @@ class Shotgun::Deliver
   # git reports a commit it can't verify as unsigned-or-bad without failing
   # when the program is missing, so check for it up front.
   def self.executable?(program)
-    return File.executable?(program) if program.include?(File::SEPARATOR)
-
-    ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).any? { |d| File.file?(File.join(d, program)) && File.executable?(File.join(d, program)) }
+    Shotgun::Signing.runnable?(program)
   end
 
   # @param commits [Integer]  @param signatures [Hash, Symbol, nil]

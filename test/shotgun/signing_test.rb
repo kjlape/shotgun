@@ -103,6 +103,23 @@ module Shotgun
       assert_raises(Shotgun::Error) { S.load(home: @home) }
     end
 
+    def test_runnable_finds_files_not_directories
+      Dir.mktmpdir do |d|
+        FileUtils.mkdir(File.join(d, "adir"))
+        File.write(File.join(d, "tool"), "#!/bin/sh\n")
+        File.chmod(0o755, File.join(d, "tool"))
+        old = ENV["PATH"]
+        ENV["PATH"] = d
+        assert S.runnable?("tool")
+        assert S.runnable?(File.join(d, "tool"))
+        refute S.runnable?("adir")
+        refute S.runnable?(File.join(d, "adir"))
+        refute S.runnable?("missing")
+      ensure
+        ENV["PATH"] = old
+      end
+    end
+
     def test_remove_deletes_files_and_the_empty_dir
       skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
       SigningHelper.with_signing_key(@home)

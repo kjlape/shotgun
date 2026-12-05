@@ -194,15 +194,18 @@ module Shotgun
     end
     private_class_method :refuse_symlinks!
 
+    # The one PATH lookup (also Deliver's): a path with a "/" is checked as
+    # given, a bare name is searched in $PATH. A directory is not runnable.
+    # @param cmd [String]
+    # @return [Boolean]
     def self.runnable?(cmd)
-      return File.executable?(cmd) && !File.directory?(cmd) if cmd.include?("/")
+      return executable_file?(cmd) if cmd.include?("/")
 
-      ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).any? do |d|
-        path = File.join(d, cmd)
-        File.executable?(path) && !File.directory?(path)
-      end
+      ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).any? { |d| executable_file?(File.join(d, cmd)) }
     end
-    private_class_method :runnable?
+
+    def self.executable_file?(path) = File.executable?(path) && !File.directory?(path)
+    private_class_method :executable_file?
 
     def self.run!(*argv)
       out, err, status = Open3.capture3(*argv)
