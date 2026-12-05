@@ -59,6 +59,7 @@ module Shotgun
       assert_includes err, "-v #{state_dir("s-1")}:/opt/shotgun/state:ro,z"
       assert_includes err, "-e SHOTGUN_STATE\\=/opt/shotgun/state/shotgun-state"
       assert_match(/^agent status reports: on/, out)
+      assert_match(%r{localhost/shotgun-agent:latest pi -e /opt/shotgun/state/pi-state.ts$}, err)
       refute File.exist?(state_dir("s-1")), "a dry run creates nothing"
     end
 
@@ -68,6 +69,7 @@ module Shotgun
       refute_includes err, "/opt/shotgun/state"
       refute_includes err, "SHOTGUN_STATE"
       refute_match(/agent status reports/, out)
+      assert_match(%r{localhost/shotgun-agent:latest$}, err, "pi runs the image's CMD, untouched")
     end
 
     def test_reported_states_become_state_events_before_exit

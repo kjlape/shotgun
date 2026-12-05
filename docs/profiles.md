@@ -723,6 +723,14 @@ that directory, never from the host's hook configuration:
   copy, so they run without a review prompt. The records are recorded from
   the image's pinned Codex (`bin/record-codex-hook-trust`); a different
   Codex in a custom image may ask to review them or skip them.
+- **pi:** `pi` gets `-e /opt/shotgun/state/pi-state.ts`, a small extension:
+  a new session reports `idle`, a run `working` until pi settles, and
+  `blocked` while another extension holds pi's in-process `herdr:blocked`
+  event (pi itself has no approval prompts). With no command in a custom
+  image, whose default command is unknown, pi reports nothing.
+
+Any other command reports only what it writes itself (`sh "$SHOTGUN_STATE"
+working`). Without a listener, every agent launches exactly as before.
 
 ### Detected profile changes
 

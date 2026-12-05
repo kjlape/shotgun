@@ -128,7 +128,21 @@ class Shotgun::StateBrokerIntegrationTest < Minitest::Test
     assert_includes got, "working"
   end
 
+  # pi loads shotgun's extension (-e) and reports its new session as idle;
+  # with no credentials it stops there, before any model call.
+  def test_pi_reports_its_session_through_the_extension
+    out, status = launch_agent("pi", %w[pi -p hi])
+    refute status.success?, "pi has no credentials here"
+    refute_match(/Failed to load extension/, out)
+    assert_equal ["idle"], states
+  end
+
   private
+
+  def launch_agent(agent, args)
+    Open3.capture2e(env, exe, "--headless", "--agent", agent, "--session-id", @id, "--events", @events,
+                    @repo, "--", *args, stdin_data: "")
+  end
 
   # Starts an agent with --events, waits for a "working" state, then stops
   # the session. @return [Array<String>] the states reported

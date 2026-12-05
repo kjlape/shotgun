@@ -179,6 +179,14 @@ module Shotgun
       broker&.close
     end
 
+    def test_pi_extension_writes_only_states_to_the_fifo_without_blocking
+      ext = StateBroker.agent_files.fetch("pi-state.ts")
+      assert_includes ext, %(const FIFO = "/opt/shotgun/state/report";)
+      assert_includes ext, "O_NONBLOCK"
+      assert_includes ext, %(fs.writeSync(fd, state + "\\n");)
+      %w[session_start agent_start agent_settled herdr:blocked].each { |event| assert_includes ext, %("#{event}") }
+    end
+
     # --- herdr (a fake socket; never the real one)
 
     def test_herdr_is_detected_only_with_all_three_variables

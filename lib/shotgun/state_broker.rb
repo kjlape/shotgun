@@ -126,12 +126,69 @@ class Shotgun::StateBroker
     end.join
   end
 
+  # pi's state extension, loaded with `-e` (Agent) when the channel is on:
+  # a new session is idle, a run is working until pi has settled, and while
+  # any extension holds the in-process "herdr:blocked" event active (the
+  # convention herdr's own pi extension listens to) it is blocked. It opens
+  # the FIFO non-blocking and gives up on any error, so pi never waits on it.
+  PI_EXTENSION = <<~TS
+    // shotgun: reports pi's state through this session's agent-state channel
+    // (written by shotgun for each session; edits are lost).
+    import fs from "node:fs";
+
+    const FIFO = "#{File.join(SANDBOX_DIR, FIFO)}";
+
+    function send(state: string): void {
+      try {
+        const fd = fs.openSync(FIFO, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+        try {
+          fs.writeSync(fd, state + "\\n");
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch {
+        // no reader, a full pipe, no channel: the session goes on
+      }
+    }
+
+    export default function (pi: any) {
+      let active = false;
+      let blocked = 0;
+      let last: string | undefined;
+      const publish = () => {
+        const state = blocked > 0 ? "blocked" : active ? "working" : "idle";
+        if (state === last) return;
+        last = state;
+        send(state);
+      };
+
+      pi.events.on("herdr:blocked", (data: any) => {
+        blocked = data?.active ? blocked + 1 : Math.max(0, blocked - 1);
+        publish();
+      });
+      pi.on("session_start", (_event: any, ctx: any) => {
+        active = ctx?.isIdle?.() === false;
+        publish();
+      });
+      pi.on("agent_start", () => {
+        active = true;
+        publish();
+      });
+      pi.on("agent_settled", (_event: any, ctx: any) => {
+        if (ctx?.isIdle?.() !== true) return;
+        active = false;
+        publish();
+      });
+    }
+  TS
+
   # The agents' hook files written into the state dir, by file name.
   # @return [Hash{String => String}]
   def self.agent_files
     {"claude-settings.json" => JSON.pretty_generate(claude_settings) + "\n",
      "codex-hooks.json" => JSON.pretty_generate(codex_hooks) + "\n",
-     "codex-trust.toml" => codex_trust_toml}
+     "codex-trust.toml" => codex_trust_toml,
+     "pi-state.ts" => PI_EXTENSION}
   end
 
   # Podman flags for the channel: the session's state dir read-only (the

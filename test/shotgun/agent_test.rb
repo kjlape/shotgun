@@ -122,6 +122,19 @@ class Shotgun::AgentTest < Minitest::Test
     assert_equal %w[sh -c true], Shotgun::Agent.command(spec, %w[sh -c true], state: true).drop(4)
   end
 
+  # pi launches exactly as before unless the channel is on
+  def test_pi_loads_the_state_extension_only_with_the_channel_on
+    pi = Shotgun::Agent.fetch("pi")
+    ext = ["-e", "/opt/shotgun/state/pi-state.ts"]
+    assert_equal [], Shotgun::Agent.command(pi, [])
+    assert_equal %w[pi -p hi], Shotgun::Agent.command(pi, %w[pi -p hi])
+    assert_equal ["pi", *ext], Shotgun::Agent.command(pi, [], state: true)
+    assert_equal ["pi", *ext, "-p", "hi"], Shotgun::Agent.command(pi, %w[pi -p hi], state: true)
+    # a custom image's CMD is unknown, and other commands are left alone
+    assert_equal [], Shotgun::Agent.command(pi, [], state: true, default_image: false)
+    assert_equal %w[sh -c true], Shotgun::Agent.command(pi, %w[sh -c true], state: true)
+  end
+
   # Codex runs hooks only once trusted: the setup installs the hooks and the
   # trust records together, and only with the channel's dir present
   def test_codex_setup_installs_state_hooks_and_their_trust_only_with_the_channel

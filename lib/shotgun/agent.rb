@@ -34,7 +34,10 @@ class Shotgun::Agent
   STATE_DIR = "/opt/shotgun/state"
 
   BUILTIN = {
-    "pi" => Spec.new(name: "pi", command: nil, binary: nil, home: nil, env: {}, hosts: [], setup: nil),
+    # With the agent-state channel on, pi loads shotgun's state extension
+    # (StateBroker::PI_EXTENSION) from the state dir.
+    "pi" => Spec.new(name: "pi", command: nil, binary: nil, home: nil, env: {}, hosts: [], setup: nil,
+                     state_flags: ["-e", "#{STATE_DIR}/pi-state.ts"]),
     # Claude Code. Its config dir is the session-only home (CLAUDE_CONFIG_DIR
     # also moves .claude.json in there). Updater, telemetry and claude.ai
     # connectors (the account's mail, drives, …) are off. The setup seeds a
@@ -105,11 +108,21 @@ class Shotgun::Agent
   # setup, then execs the command.
   # With the agent-state channel on (state), the agent's state_flags go
   # right after its binary when the command starts with it (`claude …`);
-  # any other command is left alone and reports nothing by itself.
+  # any other command is left alone and reports nothing by itself. pi's
+  # empty args stand for the image's CMD, which is `pi` only in the default
+  # image (default_image), so only there do they become `pi -e …`; with the
+  # channel off pi's args stay untouched.
   # @param spec [Spec]  @param args [Array<String>]  @param state [Boolean]
+  # @param default_image [Boolean] the launch runs the default image
   # @return [Array<String>]
-  def self.command(spec, args, state: false)
-    return args if spec.binary.nil?
+  def self.command(spec, args, state: false, default_image: true)
+    if spec.binary.nil?
+      return args unless state && spec.state_flags
+
+      return default_image ? [spec.name, *spec.state_flags] : args if args.empty?
+
+      return with_state_flags(spec, args)
+    end
 
     command = args.empty? ? spec.command : args
     command = with_state_flags(spec, command) if state
@@ -117,8 +130,10 @@ class Shotgun::Agent
   end
 
   # @return [Array<String>] command with spec's state_flags after its binary
+  #   (the agent's name when it has no binary check)
   def self.with_state_flags(spec, command)
-    return command unless spec.state_flags && !command.empty? && File.basename(command.first) == spec.binary
+    binary = spec.binary || spec.name
+    return command unless spec.state_flags && !command.empty? && File.basename(command.first) == binary
 
     [command.first, *spec.state_flags, *command.drop(1)]
   end
