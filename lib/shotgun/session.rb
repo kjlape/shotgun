@@ -2,6 +2,7 @@ require_relative "error"
 require_relative "paths"
 require_relative "slug"
 require_relative "agent"
+require_relative "git_dir"
 require "fileutils"
 require "json"
 require "securerandom"
@@ -65,6 +66,21 @@ class Shotgun::Session
   # @param id [String] valid  @param home [String]  @return [Boolean]
   def self.taken?(id, home: Shotgun::Paths.home)
     !find(id, home: home).nil? || File.symlink?(File.join(root(home), INDEX, id))
+  end
+
+  # Whether the repo still has a shotgun/<id> branch, e.g. one delivered by
+  # an earlier session whose record and id link `shotgun clean` has since
+  # pruned (taken? no longer sees it). A git-mode session under that id
+  # could never deliver: deliver never moves an existing branch. Like
+  # GitDir.head, `git rev-parse` runs no hooks or fsmonitor.
+  # @param repo_dir [String]  @param id [String] valid
+  # @return [Boolean]
+  def self.branch_taken?(repo_dir, id)
+    IO.popen(Shotgun::GitDir::CLEAN_ENV, ["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet",
+                                          "refs/heads/#{branch(id)}"], err: File::NULL, &:read)
+    $?.success?
+  rescue Errno::ENOENT
+    false
   end
 
   # @param home [String]  @return [String] ~/.config/shotgun/sessions

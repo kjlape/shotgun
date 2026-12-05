@@ -333,6 +333,28 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  # `shotgun clean` pruned the earlier session's record and id link, but its
+  # delivered shotgun/<id> branch is still in the repo: a git-mode session
+  # reusing the id could never deliver, so it is refused up front.
+  def test_a_session_id_whose_branch_is_still_in_the_repo_is_refused_in_git_mode
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      system("git", "-C", repo, "branch", "shotgun/job-9", exception: true)
+      with_env("HOME" => File.join(tmp, "home")) do
+        refute Shotgun::Session.taken?("job-9")
+        err = assert_raises(Shotgun::Session::Taken) { Shotgun::Plan.for(repo, [], session_id: "job-9") }
+        assert_match(/session id job-9 is already in use: branch shotgun\/job-9 exists in #{Regexp.escape(repo)}/,
+                     err.message)
+        assert_equal "job-10", Shotgun::Plan.for(repo, [], session_id: "job-10").record["id"]
+
+        File.write(File.join(repo, ".pi-sandbox"), "git = false\n")
+        assert_equal "job-9", Shotgun::Plan.for(repo, [], session_id: "job-9").record["id"],
+                     "outside git mode the session makes no branch"
+      end
+    end
+  end
+
   # A supervisor's per-run linked worktree: the session starts from the
   # worktree's own HEAD, and the main checkout's common dir is bound read-only
   # where the worktree's .git file points, so the clone of /host can read it.

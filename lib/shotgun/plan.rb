@@ -119,7 +119,8 @@ class Shotgun::Plan
   # @raise [Shotgun::Error] on any validation failure — including a git dir
   #   redirect GitTopology.verify! refuses, or a
   #   Containerfile that escapes the repo, can't be read, or breaks the image
-  #   contract, or a --session-id that is malformed or taken
+  #   contract, or a --session-id that is malformed or taken (in git mode,
+  #   also when the repo still has its shotgun/<id> branch)
   # @raise [Shotgun::Profile::NotAllowed] when the resolved profile is outside
   #   allow_profiles
   def self.for(repo_dir, args, egress: false, agent: nil, session_id: nil, state: false,
@@ -160,6 +161,10 @@ class Shotgun::Plan
     agent_command = Shotgun::Agent.command(spec, args, state: state,
                                                        default_image: override.image.nil? && containerfile.nil?)
     if override.git
+      if session_id && Shotgun::Session.branch_taken?(abs, session_id)
+        raise Shotgun::Session::Taken, "session id #{session_id} is already in use: branch " \
+                                       "#{Shotgun::Session.branch(session_id)} exists in #{abs}"
+      end
       git_mount = Shotgun::GitDir.mount(abs, root: "/host")
       git_mount &&= [*git_mount, "ro,z"]
       git_guards = []

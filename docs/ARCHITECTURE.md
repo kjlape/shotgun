@@ -9,6 +9,8 @@ Shotgun turns a repo directory into one `podman run …` command, then execs it.
 ```
 Session.validate_id!     a --session-id: charset/length, then refused when
   / taken?               any session (any repo) has it; else Session.id
+                         (git mode, later: also when Session.branch_taken?,
+                         the repo still has shotgun/<id>)
 Scan.repo_facts          repo files → RepoFacts (has_compose_file, has_gui_markers)
 Paths.validate_repo      refuse /, $HOME, home ancestors, protected paths
 GitTopology.verify!      refuse a commondir redirect in the repo's git dir
@@ -62,7 +64,7 @@ The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt 
 
 ## Session lifecycle (`--session-id`, `--events`, `sessions`, `stop`, `kill`)
 
-Every launch is a session. After approval and the image build, `CLI.launch_plan` picks the container name (`Runner.container_name`), merges `Lifecycle.launch_fields` (profile, agent, image, container, launcher pid, egress, masked count, mounts) into the plan's record and claims it with `Session.claim`: first a symlink `~/.config/shotgun/sessions/ids/<id>` (atomic, so an id is unique across repos and `stop <id>` finds it without a scan), then `<repo slug>/<id>.json`. A generated id that clashes is redrawn; a `--session-id` is refused (`Session::Taken`, exit 2). The record is written once; deliver alone later adds `delivered`/`held_back` to git-mode records. `Session.all` (deliver, the launch notice) skips workspace records (`"git" => false`); `Session.records`/`records_everywhere` list both.
+Every launch is a session. After approval and the image build, `CLI.launch_plan` picks the container name (`Runner.container_name`), merges `Lifecycle.launch_fields` (profile, agent, image, container, launcher pid, egress, masked count, mounts) into the plan's record and claims it with `Session.claim`: first a symlink `~/.config/shotgun/sessions/ids/<id>` (atomic, so an id is unique across repos and `stop <id>` finds it without a scan), then `<repo slug>/<id>.json`. A generated id that clashes is redrawn; a `--session-id` is refused (`Session::Taken`, exit 2), in git mode also when the repo still has its `shotgun/<id>` branch (`Session.branch_taken?`: the record and link may be pruned by `clean`, the delivered branch is not). The record is written once; deliver alone later adds `delivered`/`held_back` to git-mode records. `Session.all` (deliver, the launch notice) skips workspace records (`"git" => false`); `Session.records`/`records_everywhere` list both.
 
 ```
 launch_plan       resolve_image → claim → "launch" event
