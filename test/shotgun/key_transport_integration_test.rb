@@ -18,7 +18,7 @@ class Shotgun::KeyTransportIntegrationTest < Minitest::Test
     @tmp = Dir.mktmpdir
     @home = File.join(@tmp, "home")
     FileUtils.mkdir_p(@home)
-    SigningHelper.with_signing_key(@home)
+    @planned = SigningHelper.with_signing_key(@home)
     @key = Shotgun::Signing.private_key_path(@home)
     @id = "kt-#{SecureRandom.hex(4)}"
   end
@@ -31,7 +31,7 @@ class Shotgun::KeyTransportIntegrationTest < Minitest::Test
   end
 
   def test_the_key_is_a_dev_owned_0400_file_and_gone_after_the_session
-    out, err, status = Shotgun::KeyTransport.with_session(SECRET, @id, @key) do
+    out, err, status = Shotgun::KeyTransport.with_session(SECRET, @id, @planned, repo: @tmp, home: @home) do
       assert_includes secrets, SECRET.name(@id)
       Open3.capture3("podman", "run", "--rm", Shotgun::Launch::KEEP_ID, *SECRET.args(@id),
                      Shotgun::Launch::DEFAULT_IMAGE, "sh", "-c",
@@ -45,7 +45,7 @@ class Shotgun::KeyTransportIntegrationTest < Minitest::Test
   end
 
   def test_clean_removes_a_copy_a_killed_launcher_left
-    SECRET.prepare(@id, @key)
+    SECRET.prepare(@id, File.binread(@key))
     found = SECRET.list
     assert_equal SECRET.name(@id), found[@id]
     actions = Shotgun::Clean.orphan_secrets(found.slice(@id), Set.new)

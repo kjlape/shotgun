@@ -128,13 +128,7 @@ module Shotgun
                                         .merge("refusal" => "profile_not_allowed", "profile" => e.profile,
                                                "allowed_profiles" => e.allowed))
       rescue Shotgun::SigningRefused => e
-        # no usage line: the launch was fine, the key is not; exit 2, never 75
-        warn "shotgun: #{e.message}"
-        warn e.to_json_line if opts[:headless]
-        return finish(events, opts[:session_id],
-                      Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::EXIT_REFUSED, reason: "refused",
-                                                     message: e.message)
-                                        .merge("refusal" => e.reason, **(e.expires ? {"expires" => e.expires} : {})))
+        return finish(events, opts[:session_id], signing_refused(e, headless: opts[:headless]))
       rescue Shotgun::Error => e
         return refused.call(e.message)
       end
@@ -143,7 +137,20 @@ module Shotgun
       end
 
       plan.summary.each { |line| puts line }
-      launch_plan(plan, events)
+      launch_plan(plan, events, headless: opts[:headless])
+    end
+
+    # Says why a signing launch is refused and builds its exit record: no
+    # usage line (the launch was fine, the key is not), the JSON line for a
+    # headless caller, exit 2, never 75. At planning, or at the key handover
+    # after the claim (D26).
+    # @param error [Shotgun::SigningRefused]  @param headless [Boolean]
+    # @return [Hash] the exit record, tagged with the refusal
+    def self.signing_refused(error, headless:)
+      warn "shotgun: #{error.message}"
+      warn error.to_json_line if headless
+      Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::EXIT_REFUSED, reason: "refused", message: error.message)
+                        .merge("refusal" => error.reason, **(error.expires ? {"expires" => error.expires} : {}))
     end
 
     # Emits the "exit" event.
@@ -236,7 +243,7 @@ module Shotgun
     # under the claimed id, and never in a dry run (run_session).
     # @return [Integer] the agent's exit status, 2 when a --session-id is
     #   taken, 3 on a Shotgun::Error (Lifecycle's table)
-    def self.launch_plan(plan, events = Shotgun::Lifecycle::Events.new(nil))
+    def self.launch_plan(plan, events = Shotgun::Lifecycle::Events.new(nil), headless: false)
       id = plan.record["id"]
       begin
         argv = resolve_image(plan)
@@ -257,7 +264,7 @@ module Shotgun
       argv = Shotgun::Session.swap_id(argv, id, claimed["id"]) unless claimed["id"] == id
       id = claimed["id"]
       events.emit("launch", {"session_id" => id}.merge(claimed))
-      outcome = run_session(plan, argv, claimed, dir, events)
+      outcome = run_session(plan, argv, claimed, dir, events, headless: headless)
       Shotgun::Lifecycle.write_exit(dir, id, outcome)
       finish(events, id, outcome)
     end
@@ -274,9 +281,11 @@ module Shotgun
     # before the proxy and the key copy are removed, so `shotgun sessions`
     # says "ended" at once. The key copy is made under the claimed id (argv
     # already names it: Session.swap_id renamed the planned one) and removed
-    # however the session ends; a dry run makes none.
+    # however the session ends; a dry run makes none. A key removed or
+    # rotated since planning refuses the session (exit 2, D26) before
+    # anything is created; the caller records that like any other end.
     # @return [Hash] the exit record
-    def self.run_session(plan, argv, record, dir, events)
+    def self.run_session(plan, argv, record, dir, events, headless: false)
       id = record["id"]
       outcome = nil
       Dir.mktmpdir("shotgun-cid") do |tmp|
@@ -294,6 +303,8 @@ module Shotgun
         end
       end
       outcome
+    rescue Shotgun::SigningRefused => e
+      signing_refused(e, headless: headless)
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"
       outcome || launch_failed(e)
@@ -362,16 +373,18 @@ module Shotgun
     end
 
     # Runs the block with the session's copy of the agent signing key in
-    # place (KeyTransport.with_session: created from Shotgun's store, removed
-    # in an ensure that also runs after Runner's HUP/TERM teardown). Without
-    # signing, or in a dry run, it just yields: SHOTGUN_NO_LAUNCH creates
-    # nothing.
+    # place (KeyTransport.with_session: created from Shotgun's store once it
+    # still holds the planned key, removed in an ensure that also runs after
+    # Runner's HUP/TERM teardown). Without signing, or in a dry run, it just
+    # yields: SHOTGUN_NO_LAUNCH creates nothing.
     # @param id [String] the claimed session id
+    # @raise [Shotgun::SigningRefused] the key was removed or rotated since
+    #   planning
     def self.with_signing_key(plan, id, &block)
       return yield unless plan.signing && !ENV["SHOTGUN_NO_LAUNCH"]
 
-      Shotgun::KeyTransport.with_session(Shotgun::KeyTransport::DEFAULT, id,
-                                         Shotgun::Signing.private_key_path, &block)
+      Shotgun::KeyTransport.with_session(Shotgun::KeyTransport::DEFAULT, id, plan.signing,
+                                         repo: plan.repo_dir, &block)
     end
 
     # Runs the block with the egress proxy up and its address pinned into
@@ -1105,11 +1118,9 @@ module Shotgun
     # --rm) and the agent-state dir. Idempotent: a session that had no key
     # copy (or no egress) just has nothing to remove.
     def self.cleanup_session(record)
-      begin
-        Shotgun::KeyTransport::DEFAULT.teardown(record["id"]).each { |line| warn line }
-      rescue Shotgun::Error
-        nil
-      end
+      # teardown never raises (KeyTransport's contract); a backend that
+      # breaks that fails loudly here
+      Shotgun::KeyTransport::DEFAULT.teardown(record["id"]).each { |line| warn line }
       # a SIGKILLed launcher leaves its agent-state dir behind
       begin
         FileUtils.rm_rf(Shotgun::Paths.state_dir_path(record["id"]))

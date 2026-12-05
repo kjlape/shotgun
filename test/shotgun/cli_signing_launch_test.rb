@@ -167,14 +167,80 @@ module Shotgun
       name = "shotgun-signing-#{id}"
       create = fake_log.index { |l| l.start_with?("secret create ") }
       run = fake_log.index { |l| l.start_with?("run ") && l.include?("--secret") }
-      remove = fake_log.index("secret rm #{name}")
+      stale = fake_log.index("secret rm #{name}")
+      remove = fake_log.rindex("secret rm #{name}")
       refute_nil create, fake_log.join("\n")
       assert_equal "secret create --label shotgun.session=#{id} #{name} -", fake_log[create]
+      assert_operator stale, :<, create, "a same-named leftover is removed first"
       assert_operator create, :<, run
       assert_operator run, :<, remove
       assert_includes fake_log[run], "--secret #{name},type=mount,target=/run/secrets/#{name},"
       key_dir = Shotgun::Signing.dir(@home)
       refute(fake_log.any? { |l| l.include?(key_dir) }, "no host key path reaches podman's argv")
+    end
+
+    # D26: a launch run against a fake podman whose key is removed or
+    # rotated right after the session is claimed, i.e. between planning and
+    # the key handover (the window an approval prompt holds open). The stub
+    # also stands in for an earlier interactive yes, so the launch can be
+    # headless.
+    def launch_with_key_changed_after_claim(change)
+      stub = File.join(@tmp, "change_key.rb")
+      File.write(stub, <<~RUBY)
+        require "shotgun"
+        Shotgun::Approval.singleton_class.prepend(Module.new do
+          def check(request, **opts)
+            save(request, store_path) if request
+            super
+          end
+        end)
+        Shotgun::Session.singleton_class.prepend(Module.new do
+          def claim(*args, **opts)
+            super.tap do
+              Shotgun::Signing.remove
+              #{change == :rotate ? 'Shotgun::Signing.create(name: "New", email: "new@x", expires: "30d", today: Date.today)' : ""}
+            end
+          end
+        end)
+      RUBY
+      lib = File.expand_path("../../lib", __dir__)
+      events = File.join(@tmp, "events.jsonl")
+      _, err, st = Open3.capture3({"HOME" => @home, "RUBYOPT" => "-I#{lib} -r#{stub}"}.merge(fake_podman),
+                                  exe, "--headless", "--events", events, @repo, "sh", stdin_data: "")
+      [err, st, File.readlines(events).map { |l| JSON.parse(l) }]
+    end
+
+    def assert_refused_at_handover(err, st, stream, reason)
+      assert_equal 2, st.exitstatus, err
+      refute_match(/usage:/, err)
+      json = JSON.parse(err.lines.reverse.find { |l| l.start_with?("{") })
+      assert_equal({"headless" => "refused", "reason" => reason, "repo" => @repo, "exit_code" => 2}, json)
+      id = claimed_ids.fetch(0)
+      exit_event = stream.find { |e| e["event"] == "exit" }
+      assert_equal [id, 2, "refused", reason], exit_event.values_at("session_id", "exit_code", "reason", "refusal")
+      assert(stream.any? { |e| e["event"] == "launch" }, "refused after the claim")
+      record = Shotgun::Lifecycle.read_exit(Shotgun::Session.dir(@repo, home: @home), id)
+      assert_equal [2, "refused", reason], record.values_at("exit_code", "reason", "refusal")
+      refute(fake_log.any? { |l| l.start_with?("secret create") || l.start_with?("run ") },
+             "no key copy, no container: #{fake_log}")
+    end
+
+    def test_a_key_rotated_after_planning_is_refused_at_handover
+      need_keygen
+      planned = SigningHelper.with_signing_key(@home)
+      err, st, stream = launch_with_key_changed_after_claim(:rotate)
+      assert_refused_at_handover(err, st, stream, "signing_key_changed")
+      assert_match(/^shotgun: the agent signing key changed after this launch was planned .*launch again/, err)
+      assert_includes err, planned.short_fingerprint
+      assert_equal planned.fingerprint, stream.find { |e| e["event"] == "launch" }.dig("signing", "fingerprint")
+    end
+
+    def test_a_key_removed_after_planning_is_refused_at_handover
+      need_keygen
+      SigningHelper.with_signing_key(@home)
+      err, st, stream = launch_with_key_changed_after_claim(:remove)
+      assert_refused_at_handover(err, st, stream, "signing_key_missing")
+      assert_match(/^shotgun: the agent signing key was removed after this launch was planned/, err)
     end
 
     def test_signing_without_git_exits_2
