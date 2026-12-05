@@ -196,8 +196,10 @@ signing = true
 Create the key once with `shotgun signing create --name NAME --email EMAIL
 [--expires 30d]`, and register the public key it prints on your forge as a
 *signing* key. `shotgun signing status` shows it; `shotgun signing remove`
-deletes it (remove it from your forge too). Rotating is `remove`, then
-`create`. `signing = true` without `git = true` is refused, and it needs
+deletes it (remove it from your forge too), including a store whose
+`key.json` is malformed, and also removes the podman copies of ended sessions
+that a killed launcher left behind (sessions still running keep theirs).
+Rotating is `remove`, then `create`. `signing = true` without `git = true` is refused, and it needs
 your one-time approval like any other grant (see [Overrides and
 approval](#overrides-and-approval)).
 
