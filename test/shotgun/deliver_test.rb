@@ -554,10 +554,6 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal "evil ?]0;title? subject", items.first.subject
   end
 
-  private
-
-  # A clone of the host on shotgun/<id> at base with `commits` agent commits,
-  # plus the host-side record that points at it.
   def test_signature_label_wordings
     label = ->(n, a, u, o) { Shotgun::Deliver.signature_label(n, {agent: a, unsigned: u, other: o}) }
     assert_equal "3 commits, all signed by agent key", label.(3, 3, 0, 0)
@@ -602,6 +598,30 @@ class Shotgun::DeliverTest < Minitest::Test
     end
   end
 
+  def test_pgp_armored_signatures_count_as_other_and_never_run_host_gpg
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    key = SigningHelper.with_signing_key(File.join(@tmp, "home1"))
+    marker = File.join(@tmp, "gpg-ran")
+    fake = File.join(@tmp, "fake-gpg")
+    File.write(fake, "#!/bin/sh\ntouch #{marker}\nexit 0\n")
+    File.chmod(0o755, fake)
+    gitconfig = File.join(@tmp, "gitconfig")
+    File.write(gitconfig, "[gpg]\n\tprogram = #{fake}\n[gpg \"x509\"]\n\tprogram = #{fake}\n")
+    armor = "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCAAdFiEEfake\n=abcd\n-----END PGP SIGNATURE-----"
+    tree = rev(@host, "HEAD^{tree}")
+    parent = rev(@host, "HEAD")
+    raw = "tree #{tree}\nparent #{parent}\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n" \
+          "gpgsig #{armor.lines.map(&:chomp).join("\n ")}\n\nforged\n"
+    sha = IO.popen(["git", "-C", @host, "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], "r+") { |io| io.write(raw); io.close_write; io.read.strip }
+    ENV["GIT_CONFIG_GLOBAL"], old = gitconfig, ENV["GIT_CONFIG_GLOBAL"]
+    begin
+      assert_equal({agent: 0, unsigned: 0, other: 1}, Shotgun::Deliver.signatures(@host, @base, sha, key.to_record))
+    ensure
+      ENV["GIT_CONFIG_GLOBAL"] = old
+    end
+    refute File.exist?(marker), "host gpg ran on an agent-written signature"
+  end
+
   def test_signatures_are_unchecked_when_the_host_cannot_verify
     skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
     key = SigningHelper.with_signing_key(File.join(@tmp, "home1"))
@@ -626,6 +646,10 @@ class Shotgun::DeliverTest < Minitest::Test
     refute Shotgun::Deliver.delivered_record(plain_item).key?("signatures")
   end
 
+  private
+
+  # A clone of the host on shotgun/<id> at base with `commits` agent commits,
+  # plus the host-side record that points at it.
   def signed(home, message)
     system(*GIT, "-C", @host, "-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(home)}",
            "commit", "-q", "--allow-empty", "-S", "-m", message, exception: true)

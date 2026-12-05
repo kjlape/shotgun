@@ -370,6 +370,19 @@ class Shotgun::Deliver
 
   def self.commit_label(n) = "#{n} commit#{"s" unless n == 1}"
 
+  # Absolute path to a program that exits non-zero without output, for pinning
+  # git's gpg verifiers; no PATH lookup. A path that doesn't exist also fails.
+  def self.noop_program
+    %w[/usr/bin/false /bin/false].find { |p| File.file?(p) && File.executable?(p) } || "/nonexistent/shotgun-false"
+  end
+
+  # With the verifiers pinned to a no-op, a PGP or X.509 signature reads as
+  # "N" like an unsigned commit; the gpgsig header tells them apart.
+  def self.carries_signature?(repo_dir, hash)
+    raw, _err, status = Open3.capture3("git", "-C", repo_dir, "cat-file", "commit", hash)
+    status.success? && raw.split("\n\n", 2).first.to_s.match?(/^gpgsig(-sha256)? /)
+  end
+
   # Verifies base..sha on the host, against the session record's own public
   # key (so a later rotation or removal doesn't change the verdict). Reads
   # only objects already in the host repo; never raises: a host that can't
@@ -389,14 +402,17 @@ class Shotgun::Deliver
       f.flush
       out, _err, status = Open3.capture3(
         "git", "-C", repo_dir, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile=#{f.path}",
+        # git picks the verifier from the signature's armor, so an agent-written PGP or X.509 gpgsig would
+        # otherwise run the host's gpg/gpgsm on attacker bytes. Pin both to a no-op.
+        "-c", "gpg.program=#{noop_program}", "-c", "gpg.x509.program=#{noop_program}",
         "-c", "gpg.ssh.program=#{keygen}", "log", "--no-show-signature", "--format=%H%x09%G?%x09%GF", "#{base}..#{sha}"
       )
       return :unchecked unless status.success?
 
       counts = {agent: 0, unsigned: 0, other: 0}
       out.each_line do |l|
-        _hash, code, fp = l.chomp.split("\t", 3)
-        if code == "N" then counts[:unsigned] += 1
+        hash, code, fp = l.chomp.split("\t", 3)
+        if code == "N" then counts[hash && carries_signature?(repo_dir, hash) ? :other : :unsigned] += 1
         elsif code == "G" && fp == fingerprint then counts[:agent] += 1
         else counts[:other] += 1
         end
