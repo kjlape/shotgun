@@ -295,6 +295,52 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
     end
   end
 
+  # A supervisor hands shotgun a linked worktree (its .git is a file pointing
+  # into the main checkout's common dir). The session clones the worktree's
+  # checked-out branch, not the main checkout's, and deliver lands the agent's
+  # commit as shotgun/<id> in the shared common dir without moving either
+  # checkout's HEAD or branch.
+  def test_git_mode_on_a_linked_worktree_clones_its_branch_and_delivers_back
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home, main = git_repo(tmp)
+      wt = sandbox_repo(File.join(tmp, "run-wt"))
+      git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+      system(*git, "-C", main, "worktree", "add", "-q", "-b", "run", wt, exception: true)
+      system(*git, "-C", wt, "commit", "-q", "--allow-empty", "-m", "run base", exception: true)
+      assert File.file?(File.join(wt, ".git")), "the worktree's .git is a file"
+      rev = ->(dir, ref = "HEAD") { IO.popen(["git", "-C", dir, "rev-parse", ref], &:read).strip }
+      main_tip = rev.call(main)
+      wt_tip = rev.call(wt)
+      refute_equal main_tip, wt_tip
+
+      record = launch(wt, home, <<~SH)
+        set -e
+        test "$(git log -1 --format=%s)" = "run base"
+        test -d .git
+        echo agent > work.txt
+        git add work.txt
+        git commit -q -m 'agent work'
+      SH
+      assert_equal wt, record["repo"]
+      assert_equal wt_tip, record["base"], "the session starts at the worktree's HEAD"
+
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", wt)
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/#{Regexp.escape(record["branch"])}  1 commit  "agent work"/, out)
+      [wt, main].each do |dir|
+        subject, = Open3.capture2("git", "-C", dir, "log", "-1", "--format=%s", record["branch"])
+        assert_equal "agent work\n", subject, "the branch is visible from #{dir}"
+      end
+      assert_equal wt_tip, rev.call(wt, "#{record["branch"]}~1"), "the agent's commit sits on the worktree's tip"
+      assert_equal wt_tip, rev.call(wt), "the worktree's branch is unmoved"
+      assert_equal main_tip, rev.call(main), "the main checkout's branch is unmoved"
+      refute File.exist?(File.join(wt, "work.txt")), "nothing is checked out"
+      assert_empty IO.popen(["git", "-C", main, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      assert_owned(main)
+    end
+  end
+
   private
 
   # @return [Array(String, String)] [home, repo]: a git-mode repo, registered
