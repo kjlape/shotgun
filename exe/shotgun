@@ -30,8 +30,12 @@ module Shotgun
     # asking; --headless never asks (abort with exit 75 and a JSON reason
     # when approval is needed); --egress turns the egress allowlist on,
     # whatever .pi-sandbox says (see Egress). --egress only narrows, so a
-    # supervisor may pass it with --headless.
-    BOOLEAN_FLAGS = {"--yolo" => :yolo, "--headless" => :headless, Shotgun::Egress::FLAG => :egress}.freeze
+    # supervisor may pass it with --headless. --git turns git mode on (the
+    # checkout read-only at /host, the agent in a private clone): it only
+    # narrows too, so it needs no approval and covers a .pi-sandbox
+    # git = true (Approval.request).
+    BOOLEAN_FLAGS = {"--yolo" => :yolo, "--headless" => :headless, Shotgun::Egress::FLAG => :egress,
+                     "--git" => :git}.freeze
     # --agent <name> picks the coding agent (Agent); it is the host's own
     # choice, so it needs no approval and works headless. --session-id <id>
     # names the session (Session.validate_id!; refused when taken). --events
@@ -40,14 +44,19 @@ module Shotgun
     # reported where it is used.
     # --memory, --cpus, --pids-limit set the container's resource limits
     # (Limits; any value, "max" lifts one), the host's choice like --agent.
+    # --profile <name> pins the profile when it narrows the detected one
+    # (Profile.narrowing!; a wider one is refused, never approved) and wins
+    # over a .pi-sandbox pin, so it needs no approval.
     VALUE_FLAGS = {AGENT_FLAG => :agent, "--session-id" => :session_id, "--events" => :events,
-                   "--memory" => :memory, "--cpus" => :cpus, "--pids-limit" => :pids_limit}.freeze
+                   "--memory" => :memory, "--cpus" => :cpus, "--pids-limit" => :pids_limit,
+                   Shotgun::Profile::FLAG => :profile}.freeze
     # --allow-profiles <p,q> refuses a launch whose resolved profile is not
     # listed (Profile.allowed). Repeatable: every occurrence is kept and they
     # intersect, so a later flag can only narrow, never widen.
     LIST_FLAGS = {"--allow-profiles" => :allow_profiles}.freeze
-    FLAG_DEFAULTS = {yolo: false, headless: false, egress: false, agent: nil, session_id: nil, events: nil,
-                     allow_profiles: [], memory: nil, cpus: nil, pids_limit: nil}.freeze
+    FLAG_DEFAULTS = {yolo: false, headless: false, egress: false, git: false, agent: nil, session_id: nil,
+                     events: nil, allow_profiles: [], memory: nil, cpus: nil, pids_limit: nil,
+                     profile: nil}.freeze
 
     # Drops the leading launch flags (BOOLEAN_FLAGS, VALUE_FLAGS,
     # LIST_FLAGS), in any order. Flags go before the repo; everything after
@@ -115,17 +124,17 @@ module Shotgun
                                                  session_id: opts[:session_id],
                                                  state: events.enabled? || !herdr.nil?,
                                                  allow_profiles: allowed,
+                                                 profile_flag: opts[:profile], git_flag: opts[:git],
                                                  limits: {"memory" => opts[:memory], "cpus" => opts[:cpus],
                                                           "pids" => opts[:pids_limit]}.compact)
-      rescue Shotgun::Profile::NotAllowed => e
-        # a supervisor's restriction: the exit event names it, so the
+      rescue Shotgun::Refused => e
+        # a supervisor's restriction (--allow-profiles), a widening --profile,
+        # git mode off the repo profile: the exit event names it, so the
         # supervisor can tell it from any other refusal
         usage_error(e.message)
         return finish(events, opts[:session_id],
                       Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::EXIT_REFUSED, reason: "refused",
-                                                     message: e.message)
-                                        .merge("refusal" => "profile_not_allowed", "profile" => e.profile,
-                                               "allowed_profiles" => e.allowed))
+                                                     message: e.message).merge(e.fields))
       rescue Shotgun::Error => e
         return refused.call(e.message)
       end
@@ -929,8 +938,8 @@ module Shotgun
 
     # One usage line, shared by --help and every usage error, so the two can
     # never drift apart.
-    LAUNCH_FLAGS = "[--yolo|--headless] [--egress] [--agent <name>] [--session-id <id>] [--events <path>] " \
-                   "[--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>]"
+    LAUNCH_FLAGS = "[--yolo|--headless] [--egress] [--git] [--profile <name>] [--agent <name>] [--session-id <id>] " \
+                   "[--events <path>] [--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>]"
     USAGE = "shotgun #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
             "shotgun run #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun deliver [<repo>] [--clean] | " \
             "shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | " \
@@ -946,6 +955,8 @@ module Shotgun
     def self.help(argv)
       puts "usage: #{USAGE}"
       puts "  --egress                  deny network egress except through an allowlist proxy (see docs/profiles.md)"
+      puts "  --git                     git mode: the checkout read-only at /host, the agent commits in a private clone (repo profile only)"
+      puts "  --profile <name>          pin a profile no wider than the detected one (#{Shotgun::PROFILES.join(", ")}); only narrows"
       puts "  --agent <name>            run #{Shotgun::Agent::BUILTIN.keys.join(", ")} (default: #{Shotgun::Agent::DEFAULT}); forwards only that agent's vetted config"
       puts "  --session-id <id>         name the session (letters, digits, - and _; refused if taken)"
       puts "  --events <path>           append JSON lines about the session (launch, started, state, exit) to path"

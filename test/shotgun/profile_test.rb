@@ -65,5 +65,37 @@ module Shotgun
       assert_equal "profile compose (detected from compose.yml) is not allowed by --allow-profiles repo; not launching",
                    error.message
     end
+
+    # --profile only narrows: allowed when the requested profile gains no
+    # grant over the detected one, refused (never approved) otherwise
+    def test_narrowing_allows_dropping_grants_and_refuses_gaining_one
+      {%w[compose repo] => true, %w[gui repo] => true, %w[gui-compose gui] => true,
+       %w[gui-compose compose] => true, %w[gui-compose repo] => true, %w[repo repo] => true,
+       %w[compose compose] => true,
+       %w[repo compose] => false, %w[repo gui] => false, %w[compose gui] => false,
+       %w[gui compose] => false, %w[compose gui-compose] => false}.each do |(detected, requested), ok|
+        if ok
+          assert_equal requested, Profile.narrowing!(requested, detected), "#{detected} → #{requested}"
+        else
+          error = assert_raises(Refused, "#{detected} → #{requested}") { Profile.narrowing!(requested, detected) }
+          assert_equal "profile_widening", error.refusal
+          assert_equal({"refusal" => "profile_widening", "profile" => requested, "detected_profile" => detected},
+                       error.fields)
+          assert_match(/--profile #{requested} is wider than the detected profile #{detected}/, error.message)
+        end
+      end
+    end
+
+    def test_narrowing_refuses_an_unknown_or_empty_name
+      assert_match(/--profile: unknown profile "docker" \(expected one of: repo, compose, gui, gui-compose\)/,
+                   assert_raises(Error) { Profile.narrowing!("docker", "compose") }.message)
+      assert_match(/--profile: needs a profile/, assert_raises(Error) { Profile.narrowing!("", "repo") }.message)
+    end
+
+    def test_not_allowed_carries_its_refusal_fields
+      error = Profile::NotAllowed.new("x", profile: "compose", allowed: %w[repo])
+      assert_equal({"refusal" => "profile_not_allowed", "profile" => "compose", "allowed_profiles" => %w[repo]},
+                   error.fields)
+    end
   end
 end

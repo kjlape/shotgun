@@ -1,5 +1,6 @@
 require_relative "../test_helper"
 require "fileutils"
+require "json"
 require "tmpdir"
 
 class Shotgun::PlanTest < Minitest::Test
@@ -378,6 +379,141 @@ class Shotgun::PlanTest < Minitest::Test
         assert_includes plan.argv, "#{common}:#{common}:ro,z"
         refute_includes plan.argv.join(" "), "#{common}:#{common}:z", "the common dir is never writable"
         assert_includes plan.summary, "read-only: #{common} → #{common} (git worktree)"
+      end
+    end
+  end
+
+  # --git: git mode from the host, no approval, the same layout as git = true
+  def test_git_flag_turns_on_git_mode_without_a_request
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      File.delete(File.join(repo, ".pi-sandbox"))
+      with_env("HOME" => File.join(tmp, "home")) do
+        plain = Shotgun::Plan.for(repo, [])
+        assert_nil plain.session
+        assert_nil plain.git_source
+        plan = Shotgun::Plan.for(repo, ["echo", "hi"], git_flag: true)
+        assert_nil plan.request
+        assert plan.session
+        assert_equal "--git", plan.git_source
+        assert_includes plan.argv, "#{repo}:/host:ro,z"
+        assert_includes plan.summary, "git mode: on (--git)"
+        assert_equal "detected", plan.profile_source
+        assert_equal true, plan.record["git"]
+      end
+    end
+  end
+
+  # A .pi-sandbox git = true is covered by --git: no request is left
+  def test_git_flag_covers_a_pi_sandbox_git_grant
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      with_env("HOME" => File.join(tmp, "home")) do
+        assert Shotgun::Plan.for(repo, []).request.git
+        assert_equal ".pi-sandbox", Shotgun::Plan.for(repo, []).git_source
+        plan = Shotgun::Plan.for(repo, [], git_flag: true)
+        assert_nil plan.request
+        assert_equal "--git", plan.git_source
+      end
+    end
+  end
+
+  def test_git_flag_is_refused_off_the_repo_profile
+    error = assert_raises(Shotgun::Refused) do
+      Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), [], git_flag: true)
+    end
+    assert_equal "--git needs the repo profile (resolved: compose)", error.message
+    assert_equal "git_needs_repo_profile", error.refusal
+  end
+
+  def test_profile_flag_narrows_the_detected_profile_without_a_request
+    with_env("WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+      plan = Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), [], profile_flag: "repo")
+      assert_equal "repo", plan.profile
+      assert_equal "compose", plan.detected_profile
+      assert_equal "--profile", plan.profile_source
+      assert_nil plan.request
+      refute_includes plan.argv, "/dev/fuse"
+      assert_equal "profile: repo (--profile; detected: compose)", plan.summary.first
+      assert_equal "gui", Shotgun::Plan.for(File.join(FIXTURES, "gui-compose-repo"), [], profile_flag: "gui").profile
+    end
+  end
+
+  def test_profile_flag_never_widens
+    error = assert_raises(Shotgun::Refused) do
+      Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [], profile_flag: "compose")
+    end
+    assert_equal "profile_widening", error.refusal
+    # a .pi-sandbox pin wider than detection is a grant: the flag can't reach it
+    assert_raises(Shotgun::Refused) do
+      Shotgun::Plan.for(File.join(FIXTURES, "pinned-repo"), [], profile_flag: "compose")
+    end
+    assert_match(/unknown profile "docker"/,
+                 assert_raises(Shotgun::Error) { Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [], profile_flag: "docker") }.message)
+  end
+
+  # the flag wins over a .pi-sandbox pin, and the pin is then not asked for
+  def test_profile_flag_replaces_a_pin
+    plan = Shotgun::Plan.for(File.join(FIXTURES, "pinned-repo"), [], profile_flag: "repo")
+    assert_equal "repo", plan.profile
+    assert_nil plan.request
+    assert_equal ".pi-sandbox", Shotgun::Plan.for(File.join(FIXTURES, "pinned-repo"), []).profile_source
+  end
+
+  # --allow-profiles is checked against the final profile, the flag's
+  def test_allow_profiles_checks_the_flag_narrowed_profile
+    plan = Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), [], profile_flag: "repo", allow_profiles: %w[repo])
+    assert_equal "repo", plan.profile
+    error = assert_raises(Shotgun::Profile::NotAllowed) do
+      Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), [], profile_flag: "compose", allow_profiles: %w[repo])
+    end
+    assert_match(/profile compose \(--profile pins it\) is not allowed/, error.message)
+  end
+
+  # A narrowing the flag causes is not the repo's new launched profile, so a
+  # person's next plain launch isn't asked about widening back; a widening
+  # against the recorded profile still asks.
+  def test_profile_flag_narrowing_is_not_recorded_but_widening_still_asks
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = File.join(tmp, "app")
+      FileUtils.cp_r(File.join(FIXTURES, "compose-repo"), repo)
+      with_env("HOME" => File.join(tmp, "home")) do
+        store = Shotgun::Approval.store_path
+        FileUtils.mkdir_p(File.dirname(store))
+        File.write(store, JSON.generate(repo => {"launched_profile" => "compose"}))
+        assert_nil Shotgun::Plan.for(repo, [], profile_flag: "repo").profile_change
+
+        File.write(store, JSON.generate(repo => {"launched_profile" => "repo"}))
+        change = Shotgun::Plan.for(repo, [], profile_flag: "compose").profile_change
+        assert change.wider?, "an agent-added compose.yml still asks under --profile compose"
+      end
+    end
+  end
+
+  # The supervisor's case: a fresh linked worktree whose .pi-sandbox asks for
+  # git mode and a narrowing pin; --git --profile repo cover both.
+  def test_flags_cover_git_and_pin_on_a_fresh_linked_worktree
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      main = git_fixture(tmp)
+      File.write(File.join(main, "docker-compose.yml"), "services: {}\n")
+      wt = File.join(tmp, "run-wt")
+      git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+      system(*git, "-C", main, "worktree", "add", "-q", "-b", "run", wt, exception: true)
+      File.write(File.join(wt, "docker-compose.yml"), "services: {}\n")
+      File.write(File.join(wt, ".pi-sandbox"), %(git = true\nprofile = "repo"\n))
+      with_env("HOME" => File.join(tmp, "home")) do
+        refute_nil Shotgun::Plan.for(wt, []).request, "without the flags it needs approval"
+        plan = Shotgun::Plan.for(wt, ["echo", "hi"], git_flag: true, profile_flag: "repo")
+        assert_nil plan.request
+        assert_nil plan.profile_change, "a first launch is recorded silently"
+        assert_equal "repo", plan.profile
+        assert_includes plan.argv, "#{wt}:/host:ro,z"
+        common = File.join(main, ".git")
+        assert_includes plan.argv, "#{common}:#{common}:ro,z"
       end
     end
   end
