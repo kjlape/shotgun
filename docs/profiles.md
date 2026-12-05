@@ -105,6 +105,16 @@ can never reach, so the agent can't forge where its work started or whether
 it was delivered. Session volumes outlive the session; shotgun doesn't clean
 them up.
 
+Git mode works on a linked worktree (a checkout made with `git worktree
+add`, whose `.git` is a file). The session starts at the worktree's own
+commit, and its common git dir is mounted read-only where the `.git` file
+points. Delivered `shotgun/<session id>` branches land in that shared git
+dir, so every checkout of the repo sees them, and neither checkout's branch
+moves. A worktree made with relative paths whose git dir would land on a
+path the sandbox uses itself (`/workspace`, `/host`, `/home/dev/.pi`, or a
+directory above one of them) is refused before launch; move it or recreate
+it with absolute paths. This holds outside git mode too.
+
 `shotgun deliver [<repo>]` (default `.`) collects every session that has
 ended and hasn't been delivered yet, and creates `shotgun/<session id>` in
 your repo at the commit the agent's clone had checked out. It never prompts
@@ -338,7 +348,11 @@ profile under it, shotgun asks again. With no terminal to ask on, it refuses to
 launch. `shotgun --yolo <repo>` (or `shotgun run --yolo <repo>`) approves
 without asking and saves nothing. The approval store is a protected path: no
 whitelist or repo may reach `~/.config/shotgun`. The same goes for
-`~/.config/herdr` and `~/.local/state/herdr`.
+`~/.config/herdr` and `~/.local/state/herdr`. Other tools' state (a
+supervisor's keys, sockets or run state under `~/.config` or
+`~/.local/state`) is not refused by name, but it is never mounted unless a
+`.pi-sandbox` path asks for it and you approve, and a headless launch never
+approves.
 
 ### Headless launches
 

@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-10-24
+**Last updated:** 2026-12-05
 
 ---
 
@@ -45,15 +45,18 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 
 ---
 
-## In-progress cycle
+## In-progress cycle: unattended app readiness
 
-- None.
+Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-readiness-roadmap.md](enhancements/unattended-app-readiness-roadmap.md). Decisions D1–D7 were recorded 2026-12-05 (secret masking, read-only credential forward per agent, opt-in allowlist egress proxy, both broker and JSON lifecycle, in-image services recommended).
+
+- Phase 1 done: D5 (git mode on a linked worktree, end to end: works; a relative-path worktree landing on a sandbox path is now refused) and D11 (supervisor-state repro closed by test).
+- Next: D1, D2, D3, D4 (P1), then D7–D10.
 
 ---
 
 ## Open bugs (tracked in `bugs/`)
 
-- [supervisor-state-unreachable-repro](bugs/supervisor-state-unreachable-repro.md): low, no test proves a sandbox cannot reach a supervisor's state dir.
+- None.
 
 Fixed bugs are in `bugs/archive/`.
 
@@ -75,6 +78,7 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Open enhancements (tracked in `enhancements/`)
 
+- [unattended-app-readiness-roadmap](enhancements/unattended-app-readiness-roadmap.md): index, decisions and priority order for running unattended app work in Shotgun (cycle in progress)
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
 - [machine-readable-session-lifecycle](enhancements/machine-readable-session-lifecycle.md): P1, JSON launch output, session list/stop, stable exit codes
 - [session-volume-cleanup](enhancements/session-volume-cleanup.md): P2, prune ended sessions' volumes
