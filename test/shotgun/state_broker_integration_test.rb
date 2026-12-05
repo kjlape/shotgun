@@ -60,7 +60,7 @@ class Shotgun::StateBrokerIntegrationTest < Minitest::Test
     SH
     assert status.success?, out
     refute_match(/WROTE-DIR|REMOVED-FIFO/, out)
-    assert_match(/^LS: report shotgun-state $/, out)
+    assert_match(/^LS: claude-settings.json codex-hooks.json codex-trust.toml pi-state.ts report shotgun-state $/, out)
     got = states
     assert_operator got.size, :<=, 8, "a flood is rate-limited: #{got.inspect}"
     assert_equal "idle", got.last
