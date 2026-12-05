@@ -1,6 +1,7 @@
 require_relative "../test_helper"
 require "tmpdir"
 require "fileutils"
+require_relative "../fake_herdr"
 
 module Shotgun
   class StateBrokerTest < Minitest::Test
@@ -150,6 +151,61 @@ module Shotgun
       assert_equal "blocked", pop(got)
     ensure
       broker&.close
+    end
+
+    # --- herdr (a fake socket; never the real one)
+
+    def test_herdr_is_detected_only_with_all_three_variables
+      full = {"HERDR_ENV" => "1", "HERDR_SOCKET_PATH" => "/s", "HERDR_PANE_ID" => "w1:p2"}
+      assert_equal StateBroker::Herdr::Target.new("/s", "w1:p2"), StateBroker::Herdr.detect(full)
+      assert_nil StateBroker::Herdr.detect(full.merge("HERDR_ENV" => "0"))
+      assert_nil StateBroker::Herdr.detect(full.except("HERDR_SOCKET_PATH"))
+      assert_nil StateBroker::Herdr.detect(full.merge("HERDR_PANE_ID" => ""))
+      assert_nil StateBroker::Herdr.detect({})
+    end
+
+    def test_herdr_requests_name_only_the_launching_pane
+      target = StateBroker::Herdr::Target.new("/s", "w1:p2")
+      report = StateBroker::Herdr.report_request(target, "blocked", agent: "claude", seq: 7)
+      assert_equal "pane.report_agent", report["method"]
+      assert_equal({"pane_id" => "w1:p2", "source" => "shotgun", "agent" => "claude", "state" => "blocked", "seq" => 7},
+                   report["params"])
+      release = StateBroker::Herdr.release_request(target, agent: "claude", seq: 8)
+      assert_equal "pane.release_agent", release["method"]
+      assert_equal({"pane_id" => "w1:p2", "source" => "shotgun", "agent" => "claude", "seq" => 8}, release["params"])
+    end
+
+    def test_reporter_sends_states_then_releases_the_pane
+      herdr = FakeHerdr.new(File.join(@tmp, "h.sock"))
+      reporter = StateBroker::Herdr::Reporter.new(StateBroker::Herdr::Target.new(herdr.path, "w1:p2"), agent: "pi")
+      broker = StateBroker.open(Paths.state_dir("s-4"), [reporter])
+      File.open(File.join(broker.dir, StateBroker::FIFO), "w") { |f| f.write("working\n") }
+      assert herdr.wait_for { |r| r.size == 1 }
+      broker.close
+      methods = herdr.requests.map { |r| r["method"] }
+      assert_equal %w[pane.report_agent pane.release_agent], methods
+      assert_equal "working", herdr.requests.first.dig("params", "state")
+      seqs = herdr.requests.map { |r| r.dig("params", "seq") }
+      assert_operator seqs[1], :>, seqs[0]
+    ensure
+      herdr&.close
+    end
+
+    def test_a_missing_herdr_socket_fails_quietly
+      target = StateBroker::Herdr::Target.new(File.join(@tmp, "nope.sock"), "w1:p2")
+      assert_nil StateBroker::Herdr.call(target, StateBroker::Herdr.release_request(target, agent: "pi", seq: 1))
+    end
+
+    def test_a_herdr_that_never_answers_times_out
+      path = File.join(@tmp, "mute.sock")
+      server = UNIXServer.new(path)
+      target = StateBroker::Herdr::Target.new(path, "w1:p2")
+      started = Time.now
+      assert_nil StateBroker::Herdr.call(target, StateBroker::Herdr.release_request(target, agent: "pi", seq: 1),
+                                         timeout: 0.2)
+      assert_operator Time.now - started, :<, 2
+    ensure
+      server&.close
     end
 
     private

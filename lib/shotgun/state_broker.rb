@@ -1,4 +1,7 @@
 require "fileutils"
+require "json"
+require "socket"
+require "io/wait"
 require_relative "error"
 
 # The agent-state broker (pitches/herdr-state-broker.md): the one way a
@@ -174,8 +177,9 @@ class Shotgun::StateBroker
     @lines.dropped
   end
 
-  # Stops the reader, delivers what is still pending, and removes the
-  # session's dir. Safe to call twice.
+  # Stops the reader, delivers what is still pending, closes the sinks
+  # that can be closed (herdr's release), and removes the session's dir.
+  # Safe to call twice.
   def close
     return if @closed
 
@@ -185,6 +189,11 @@ class Shotgun::StateBroker
     @reader.close
     @keep.close
     FileUtils.rm_rf(@dir)
+    @sinks.each do |sink|
+      sink.close if sink.respond_to?(:close)
+    rescue StandardError
+      nil
+    end
   end
 
   private
@@ -219,6 +228,107 @@ class Shotgun::StateBroker
       sink.call(state)
     rescue StandardError
       nil # one sink failing (herdr gone) must not silence the others
+    end
+  end
+
+  # herdr, seen from the host only. A launcher started in a herdr pane
+  # inherits HERDR_ENV=1, HERDR_SOCKET_PATH and HERDR_PANE_ID (the same
+  # guard herdr's own integrations use); none of them, nor the socket, is
+  # ever passed to the sandbox. The launcher speaks two methods of herdr's
+  # socket API for its own pane: pane.report_agent (a state) and
+  # pane.release_agent (the session ended: screen detection takes over).
+  module Herdr
+    SOURCE = "shotgun"
+    TIMEOUT = 0.5
+
+    # socket: herdr's control socket  pane: the launching pane's id
+    Target = Struct.new(:socket, :pane)
+
+    # @param env [Hash]  @return [Target, nil] nil outside herdr
+    def self.detect(env = ENV)
+      return nil unless env["HERDR_ENV"] == "1"
+
+      socket = env["HERDR_SOCKET_PATH"].to_s
+      pane = env["HERDR_PANE_ID"].to_s
+      return nil if socket.empty? || pane.empty?
+
+      Target.new(socket, pane)
+    end
+
+    # @return [Hash] a pane.report_agent request for the launching pane
+    def self.report_request(target, state, agent:, seq:)
+      request("pane.report_agent", {"pane_id" => target.pane, "source" => SOURCE, "agent" => agent,
+                                    "state" => state, "seq" => seq})
+    end
+
+    # @return [Hash] a pane.release_agent request for the launching pane
+    def self.release_request(target, agent:, seq:)
+      request("pane.release_agent", {"pane_id" => target.pane, "source" => SOURCE, "agent" => agent, "seq" => seq})
+    end
+
+    def self.request(method, params)
+      {"id" => "#{SOURCE}:#{Process.pid}:#{params["seq"]}", "method" => method, "params" => params}
+    end
+    private_class_method :request
+
+    # Sends one request and waits briefly for its response line. Best
+    # effort: herdr being gone, slow or refusing never fails the session.
+    # @return [Hash, nil] the response, nil on any failure
+    def self.call(target, request, timeout: TIMEOUT)
+      sock = Socket.new(:UNIX, :STREAM)
+      begin
+        if sock.connect_nonblock(Socket.sockaddr_un(target.socket), exception: false) == :wait_writable
+          return nil unless sock.wait_writable(timeout)
+
+          begin
+            sock.connect_nonblock(Socket.sockaddr_un(target.socket))
+          rescue Errno::EISCONN
+            nil
+          end
+        end
+        sock.write(JSON.generate(request) + "\n")
+        line = +""
+        until line.include?("\n") || line.bytesize > 65_536
+          return nil unless sock.wait_readable(timeout)
+
+          chunk = sock.read_nonblock(4096, exception: false)
+          break if chunk.nil?
+          next if chunk == :wait_readable
+
+          line << chunk
+        end
+        JSON.parse(line.lines.first.to_s)
+      ensure
+        sock.close
+      end
+    rescue SystemCallError, IOError, JSON::ParserError, ArgumentError
+      nil
+    end
+
+    # A StateBroker sink that reports each state for the launching pane and
+    # releases the pane when the broker closes.
+    class Reporter
+      def initialize(target, agent:)
+        @target = target
+        @agent = agent
+        @seq = 0
+      end
+
+      def call(state)
+        Herdr.call(@target, Herdr.report_request(@target, state, agent: @agent, seq: next_seq))
+      end
+
+      def close
+        Herdr.call(@target, Herdr.release_request(@target, agent: @agent, seq: next_seq))
+      end
+
+      private
+
+      # herdr orders reports by seq; microseconds keep a later launcher in
+      # the same pane ahead of an earlier one
+      def next_seq
+        @seq = [@seq + 1, (Time.now.to_f * 1_000_000).to_i].max
+      end
     end
   end
 

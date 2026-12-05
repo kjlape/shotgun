@@ -3,6 +3,7 @@ require "open3"
 require "fileutils"
 require "json"
 require "tmpdir"
+require_relative "../fake_herdr"
 
 module Shotgun
   # The agent-state channel through the CLI (StateBroker). A fake podman on
@@ -95,7 +96,39 @@ module Shotgun
       assert_equal "idle", states.last
     end
 
+    def test_a_herdr_pane_turns_the_channel_on_and_never_reaches_the_sandbox
+      socket = File.join(@tmp, "herdr.sock")
+      _out, err, status = Open3.capture3(env("SHOTGUN_NO_LAUNCH" => "1", **herdr_env(socket)), exe, @repo)
+      assert status.success?, err
+      assert_includes err, ":/opt/shotgun/state:ro,z"
+      refute_includes err, "HERDR"
+      refute_includes err, socket
+    end
+
+    def test_reported_states_reach_herdr_for_the_launching_pane_then_it_is_released
+      herdr = FakeHerdr.new(File.join(@tmp, "herdr.sock"))
+      _out, err, status = Open3.capture3(env("FAKE_REPORT" => "working\\nidle\\n", **herdr_env(herdr.path)),
+                                         exe, "--agent", "claude", @repo, "--", "true")
+      assert status.success?, err
+      requests = herdr.requests
+      assert_equal "pane.release_agent", requests.last["method"]
+      reports = requests.select { |r| r["method"] == "pane.report_agent" }
+      refute_empty reports
+      assert(requests.all? { |r| r.dig("params", "pane_id") == "w3:p7" && r.dig("params", "source") == "shotgun" })
+      assert(reports.all? { |r| r.dig("params", "agent") == "claude" })
+      assert_equal "idle", reports.last.dig("params", "state")
+      run = File.readlines(File.join(@fake, "log")).find { |l| l.start_with?("run ") }
+      refute_includes run, "HERDR"
+      refute_includes run, herdr.path
+    ensure
+      herdr&.close
+    end
+
     private
+
+    def herdr_env(socket)
+      {"HERDR_ENV" => "1", "HERDR_SOCKET_PATH" => socket, "HERDR_PANE_ID" => "w3:p7"}
+    end
 
     def env(extra = {})
       {"HOME" => @home, "FAKE_DIR" => @fake, "PATH" => "#{@fake}:#{ENV.fetch("PATH")}"}.merge(extra)

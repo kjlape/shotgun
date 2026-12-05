@@ -98,7 +98,8 @@ module Shotgun
 
       begin
         plan = Shotgun::Plan.for(repo_dir, args, egress: opts[:egress], agent: opts[:agent],
-                                                 session_id: opts[:session_id], state: events.enabled?)
+                                                 session_id: opts[:session_id],
+                                                 state: events.enabled? || !herdr.nil?)
       rescue Shotgun::Error => e
         return refused.call(e.message)
       end
@@ -275,15 +276,26 @@ module Shotgun
 
     # Opens the session's agent-state channel (StateBroker) when the plan has
     # it on: creates and vets its dir (Paths.state_dir), and sends each state
-    # the agent reports to the --events stream as a "state" event. Closed
-    # (pending state delivered, dir removed) once the container has ended,
+    # the agent reports to the --events stream as a "state" event and, from a
+    # herdr pane, to herdr for that pane. Closed (pending state delivered,
+    # herdr's pane released, dir removed) once the container has ended,
     # before the "exit" event.
     # @return [StateBroker, nil]
     def self.open_state(plan, id, events)
       return nil unless plan.state
 
       sinks = [->(state) { events.emit("state", "session_id" => id, "state" => state, "source" => "agent") }]
+      if (target = herdr)
+        sinks << Shotgun::StateBroker::Herdr::Reporter.new(target, agent: plan.agent.name)
+      end
       Shotgun::StateBroker.open(Shotgun::Paths.state_dir(id), sinks)
+    end
+
+    # The herdr pane this launcher runs in, from its own environment; nil
+    # outside herdr. (Never passed on: podman gets no host environment.)
+    # @return [StateBroker::Herdr::Target, nil]
+    def self.herdr
+      Shotgun::StateBroker::Herdr.detect(ENV)
     end
 
     # Runs the block with the egress proxy up and its address pinned into

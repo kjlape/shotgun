@@ -4,6 +4,7 @@ require "fileutils"
 require "tmpdir"
 require "json"
 require "securerandom"
+require_relative "../fake_herdr"
 
 # The agent-state channel in a real sandbox: what the sandbox writes reaches
 # the launcher's --events stream (and, in a herdr pane, a fake herdr socket),
@@ -66,11 +67,40 @@ class Shotgun::StateBrokerIntegrationTest < Minitest::Test
     assert((got - %w[working blocked idle]).empty?)
   end
 
+  # Launched from a (fake) herdr pane: the state arrives tagged with the
+  # launcher's pane, and the sandbox has no trace of herdr: no HERDR_*
+  # variable, nothing at the socket's path, no unix socket file anywhere.
+  def test_from_a_herdr_pane_states_reach_herdr_tagged_with_the_pane_and_the_socket_stays_out
+    herdr = FakeHerdr.new(File.join(@tmp, "herdr.sock"))
+    extra = {"HERDR_ENV" => "1", "HERDR_SOCKET_PATH" => herdr.path, "HERDR_PANE_ID" => "w9:p4"}
+    out, status = launch(<<~SH, extra, events: false)
+      env | grep -q '^HERDR' && echo HERDR-ENV
+      [ -e #{herdr.path} ] && echo SOCKET-PATH
+      [ -e #{@tmp} ] && echo TMP-VISIBLE
+      echo "SOCKETS: $(find / -type s 2>/dev/null | grep -v -e '^/proc/' -e '^/sys/' | tr '\\n' ' ')"
+      sh "$SHOTGUN_STATE" working
+      sleep 0.4
+      sh "$SHOTGUN_STATE" idle
+      sleep 0.3
+    SH
+    assert status.success?, out
+    refute_match(/HERDR-ENV|SOCKET-PATH|TMP-VISIBLE/, out)
+    assert_match(/^SOCKETS: $/, out)
+    assert herdr.wait_for { |r| r.any? { |q| q["method"] == "pane.release_agent" } }, herdr.requests.inspect
+    requests = herdr.requests
+    assert(requests.all? { |q| q.dig("params", "pane_id") == "w9:p4" })
+    states = requests.select { |q| q["method"] == "pane.report_agent" }.map { |q| q.dig("params", "state") }
+    assert_equal %w[working idle], states
+    assert_equal "pi", requests.first.dig("params", "agent")
+  ensure
+    herdr&.close
+  end
+
   private
 
-  def launch(script)
-    out, status = Open3.capture2e(env, exe, "--headless", "--session-id", @id, "--events", @events,
-                                  @repo, "--", "sh", "-c", script, stdin_data: "")
+  def launch(script, extra = {}, events: true)
+    args = ["--headless", "--session-id", @id, *(["--events", @events] if events)]
+    out, status = Open3.capture2e(env.merge(extra), exe, *args, @repo, "--", "sh", "-c", script, stdin_data: "")
     [out, status]
   end
 

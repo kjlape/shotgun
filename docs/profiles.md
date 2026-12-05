@@ -687,7 +687,8 @@ Supervising Sessions for the event fields and exit statuses.
 
 ### Agent state reports
 
-When someone listens (`--events`), the sandbox gets one more thing: a
+When someone listens (`--events`, or a launch from a herdr pane), the
+sandbox gets one more thing: a
 write-only channel for saying what the agent is doing. It is this session's
 own directory, `~/.local/state/shotgun/agent-state/<id>/`, mounted
 read-only at `/opt/shotgun/state`, holding a FIFO (`report`) and a reporter
@@ -696,12 +697,17 @@ read-only at `/opt/shotgun/state`, holding a FIFO (`report`) and a reporter
 words: `working`, `blocked` (waiting for the user) and `idle`. The launcher
 on the host drops anything else, drops lines over 16 bytes, and forwards at
 most one change every 0.2 s (a burst collapses to its latest state), as
-`state` events. The channel has no read path and no addressing: nothing
+`state` events and, from a herdr pane, as herdr's `pane.report_agent` for
+the launching pane (`HERDR_PANE_ID`), followed by `pane.release_agent` when
+the session ends. The launcher talks to herdr from the host; herdr's control
+socket, its directories and the `HERDR_*` variables never enter the sandbox
+(whoever holds that socket can type into any pane). The channel has no read path and no addressing: nothing
 flows back into the sandbox, it can't name another session, and it can't
 create, replace or remove anything in that directory. Other sessions'
 directories are a protected path (`~/.local/state/shotgun`), so no
 `.pi-sandbox` entry reaches them. Without a listener there is no mount and
-no reader. The directory is removed when the session ends.
+no reader. The directory is removed when the session ends, and refused
+outright if it would hold herdr's socket.
 
 ### Detected profile changes
 
