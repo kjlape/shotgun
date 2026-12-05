@@ -117,6 +117,28 @@ module Shotgun
       assert_nil ref(@repo, "refs/heads/shotgun/#{id}")
     end
 
+    # The launcher is alive and has written no exit record, but its volume
+    # doesn't exist yet (it is still bringing up egress, say): that is not an
+    # empty session, and marking it delivered would lose what the agent does.
+    def test_a_starting_session_is_left_pending
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      File.delete(File.join(@shim, "volumes", record(id)["volume"]))
+      Shotgun::Session.write(@dir, record(id).merge("pid" => Process.pid)) # this test is the live launcher
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal "nothing to deliver\n", out
+      assert_match(/^shotgun: session #{id} is still starting; not delivered\.$/, err)
+      assert_equal false, record(id)["delivered"]
+
+      Shotgun::Lifecycle.write_exit(@dir, id, Shotgun::Lifecycle.exit_record(code: 3, reason: "launch_failed"))
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal true, record(id)["delivered"], "once it has ended, an empty session is marked"
+      refute_match(/still starting/, err)
+    end
+
     def test_empty_and_vanished_sessions_are_marked_silently
       session("20260927-084215-aaaa", subjects: [])
       session("20260927-084216-bbbb", subjects: ["gone"])

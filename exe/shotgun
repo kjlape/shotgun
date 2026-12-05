@@ -497,7 +497,10 @@ module Shotgun
       failed.zero? ? 0 : 2
     end
 
-    # The body of deliver for one repo.
+    # The body of deliver for one repo. Running sessions and starting ones
+    # (Lifecycle.state: launcher alive, no exit record) are left pending: a
+    # starting session's volume may not exist yet, which prepare would take
+    # for an empty session and mark delivered.
     # @param delivered [Array<Hash>] collects the records this run marked
     #   delivered
     # @return [Integer] deliver's status
@@ -517,7 +520,17 @@ module Shotgun
         Shotgun::Paths.validate_repo(repo)
         dir = Shotgun::Session.dir(repo)
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
-        pending = undelivered.empty? ? [] : Shotgun::Session.pending(undelivered, running: Shotgun::Session.running_ids)
+        pending = []
+        unless undelivered.empty?
+          running = Shotgun::Session.running_ids
+          # a starting session (launcher alive, no exit record) may not have
+          # created its volume yet: prepare would take it for empty and it
+          # would be marked delivered before the agent ran
+          starting, pending = Shotgun::Session.pending(undelivered, running: running).partition do |r|
+            Shotgun::Lifecycle.state(r, exit: Shotgun::Lifecycle.read_exit(dir, r["id"]), running: running) == "starting"
+          end
+          starting.each { |r| warn "shotgun: session #{r["id"]} is still starting; not delivered." }
+        end
         items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures, held: held)
         mark_held(dir, pending, held)
         empty.each do |r|

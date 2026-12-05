@@ -337,6 +337,7 @@ Host-side command that collects **ended** sessions and creates `shotgun/<id>` br
 - Validates clones: refuses symlinks, redirects, temp refs
 - Fetched objects are fsck-checked
 - Clean empty sessions or gone volumes → delivered silently
+- Running and starting sessions (launcher alive, no exit record yet) are left for a later run; a starting one is named on stderr
 - `shotgun deliver --clean` then removes the volumes of the sessions it just delivered
 - `shotgun clean --all` warns that discarding sessions loses any uncommitted work still in them
 

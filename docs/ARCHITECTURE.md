@@ -91,6 +91,8 @@ Host-side only, never inside a sandbox. `CLI.deliver` in `exe/shotgun`:
 ```
 Paths.validate_repo
 Session.all → undelivered → Session.pending(running: Session.running_ids)
+                         minus Lifecycle.state "starting" (launcher alive, no
+                         exit record: its volume may not exist yet)
 Deliver.prepare          phase 1, no branches:
   preflight              every session first: volume mountpoint (gone → no
                          check), check_clone, WorkspaceStatus.dirty?; a dirty
