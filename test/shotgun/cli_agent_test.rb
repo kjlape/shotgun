@@ -41,6 +41,23 @@ module Shotgun
       end
     end
 
+    def test_codex_forwards_its_credentials_read_only_and_its_config_to_the_side_path
+      with_repo do |repo, home|
+        dir = File.join(home, ".codex")
+        FileUtils.mkdir_p(File.join(dir, "sessions"))
+        File.write(File.join(dir, "auth.json"), "{}")
+        File.write(File.join(dir, "config.toml"), "")
+        out, err, status = Open3.capture3(env(home), exe, "--headless", "--agent", "codex", repo)
+        assert_equal 0, status.exitstatus, err
+        assert_includes out.lines(chomp: true), "forwarding (read-only): ~/.codex/auth.json, ~/.codex/config.toml"
+        assert_includes out.lines(chomp: true), "agent home: /home/dev/.codex (writable, this session only)"
+        assert_includes err, " -v #{dir}/auth.json:/home/dev/.codex/auth.json:ro "
+        assert_includes err, " -v #{dir}/config.toml:#{Agent::CODEX_FORWARDED_CONFIG}:ro "
+        assert_includes err, " -e CODEX_HOME\\=/home/dev/.codex "
+        refute_includes err, "#{dir}/sessions"
+      end
+    end
+
     def test_flag_takes_the_equals_form_any_order_and_run
       with_repo do |repo, home|
         out, err, status = Open3.capture3(env(home), exe, "run", "--agent=codex", "--egress", repo, "--", "codex", "exec", "hi")

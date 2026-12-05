@@ -488,6 +488,8 @@ list is the vetted one in `lib/shotgun/harness.rb`:
 - **Claude Code:** `~/.claude/.credentials.json`, `~/.claude/settings.json`,
   `~/.claude/CLAUDE.md`, and the entries of `~/.claude/skills`,
   `~/.claude/agents`, `~/.claude/commands`.
+- **Codex:** `~/.codex/auth.json`, `~/.codex/config.toml`,
+  `~/.codex/AGENTS.md`.
 
 Never forwarded: transcripts, history, sessions, logs, caches, plugins, hook
 scripts, and Claude Code's account file `~/.claude.json` (every project's
@@ -496,10 +498,11 @@ history and its MCP servers' secrets). `~/.claude`, `~/.claude.json` and
 mount them, and a forwarded symlink that resolves into one refuses the
 launch.
 
-**A session-only home.** Claude Code writes to its config directory
-constantly, so it gets a fresh, empty, writable directory at
-`/home/dev/.claude` that is private to the session and **discarded when it
-ends** (a tmpfs owned by the sandbox user; nothing of it is on the host).
+**A session-only home.** Claude Code and Codex write to their config
+directories constantly, so each gets a fresh, empty, writable directory
+(`/home/dev/.claude`, `/home/dev/.codex`) that is private to the session and
+**discarded when it ends** (a tmpfs owned by the sandbox user; nothing of it
+is on the host).
 The read-only files sit inside it; writing to them fails (`Read-only file
 system`). Nothing carries over between launches: no resuming an earlier
 conversation. Shotgun seeds a minimal account file there so Claude Code
@@ -509,6 +512,15 @@ own flags (`--permission-mode`, `--allowedTools`, …) in the command when an
 unattended run needs fewer prompts. Its auto-updater, telemetry and the
 claude.ai connectors (the account's mail, calendar and drives) are switched
 off in the sandbox.
+
+Codex's credentials are bound read-only in its home like Claude Code's.
+Its `config.toml` is bound read-only beside it and **copied** into the home
+at start, with `[projects."/workspace"] trust_level = "trusted"` appended
+unless your config already names `/workspace`: Codex saves its trust
+decision in that file, and the copy lives only as long as the session.
+Codex's own approval policy and sandbox mode are untouched; `codex exec`
+runs read-only unless you pass `--sandbox workspace-write` (its sandbox
+works inside shotgun's).
 
 **Missing agent.** Every agent but pi runs behind a small check: if the
 image has no `claude` (or `codex`) on `PATH`, the sandbox prints

@@ -1,5 +1,6 @@
 require_relative "error"
 require_relative "paths"
+require_relative "agent"
 
 # Vetted host harness configuration forwarded into the sandbox.
 #
@@ -57,6 +58,25 @@ require_relative "paths"
 #                          discarded at exit
 #     plugins/ hooks/      executable code and its caches
 #     cache/ statsig/ telemetry/ state/ daemon/ jobs/  caches and runtime state
+#
+# Codex ("codex"; audit of ~/.codex, 2026-12-05, Codex 0.174.0). Its home is
+# a session-only tmpfs at /home/dev/.codex (Agent; CODEX_HOME):
+#   forwarded, read-only:
+#     auth.json     ChatGPT sign-in tokens or an API key — the practicality
+#                   concession. Read-only: a refresh can't be saved
+#     config.toml   model, provider, features. Bound at a side path
+#                   (Agent::CODEX_FORWARDED_CONFIG) and copied into the home
+#                   at start, because Codex writes its trust decision there;
+#                   the copy is session-only. Its [projects] entries name
+#                   host paths and are inert in the sandbox
+#     AGENTS.md     user instructions
+#   deliberately NOT forwarded:
+#     sessions/ history.jsonl log/ *.sqlite (state, logs, memories, goals,
+#     queue)        transcripts, history and their databases
+#     models_cache.json installation_id .tmp/ tmp/ cache/  regenerable
+#     plugins/ skills/ hooks.json and the scripts it names  executable code;
+#                   Codex installs its own system skills into the home
+#     auth.json.lock auth.lock  lock files
 class Shotgun::Harness
   # host_rel: under the host's $HOME  container_abs: where it lands in the sandbox
   Entry = Struct.new(:host_rel, :container_abs, keyword_init: true)
@@ -74,7 +94,12 @@ class Shotgun::Harness
     ].freeze,
     "claude" => %w[.credentials.json settings.json CLAUDE.md skills agents commands].map do |name|
       Entry.new(host_rel: ".claude/#{name}", container_abs: "/home/dev/.claude/#{name}")
-    end.freeze
+    end.freeze,
+    "codex" => [
+      Entry.new(host_rel: ".codex/auth.json", container_abs: "/home/dev/.codex/auth.json"),
+      Entry.new(host_rel: ".codex/config.toml", container_abs: Shotgun::Agent::CODEX_FORWARDED_CONFIG),
+      Entry.new(host_rel: ".codex/AGENTS.md", container_abs: "/home/dev/.codex/AGENTS.md")
+    ].freeze
   }.freeze
 
   # mounts:    [[host, container, "ro"], ...] — feeds RepoLaunch#extra_mounts

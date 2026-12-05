@@ -410,6 +410,48 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  # --agent claude: the summary names it, pi's config stays home, and the
+  # argv runs claude behind the agent wrapper in every profile
+  def test_agent_flag_runs_that_agent_and_forwards_none_of_pis_config
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      FileUtils.mkdir_p(File.join(home, ".pi", "agent"))
+      File.write(File.join(home, ".pi", "agent", "auth.json"), "{}")
+      with_env("HOME" => home, "WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+        %w[plain-repo compose-repo gui-repo gui-compose-repo].each do |fixture|
+          plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [], agent: "claude")
+          assert_includes plan.summary, "agent: claude (--agent)", fixture
+          assert_equal %w[shotgun-agent claude], plan.argv.last(2), fixture
+          refute_includes plan.argv.join(" "), ".pi/agent/auth.json", fixture
+        end
+        pi = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
+        assert_includes pi.argv.join(" "), ".pi/agent/auth.json"
+        refute(pi.summary.any? { |line| line.start_with?("agent: ") })
+      end
+    end
+  end
+
+  def test_agent_runs_inside_git_modes_setup
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      File.write(File.join(repo, ".pi-sandbox"), "git = true\n")
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(repo, [], agent: "codex")
+        at = plan.argv.index("shotgun-setup")
+        assert_equal ["sh", "-c"], plan.argv[at + 1, 2], "the agent wrapper runs after the clone"
+        assert_equal %w[shotgun-agent codex], plan.argv.last(2)
+        assert_equal ["shotgun-setup", "pi"], Shotgun::Plan.for(repo, []).argv.last(2), "pi as before"
+      end
+    end
+  end
+
+  def test_unknown_agent_aborts_the_plan
+    error = assert_raises(Shotgun::Error) { Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [], agent: "aider") }
+    assert_match(/unknown agent "aider"/, error.message)
+  end
+
   def test_reports_the_profile_change_since_the_last_launch
     Dir.mktmpdir do |tmp|
       tmp = File.realpath(tmp)
@@ -458,48 +500,6 @@ class Shotgun::PlanTest < Minitest::Test
         refute_includes plan.argv, "--network"
       end
     end
-  end
-
-  # --agent claude: the summary names it, pi's config stays home, and the
-  # argv runs claude behind the agent wrapper in every profile
-  def test_agent_flag_runs_that_agent_and_forwards_none_of_pis_config
-    Dir.mktmpdir do |tmp|
-      tmp = File.realpath(tmp)
-      home = File.join(tmp, "home")
-      FileUtils.mkdir_p(File.join(home, ".pi", "agent"))
-      File.write(File.join(home, ".pi", "agent", "auth.json"), "{}")
-      with_env("HOME" => home, "WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
-        %w[plain-repo compose-repo gui-repo gui-compose-repo].each do |fixture|
-          plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [], agent: "claude")
-          assert_includes plan.summary, "agent: claude (--agent)", fixture
-          assert_equal %w[shotgun-agent claude], plan.argv.last(2), fixture
-          refute_includes plan.argv.join(" "), ".pi/agent/auth.json", fixture
-        end
-        pi = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
-        assert_includes pi.argv.join(" "), ".pi/agent/auth.json"
-        refute(pi.summary.any? { |line| line.start_with?("agent: ") })
-      end
-    end
-  end
-
-  def test_agent_runs_inside_git_modes_setup
-    Dir.mktmpdir do |tmp|
-      tmp = File.realpath(tmp)
-      repo = git_fixture(tmp)
-      File.write(File.join(repo, ".pi-sandbox"), "git = true\n")
-      with_env("HOME" => File.join(tmp, "home")) do
-        plan = Shotgun::Plan.for(repo, [], agent: "codex")
-        at = plan.argv.index("shotgun-setup")
-        assert_equal ["sh", "-c"], plan.argv[at + 1, 2], "the agent wrapper runs after the clone"
-        assert_equal %w[shotgun-agent codex], plan.argv.last(2)
-        assert_equal ["shotgun-setup", "pi"], Shotgun::Plan.for(repo, []).argv.last(2), "pi as before"
-      end
-    end
-  end
-
-  def test_unknown_agent_aborts_the_plan
-    error = assert_raises(Shotgun::Error) { Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [], agent: "aider") }
-    assert_match(/unknown agent "aider"/, error.message)
   end
 
   private

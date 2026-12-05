@@ -176,4 +176,28 @@ class Shotgun::HarnessTest < Minitest::Test
     File.write(File.join(@home, ".claude", ".credentials.json"), "{}")
     refute_includes forwarding.mounts.flatten.join(" "), ".claude"
   end
+
+  # Codex: credentials in its home, config at the side path the setup copies
+  # from; sessions, logs and databases stay on the host
+  def test_codex_forwards_only_its_named_files
+    dir = File.join(@home, ".codex")
+    FileUtils.mkdir_p(File.join(dir, "sessions", "2026"))
+    %w[auth.json config.toml AGENTS.md history.jsonl state_5.sqlite hooks.json].each { |f| File.write(File.join(dir, f), "") }
+    result = Shotgun::Harness.forwarding("codex", home: @home)
+    assert_equal [
+      [File.join(dir, "auth.json"), "/home/dev/.codex/auth.json", "ro"],
+      [File.join(dir, "config.toml"), Shotgun::Agent::CODEX_FORWARDED_CONFIG, "ro"],
+      [File.join(dir, "AGENTS.md"), "/home/dev/.codex/AGENTS.md", "ro"]
+    ], result.mounts
+    assert_equal ["forwarding (read-only): ~/.codex/auth.json, ~/.codex/config.toml, ~/.codex/AGENTS.md"], result.summary_lines
+  end
+
+  def test_codex_credentials_symlinked_into_a_protected_path_refuse
+    FileUtils.mkdir_p(File.join(@home, ".codex"))
+    FileUtils.mkdir_p(File.join(@home, ".ssh"))
+    File.write(File.join(@home, ".ssh", "id_ed25519"), "key")
+    File.symlink(File.join(@home, ".ssh", "id_ed25519"), File.join(@home, ".codex", "auth.json"))
+    error = assert_raises(Shotgun::Error) { Shotgun::Harness.forwarding("codex", home: @home) }
+    assert_match(%r{refusing to forward ~/.codex/auth.json: it reaches ~/.ssh}, error.message)
+  end
 end

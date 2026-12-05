@@ -24,6 +24,10 @@ class Shotgun::Agent
 
   DEFAULT = "pi"
 
+  # where Harness binds the host's ~/.codex/config.toml (read-only); the
+  # setup copies it into the session-only home
+  CODEX_FORWARDED_CONFIG = "/opt/shotgun/forward/codex/config.toml"
+
   BUILTIN = {
     "pi" => Spec.new(name: "pi", command: nil, binary: nil, home: nil, env: {}, hosts: [], setup: nil),
     # Claude Code. Its config dir is the session-only home (CLAUDE_CONFIG_DIR
@@ -39,12 +43,28 @@ class Shotgun::Agent
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" => "1", "ENABLE_CLAUDEAI_MCP_SERVERS" => "false"},
       hosts: [],
       setup: <<~SH
-        [ -e /home/dev/.claude/.claude.json ] || printf '%s\n' '{"hasCompletedOnboarding":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}}' > /home/dev/.claude/.claude.json
+        [ -e /home/dev/.claude/.claude.json ] || printf '%s\\n' '{"hasCompletedOnboarding":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}}' > /home/dev/.claude/.claude.json
         if command -v rg >/dev/null 2>&1; then export USE_BUILTIN_RIPGREP=0; fi
       SH
     ),
-    "codex" => Spec.new(name: "codex", command: ["codex"], binary: "codex", home: nil, env: {},
-                        hosts: [], setup: nil)
+    # Codex. CODEX_HOME is the session-only home. Its config.toml is
+    # forwarded read-only to a side path (Harness) and copied into the home
+    # by the setup, with /workspace marked trusted unless the host's config
+    # already says something about it: Codex writes its trust decision into
+    # config.toml, which a read-only bind would make fail, and the copy only
+    # lives as long as the session. Its credentials (auth.json) are bound
+    # read-only in place, never copied.
+    "codex" => Spec.new(
+      name: "codex", command: ["codex"], binary: "codex", home: "/home/dev/.codex",
+      env: {"CODEX_HOME" => "/home/dev/.codex"},
+      hosts: [],
+      setup: <<~SH
+        if [ -f #{CODEX_FORWARDED_CONFIG} ]; then cat #{CODEX_FORWARDED_CONFIG} > /home/dev/.codex/config.toml; fi
+        if ! grep -qF '[projects."/workspace"]' /home/dev/.codex/config.toml 2>/dev/null; then
+          printf '\\n[projects."/workspace"]\\ntrust_level = "trusted"\\n' >> /home/dev/.codex/config.toml
+        fi
+      SH
+    )
   }.freeze
 
   # @param name [String]  @return [Spec]

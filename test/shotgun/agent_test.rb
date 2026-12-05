@@ -57,13 +57,33 @@ class Shotgun::AgentTest < Minitest::Test
     end
   end
 
-  private
+  def test_codex_gets_a_session_only_home
+    args = Shotgun::Agent.args(Shotgun::Agent.fetch("codex"))
+    assert_equal ["--tmpfs", "/home/dev/.codex:rw,exec,nosuid,nodev,mode=0700,U",
+                  "-e", "CODEX_HOME=/home/dev/.codex"], args
+  end
 
-  # runs the wrapper with only `bin` on PATH (a host that has the real
-  # agent installed must not satisfy the check)
-  def run_wrapper(agent, bin, command)
-    argv = Shotgun::Agent.command(Shotgun::Agent.fetch(agent), command)
-    Open3.capture3({"PATH" => bin}, "/bin/sh", *argv[1..])
+  # the setup copies the forwarded config into the home and trusts
+  # /workspace, once; run here against temp paths standing in for the
+  # sandbox's
+  def test_codex_setup_copies_the_config_and_trusts_the_workspace
+    Dir.mktmpdir do |tmp|
+      forwarded = File.join(tmp, "forward.toml")
+      home = File.join(tmp, "home")
+      FileUtils.mkdir_p(home)
+      File.write(forwarded, %(model = "gpt-x"\n[features]\nweb = true\n))
+      out = codex_setup(forwarded, home)
+      assert_equal %(model = "gpt-x"\n[features]\nweb = true\n\n[projects."/workspace"]\ntrust_level = "trusted"\n), out
+      assert_equal "gpt-x", TomlRB.parse(out)["model"]
+      assert_equal "trusted", TomlRB.parse(out).dig("projects", "/workspace", "trust_level")
+
+      File.write(forwarded, %([projects."/workspace"]\ntrust_level = "untrusted"\n))
+      assert_equal File.read(forwarded), codex_setup(forwarded, home), "the host's own say about /workspace wins"
+
+      File.delete(forwarded)
+      File.delete(File.join(home, "config.toml"))
+      assert_equal %(\n[projects."/workspace"]\ntrust_level = "trusted"\n), codex_setup(forwarded, home), "no host config"
+    end
   end
 
   # the session-only home: a tmpfs owned by the image's user, plus env; the
@@ -85,5 +105,23 @@ class Shotgun::AgentTest < Minitest::Test
                                                   "hasCompletedProjectOnboarding" => true}}}, JSON.parse(seed))
     assert_match(%r{\[ -e /home/dev/.claude/.claude.json \] \|\|}, claude.setup, "never overwrites an existing one")
     refute_match(/dangerously|bypassPermissions|permission-mode/, claude.setup + claude.command.join(" "))
+  end
+
+  private
+
+  # runs the wrapper with only `bin` on PATH (a host that has the real
+  # agent installed must not satisfy the check)
+  def run_wrapper(agent, bin, command)
+    argv = Shotgun::Agent.command(Shotgun::Agent.fetch(agent), command)
+    Open3.capture3({"PATH" => bin}, "/bin/sh", *argv[1..])
+  end
+
+  def codex_setup(forwarded, home)
+    script = Shotgun::Agent.fetch("codex").setup
+                           .gsub(Shotgun::Agent::CODEX_FORWARDED_CONFIG, forwarded)
+                           .gsub("/home/dev/.codex", home)
+    _, err, status = Open3.capture3("/bin/sh", "-c", script)
+    assert status.success?, err
+    File.read(File.join(home, "config.toml"))
   end
 end
