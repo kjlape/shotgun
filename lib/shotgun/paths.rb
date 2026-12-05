@@ -63,7 +63,9 @@ class Shotgun::Paths
   # host podman storage (which also shadows the nested engine's), and
   # shotgun's own approvals (Approval::STORE), which the sandbox must not forge,
   # and herdr's config/state dirs, which hold its control sockets (a holder can
-  # type into any host pane), and the agent-state channels (STATE_ROOT): a
+  # type into any host pane), the agent signing key's store
+  # (.local/share/shotgun: the key is host-only, delivered by a transport,
+  # never mounted), and the agent-state channels (STATE_ROOT): a
   # session sees only its own, through state_dir, never another's.
   PROTECTED_DIRS = %w[
     .ssh .gnupg .aws .azure .kube .docker .password-store .netrc .git-credentials
@@ -72,6 +74,7 @@ class Shotgun::Paths
     .config/shotgun
     .config/herdr .local/state/herdr
     .local/state/shotgun
+    .local/share/shotgun
   ].freeze
 
   # Where each session's agent-state channel lives (StateBroker), one

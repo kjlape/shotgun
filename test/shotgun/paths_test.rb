@@ -150,6 +150,13 @@ class Shotgun::PathsTest < Minitest::Test
     refused("~/.config/shotgun/approvals.json", /protected path/)
   end
 
+  def test_rejects_the_agent_signing_key_store
+    refused("~/.local/share/shotgun", /protected path/)
+    refused("~/.local/share/shotgun/signing", /protected path/)
+    refused("~/.local/share/shotgun/signing/agent_ed25519", /protected path/)
+    refused("~/.local/share", /protected path/)
+  end
+
   def test_rejects_herdr_config_and_state_dirs
     refused("~/.config/herdr", /protected path/)
     refused("~/.config/herdr/sessions/work/herdr.sock", /protected path/)
