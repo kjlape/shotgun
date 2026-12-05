@@ -1,0 +1,67 @@
+require_relative "../test_helper"
+require "fileutils"
+require "open3"
+require "tmpdir"
+
+class Shotgun::AgentTest < Minitest::Test
+  def test_fetch_knows_the_built_in_agents
+    assert_equal %w[pi claude codex], Shotgun::Agent::BUILTIN.keys
+    assert_equal "claude", Shotgun::Agent.fetch("claude").name
+  end
+
+  def test_fetch_refuses_an_unknown_or_missing_name
+    error = assert_raises(Shotgun::Error) { Shotgun::Agent.fetch("aider") }
+    assert_equal 'agent: unknown agent "aider" (expected one of: pi, claude, codex)', error.message
+    error = assert_raises(Shotgun::Error) { Shotgun::Agent.fetch("") }
+    assert_match(/--agent needs a name/, error.message)
+  end
+
+  # pi launches exactly as before: no wrapper, no flags, the image's CMD
+  def test_pi_command_and_args_are_untouched
+    pi = Shotgun::Agent.fetch("pi")
+    assert_equal [], Shotgun::Agent.command(pi, [])
+    assert_equal %w[echo hi], Shotgun::Agent.command(pi, %w[echo hi])
+    assert_empty Shotgun::Agent.args(pi)
+    assert_empty Shotgun::Agent.args(nil)
+  end
+
+  def test_other_agents_run_their_default_or_the_args_behind_the_wrapper
+    claude = Shotgun::Agent.fetch("claude")
+    sh, flag, script, name, *rest = Shotgun::Agent.command(claude, [])
+    assert_equal ["sh", "-c", "shotgun-agent"], [sh, flag, name]
+    assert_equal ["claude"], rest
+    assert_match(/command -v claude/, script)
+    assert_match(/exec "\$@"/, script)
+    assert_equal %w[shotgun-agent claude -p hi], Shotgun::Agent.command(claude, %w[claude -p hi]).last(4)
+    assert_equal %w[shotgun-agent codex], Shotgun::Agent.command(Shotgun::Agent.fetch("codex"), []).last(2)
+  end
+
+  def test_the_wrapper_execs_the_command_when_the_binary_is_present
+    Dir.mktmpdir do |bin|
+      tool = File.join(bin, "claude")
+      File.write(tool, "#!/bin/sh\necho claude-ran \"$@\"\n")
+      File.chmod(0o755, tool)
+      out, err, status = run_wrapper("claude", bin, %w[claude --version])
+      assert status.success?, err
+      assert_equal "claude-ran --version\n", out
+    end
+  end
+
+  def test_the_wrapper_names_a_missing_binary_and_exits_127
+    Dir.mktmpdir do |bin|
+      out, err, status = run_wrapper("codex", bin, %w[codex])
+      assert_equal 127, status.exitstatus
+      assert_empty out
+      assert_match(/shotgun: the codex agent needs codex on PATH and this image has none/, err)
+    end
+  end
+
+  private
+
+  # runs the wrapper with only `bin` on PATH (a host that has the real
+  # agent installed must not satisfy the check)
+  def run_wrapper(agent, bin, command)
+    argv = Shotgun::Agent.command(Shotgun::Agent.fetch(agent), command)
+    Open3.capture3({"PATH" => bin}, "/bin/sh", *argv[1..])
+  end
+end

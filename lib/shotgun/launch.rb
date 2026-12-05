@@ -1,6 +1,7 @@
 require_relative "error"
 require_relative "mask"
 require_relative "egress"
+require_relative "agent"
 
 # extra_mounts: [[host_path, container_path(, options)], ...] from Paths.mounts
 #   and GitDir; options default to "z"
@@ -12,8 +13,11 @@ require_relative "egress"
 #   bind (Paths.mask_source), needed when any entry is a file
 # egress: the Egress::Policy; when enabled, the sandbox joins its internal
 #   network and gets the proxy variables (Egress.args)
+# agent: the Agent::Spec being launched; its session-only home and
+#   environment (Agent.args) go into the base argv. nil: none (pi's are empty)
 RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts,
-                        :workspace_volume, :labels, :masks, :mask_source, :egress, keyword_init: true)
+                        :workspace_volume, :labels, :masks, :mask_source, :egress, :agent,
+                        keyword_init: true)
 
 class Shotgun::Launch
   DEFAULT_IMAGE = "localhost/shotgun-agent:latest"
@@ -61,6 +65,7 @@ class Shotgun::Launch
       *Shotgun::Mask.args(launch.masks || [], root: launch.workspace_volume ? "/host" : "/workspace",
                                               source: launch.mask_source),
       *Shotgun::Egress.args(launch.egress),
+      *Shotgun::Agent.args(launch.agent),
       "-w", "/workspace",
       image
     ]

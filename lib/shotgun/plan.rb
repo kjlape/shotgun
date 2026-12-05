@@ -69,7 +69,13 @@ class Shotgun::Plan
   # network and lists the policy in the summary, and the CLI creates both
   # after approval. Hosts .pi-sandbox adds beyond --egress ride on the
   # approval request (Egress::Policy#grants).
+  # The agent (Agent: pi by default, or Claude Code / Codex from --agent)
+  # decides what is forwarded (Harness, only that agent's vetted list) and
+  # what runs: pi keeps the launch's args (or the image's CMD) untouched;
+  # another agent's default command, or the args, run behind Agent.command's
+  # wrapper (binary check, setup), inside git mode's setup when git = true.
   # @param egress [Boolean] --egress was passed
+  # @param agent [String, nil] --agent's value; nil: the default
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
   # @return [Plan]
@@ -77,7 +83,8 @@ class Shotgun::Plan
   #   redirect GitTopology.verify! refuses, or a
   #   Containerfile that escapes the repo, can't be read, or breaks the image
   #   contract
-  def self.for(repo_dir, args, egress: false, running: -> { Shotgun::Session.running_ids })
+  def self.for(repo_dir, args, egress: false, agent: nil, running: -> { Shotgun::Session.running_ids })
+    spec = Shotgun::Agent.fetch(agent || Shotgun::Agent::DEFAULT)
     facts = Shotgun::Scan.repo_facts(repo_dir)
     Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
@@ -97,7 +104,8 @@ class Shotgun::Plan
                                                   egress: policy.grants)
     profile_change = Shotgun::Approval.profile_change(repo_dir, profile: profile, facts: facts)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
-    forward = Shotgun::Harness.forwarding(Shotgun::Harness::AGENT)
+    forward = Shotgun::Harness.forwarding(spec.name)
+    agent_command = Shotgun::Agent.command(spec, args)
     if override.git
       git_mount = Shotgun::GitDir.mount(abs, root: "/host")
       git_mount &&= [*git_mount, "ro,z"]
@@ -107,11 +115,11 @@ class Shotgun::Plan
       identity = Shotgun::GitDir.identity(abs)
       session = Shotgun::Session.new_record(abs, id: id, base: base)
       command = Shotgun::Session.setup_command(id: id, base: base, name: identity[:name],
-                                               email: identity[:email], command: args)
+                                               email: identity[:email], command: agent_command)
     else
       git_mount = Shotgun::GitDir.mount(abs)
       git_guards = Shotgun::GitDir.guards(abs)
-      command = args
+      command = agent_command
     end
 
     # planning never shells out to podman: the tag the CLI will build after
@@ -131,7 +139,8 @@ class Shotgun::Plan
       labels: session && {Shotgun::Session::LABEL => session["id"]},
       masks: masks.masked,
       mask_source: mask_source,
-      egress: policy
+      egress: policy,
+      agent: spec
     )
 
     argv, extra_summary =
@@ -160,6 +169,7 @@ class Shotgun::Plan
     summary = [
       "detected profile: #{profile}",
       *([image_line] if image_line),
+      *(["agent: #{spec.name} (--agent)"] unless spec.name == Shotgun::Agent::DEFAULT && agent.nil?),
       *([pending_notice(pending)] if pending > 0),
       *([held_notice(held_back)] if held_back > 0),
       *extra_summary,

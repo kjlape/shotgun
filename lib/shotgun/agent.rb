@@ -1,0 +1,87 @@
+require "shellwords"
+require_relative "error"
+
+# The coding agents shotgun knows how to run (pitches/byo-cli-coding-agent.md).
+# Each is a small description, not a plugin: what it runs, which binary must
+# be on the image's PATH, the writable home it needs inside the sandbox, its
+# environment, the hosts it needs under the egress allowlist, and a setup
+# snippet run inside the sandbox before it starts. Which host files each may
+# forward read-only is the vetted list in Harness (VETTED, keyed by the same
+# name) — the one place forwarded config is audited.
+#
+# pi is the default and launches exactly as before this table existed: no
+# wrapper, no extra flags, the image's own CMD when no command is given.
+class Shotgun::Agent
+  # name:    what --agent and .pi-sandbox `agent` take
+  # command: the default command when the launch names none (nil: the image's CMD)
+  # binary:  checked on the sandbox's PATH before anything runs (nil: no check)
+  # home:    a writable directory the agent keeps its state in, created empty
+  #          for each session (a tmpfs) and gone when it ends; nil for none
+  # env:     {VAR => value} set in the sandbox (never credentials)
+  # hosts:   hosts the egress allowlist lets through when this agent is chosen
+  # setup:   shell run inside the sandbox before the command; nil for none
+  Spec = Struct.new(:name, :command, :binary, :home, :env, :hosts, :setup, keyword_init: true)
+
+  DEFAULT = "pi"
+
+  BUILTIN = {
+    "pi" => Spec.new(name: "pi", command: nil, binary: nil, home: nil, env: {}, hosts: [], setup: nil),
+    "claude" => Spec.new(name: "claude", command: ["claude"], binary: "claude", home: nil, env: {},
+                         hosts: [], setup: nil),
+    "codex" => Spec.new(name: "codex", command: ["codex"], binary: "codex", home: nil, env: {},
+                        hosts: [], setup: nil)
+  }.freeze
+
+  # @param name [String]  @return [Spec]
+  # @raise [Shotgun::Error] for a name that is not built in
+  def self.fetch(name)
+    BUILTIN.fetch(name) do
+      raise Shotgun::Error, "agent: #{name.to_s.empty? ? "--agent needs a name" : "unknown agent #{name.inspect}"} " \
+                            "(expected one of: #{BUILTIN.keys.join(", ")})"
+    end
+  end
+
+  # The command the sandbox runs. pi's is the launch's own args, untouched
+  # (empty: the image's CMD). Every other agent's — its default command when
+  # args are empty, args verbatim otherwise — runs behind a small sh wrapper
+  # that first checks the agent's binary is on PATH (so a custom image
+  # without it fails at once, naming what is missing, instead of with a bare
+  # "not found" from deep inside a supervisor's run), then runs the agent's
+  # setup, then execs the command.
+  # @param spec [Spec]  @param args [Array<String>]  @return [Array<String>]
+  def self.command(spec, args)
+    return args if spec.binary.nil?
+
+    command = args.empty? ? spec.command : args
+    ["sh", "-c", wrapper(spec), "shotgun-agent", *command]
+  end
+
+  # @param spec [Spec]  @return [String] the wrapper script
+  def self.wrapper(spec)
+    bin = Shellwords.escape(spec.binary)
+    <<~SH
+      if ! command -v #{bin} >/dev/null 2>&1; then
+        echo "shotgun: the #{spec.name} agent needs #{bin} on PATH and this image has none; rebuild the default image from container/ or install it in yours (docs/profiles.md, Agents)" >&2
+        exit 127
+      fi
+      #{spec.setup}
+      exec "$@"
+    SH
+  end
+
+  # Podman flags for the agent: its session-only home (a tmpfs owned by the
+  # image's user) and its environment. Empty for pi. They go into Launch's
+  # base argv, so every profile carries them.
+  # @param spec [Spec, nil]  @return [Array<String>]
+  def self.args(spec)
+    return [] if spec.nil?
+
+    [*(["--tmpfs", "#{spec.home}:#{HOME_OPTIONS}"] if spec.home),
+     *spec.env.flat_map { |var, value| ["-e", "#{var}=#{value}"] }]
+  end
+
+  # rw: the agent writes here; exec: agents unpack helpers into their home
+  # (Codex's bundled bubblewrap); U: chown to the image's user (dev), which a
+  # plain tmpfs would leave owned by root; 0700 like a real home dir.
+  HOME_OPTIONS = "rw,exec,nosuid,nodev,mode=0700,U"
+end

@@ -32,7 +32,7 @@ class Shotgun::HarnessTest < Minitest::Test
   end
 
   def forwarding
-    Shotgun::Harness.forwarding(Shotgun::Harness::AGENT, home: @home)
+    Shotgun::Harness.forwarding("pi", home: @home)
   end
 
   def test_forwards_vetted_files_read_only
@@ -132,7 +132,7 @@ class Shotgun::HarnessTest < Minitest::Test
   end
 
   def test_unknown_harness_is_empty
-    result = Shotgun::Harness.forwarding("claude", home: @home)
+    result = Shotgun::Harness.forwarding("nobody", home: @home)
     refute result.any?
     assert_empty result.summary_lines
   end

@@ -1,7 +1,7 @@
 require_relative "error"
 require_relative "paths"
 require_relative "slug"
-require_relative "harness"
+require_relative "agent"
 require "fileutils"
 require "json"
 require "securerandom"
@@ -234,10 +234,10 @@ class Shotgun::Session
   # (values only, never a mount); nil falls back to FALLBACK_NAME/EMAIL.
   # @param id [String]  @param base [String] 40-hex SHA
   # @param name [String, nil]  @param email [String, nil]
-  # @param command [Array<String>] the agent command; empty → [Harness::AGENT]
+  # @param command [Array<String>] the agent command; empty → pi (Agent::DEFAULT)
   # @return [Array<String>]
   def self.setup_command(id:, base:, name:, email:, command:)
-    command = [Shotgun::Harness::AGENT] if command.nil? || command.empty?
+    command = [Shotgun::Agent::DEFAULT] if command.nil? || command.empty?
     script = <<~SH
       set -e
       git clone --quiet --no-checkout --no-hardlinks /host /workspace

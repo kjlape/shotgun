@@ -3,10 +3,9 @@ require_relative "paths"
 
 # Vetted host harness configuration forwarded into the sandbox.
 #
-# The image's agent is pi (container/Containerfile) and its state volume is
-# always mounted at /home/dev/.pi, so pi's vetted list applies to every
-# launch. The table is keyed by harness name for the day the image ships
-# several agents.
+# Keyed by agent name (Agent::BUILTIN): only the launched agent's list is
+# forwarded, so choosing Claude Code or Codex forwards none of pi's config
+# and vice versa. pi is the default agent.
 #
 # Vetted (audit of the host's ~/.pi/agent and ~/.agents, 2026-09-27):
 #   forwarded, read-only:
@@ -32,14 +31,11 @@ require_relative "paths"
 #     models-store.json    discovery cache that also caches refreshed Radius
 #                          gateway tokens; regenerable, so it stays behind
 class Shotgun::Harness
-  # the image's agent
-  AGENT = "pi"
-
   # host_rel: under the host's $HOME  container_abs: where it lands in the sandbox
   Entry = Struct.new(:host_rel, :container_abs, keyword_init: true)
 
   VETTED = {
-    AGENT => [
+    "pi" => [
       Entry.new(host_rel: ".pi/agent/models.json", container_abs: "/home/dev/.pi/agent/models.json"),
       Entry.new(host_rel: ".pi/agent/auth.json", container_abs: "/home/dev/.pi/agent/auth.json"),
       Entry.new(host_rel: ".pi/agent/settings.json", container_abs: "/home/dev/.pi/agent/settings.json"),
