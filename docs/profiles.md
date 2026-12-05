@@ -10,7 +10,9 @@ The default. Repo mounted read/write at `/workspace`; agent state in a named
 volume. Nothing else from `$HOME` is writable, no host container socket. TUI
 apps need nothing special beyond a real PTY. Standard container-to-host
 networking reaches host-published ports — use this when a stack already runs
-on the host.
+on the host. Network egress is **unbounded by default** in every profile;
+see [Network egress](#network-egress) for the opt-in allowlist (under it,
+host-published ports are out of reach too).
 
 The git dir's `hooks/` and `config` (and `config.worktree` files, when
 `extensions.worktreeConfig` is on) are mounted read-only, as is a linked
@@ -246,6 +248,102 @@ non-empty file or one that reaches a protected path refuses the launch.
 **Guarantee:** a secret file that matches the list when the session starts
 reads as empty inside the sandbox and can't be changed from it.
 
+## Network egress
+
+**By default egress is unbounded:** in every profile the sandbox reaches
+whatever the host's network can, so whatever the agent can read it can send
+anywhere. The allowlist below is **off unless you turn it on**.
+
+Turn it on from the host with a flag, or from the repo:
+
+```sh
+shotgun --egress <repo>          # also: shotgun run --egress <repo>
+```
+
+```toml
+[egress]
+policy = "allowlist"             # "open" (the default) or "allowlist"
+allow = ["*.mycorp.example"]     # hosts added to the built-in list
+defaults = false                 # optional: drop the built-in list, keep only `allow`
+```
+
+Under the policy the sandbox is **deny-by-default**. It runs on its own
+internal podman network with no route out; the only other host on that
+network is a proxy that allows listed hosts on ports **443 and 80** and
+refuses everything else with `403`. The control is the network, not the
+`HTTP_PROXY` variables shotgun sets for convenience (`HTTP_PROXY`,
+`HTTPS_PROXY`, lower-case too, and `NO_PROXY=localhost,127.0.0.1,::1`):
+
+- `curl https://api.anthropic.com` connects through the proxy;
+  `curl https://example.com` gets `403` from it.
+- A program that ignores the proxy variables (`curl --noproxy '*'`, a raw
+  socket to `1.1.1.1:443`) fails with `Network unreachable`.
+- DNS fails: the sandbox's resolver is `127.0.0.1`, where nothing listens,
+  and a query to `8.8.8.8` has no route. Nothing needs it: the proxy
+  resolves names itself.
+- The sandbox can't change its own routes or addresses, even as root in a
+  nested engine.
+- **Nested containers in `compose` and `gui-compose` are covered too**: they
+  reach the network through the outer sandbox's, so a direct connection or
+  DNS query fails there as well, and podman passes the proxy variables into
+  them. Image pulls inside the sandbox go through the proxy.
+- The proxy resolves each name once and refuses an allowed name that
+  resolves to loopback, link-local, multicast or one of its own networks.
+
+**Built-in list:** the model APIs (`api.anthropic.com`, `api.openai.com`),
+RubyGems (`rubygems.org`, `index.rubygems.org`), npm and yarn
+(`registry.npmjs.org`, `registry.yarnpkg.com`, `repo.yarnpkg.com`), GitHub
+(`github.com`, `codeload.github.com`, `objects.githubusercontent.com`), and
+container registries with their download CDNs (Docker Hub: `docker.io`,
+`registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com`,
+`production.cloudfront.docker.com`; `ghcr.io`,
+`pkg-containers.githubusercontent.com`; `quay.io`, `*.quay.io`).
+
+**Host syntax:** an exact name (`api.example.com`), an IPv4 address, or
+`*.example.com`, which matches every subdomain but not `example.com` itself.
+Ports, schemes, paths, `*` and single-label wildcards such as `*.com` are
+refused.
+
+**Approval.** Turning the policy on or narrowing it needs no approval:
+every allowlist is narrower than open egress. `--egress` is the host's own
+policy and wins over the repo: under it, `policy = "open"` is ignored (the
+summary says so), and an `allow` host that is not on the built-in list is a
+request like a `~/...` path (`egress allow beyond --egress: <host>`), asked
+`[y/N]` once and never approved by a headless launch.
+
+**Visibility.** The pre-launch summary and the `SHOTGUN_NO_LAUNCH` dry run
+show `egress: open (unrestricted; …)` or `egress: allowlist via proxy
+(--egress|.pi-sandbox)` and the allowed hosts. When the session ends,
+shotgun names each host the proxy refused
+(`shotgun: egress refused example.com:443`).
+
+**Lifecycle.** The network (`shotgun-egress-<hex>`) and the proxy container
+of the same name are created right before the sandbox starts and removed
+when it ends, also after a closed terminal (`SIGHUP`/`SIGTERM`). If shotgun
+itself is killed with `SIGKILL`, the next `--egress` or allowlist launch
+removes leftovers no sandbox uses any more. The dry run creates nothing.
+The proxy gets no mounts, no host sockets and nothing of `$HOME`: only the
+listen address and the allowlist. It runs from the default agent image
+(`localhost/shotgun-agent:latest`) even when `.pi-sandbox` names another
+image, so that image must be built from a current `container/`.
+
+**Limits.**
+
+- **Off by default.** The repo's `.pi-sandbox` is agent-editable, so a
+  policy set only there can be turned off for the next launch. Pass
+  `--egress` when it must hold.
+- **An allowed host that accepts data is still a channel**: a model API
+  with a forwarded key, a push to GitHub with a token, a package publish.
+  The policy bounds where data can go, not what an allowed host accepts.
+- Only ports 443 and 80: no SSH or `git://` remotes (use https), no other
+  ports.
+- Tools that ignore proxy variables fail rather than leak; some need
+  configuring to use the proxy.
+
+**Guarantee:** under the policy, the sandbox and every container nested in
+it can open connections only to the allowed hosts, on 443 and 80, through
+the proxy; nothing else leaves, DNS included.
+
 ## Sandbox image
 
 By default every sandbox runs the same image, `localhost/shotgun-agent:latest`
@@ -412,7 +510,8 @@ paths = ["tmp/", "~/.bundle"]
 request beyond the auto-detected default (a pinned profile that differs from
 detection, or a `~/...` path, which mounts read/write) needs your approval
 before launch, as does an `unmask` pattern (see [Secret files in the
-repo](#secret-files-in-the-repo)). Shotgun prints the exact request and asks `[y/N]`. A yes is
+repo](#secret-files-in-the-repo)) and, under `--egress`, an `[egress]` host
+beyond the built-in list (see [Network egress](#network-egress)). Shotgun prints the exact request and asks `[y/N]`. A yes is
 saved in `~/.config/shotgun/approvals.json`, keyed by the repo and the exact
 request (resolved profile plus each path and where it resolves), so the next
 launch doesn't ask. If anything in the request changes, including the detected
@@ -445,6 +544,10 @@ if a terminal is attached, and never defaults to yes:
 - `--yolo` with `--headless` is rejected (exit 2). No flag, environment
   variable or file an unattended caller can supply widens the sandbox:
   widening stays a `[y/N]` on the host.
+- `--egress` only narrows, so it combines with `--headless`
+  (`shotgun --headless --egress <repo>`); hosts the repo's `.pi-sandbox`
+  adds beyond it need an earlier interactive yes (see [Network
+  egress](#network-egress)).
 
 ### Detected profile changes
 

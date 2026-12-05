@@ -51,7 +51,8 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 
 - Phase 1 done: D5 (git mode on a linked worktree, end to end: works; a relative-path worktree landing on a sandbox path is now refused) and D11 (supervisor-state repro closed by test).
 - Phase 2: D2 done ([workspace-secret-masking.md](enhancements/workspace-secret-masking.md)): secret files in the repo (`.env*`, `config/master.key`, …) are covered by empty read-only overlays in every profile and in git mode; `.pi-sandbox` `mask` adds patterns, `unmask` exposes defaults behind approval.
-- Next: D1, D3, D4 (P1), then D7–D10.
+- Phase 3: D3 done ([network-egress-policy.md](enhancements/network-egress-policy.md)): an opt-in egress allowlist (`--egress`, or `.pi-sandbox` `[egress]`). The sandbox runs on an internal podman network with no route out; a proxy container beside it allows listed hosts on 443/80, and direct connections and DNS fail, nested compose containers included. Off by default; README Known Limitations says egress is unbounded unless enabled.
+- Next: D1, D4 (P1), then D7–D10.
 
 ---
 
@@ -83,7 +84,6 @@ Fixed bugs are in `bugs/archive/`.
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
 - [machine-readable-session-lifecycle](enhancements/machine-readable-session-lifecycle.md): P1, JSON launch output, session list/stop, stable exit codes
 - [session-volume-cleanup](enhancements/session-volume-cleanup.md): P2, prune ended sessions' volumes
-- [network-egress-policy](enhancements/network-egress-policy.md): P3, optional egress policy
 - [resource-limits](enhancements/resource-limits.md): P3, per-launch CPU/memory/pids/disk caps
 - [unattended-profile-restriction](enhancements/unattended-profile-restriction.md): P3, caller can forbid profiles in unattended launches
 

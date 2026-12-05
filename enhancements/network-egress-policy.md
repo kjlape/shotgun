@@ -1,6 +1,6 @@
 # Network egress policy
 
-**Status:** proposed 2026-12-05 on `cycle/unattended-app-readiness` (D3 in [unattended-app-readiness-roadmap.md](unattended-app-readiness-roadmap.md)); design below.
+**Status:** built 2026-12-05 on `cycle/unattended-app-readiness` (D3 in [unattended-app-readiness-roadmap.md](unattended-app-readiness-roadmap.md)), as designed below.
 
 **Priority:** P1 for unattended use (D3), P3 in [fleetd-integration-roadmap.md](fleetd-integration-roadmap.md) · **Where:** new `lib/shotgun/egress.rb` (allowlist, sandbox argv, proxy lifecycle), new `container/egress-proxy.mjs` (the proxy, baked into the agent image), `lib/shotgun/override.rb` (`[egress]` table), `exe/shotgun` (`--egress` flag, proxy start and teardown around the launch), `lib/shotgun/launch.rb` (network flags in every profile), `lib/shotgun/approval.rb` (hosts added under `--egress`), `lib/shotgun/plan.rb` (summary lines), `README.md` (Known Limitations)
 
@@ -26,14 +26,14 @@ Enabling or narrowing needs no approval: compared with open egress, every allowl
 - Under `--egress`, `policy = "open"` in `.pi-sandbox` is ignored (the flag wins) and the summary says so.
 - Under `--egress`, `.pi-sandbox` `allow` hosts that are not in the built-in list widen the host's policy, so they are part of the approval request like a `~/` path; a headless launch never approves them (exit 75). Without the flag they are not a grant. `defaults = false` only narrows and never asks.
 
-**Built-in list** (`Egress::DEFAULT_HOSTS`): the model APIs (`api.anthropic.com`, `api.openai.com`), RubyGems (`rubygems.org`, `index.rubygems.org`), npm and yarn (`registry.npmjs.org`, `registry.yarnpkg.com`, `repo.yarnpkg.com`), GitHub (`github.com`, `codeload.github.com`, `objects.githubusercontent.com`) and the common container registries with their blob CDNs (Docker Hub: `docker.io`, `registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com`; `ghcr.io`, `pkg-containers.githubusercontent.com`; `quay.io`, `*.quay.io`).
+**Built-in list** (`Egress::DEFAULT_HOSTS`): the model APIs (`api.anthropic.com`, `api.openai.com`), RubyGems (`rubygems.org`, `index.rubygems.org`), npm and yarn (`registry.npmjs.org`, `registry.yarnpkg.com`, `repo.yarnpkg.com`), GitHub (`github.com`, `codeload.github.com`, `objects.githubusercontent.com`) and the common container registries with their blob CDNs (Docker Hub: `docker.io`, `registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com`, `production.cloudfront.docker.com`; `ghcr.io`, `pkg-containers.githubusercontent.com`; `quay.io`, `*.quay.io`).
 
 **Host syntax.** An exact name (`api.example.com`) or a wildcard `*.example.com`, which matches any subdomain but not `example.com` itself. Names are case-insensitive; an IPv4 literal is allowed as an exact entry. Refused: ports (`host:8443`), schemes, paths, a bare `*`, and a wildcard over a single label (`*.com`), which would be open egress in practice. Ports are fixed to 443 and 80.
 
 **Mechanism.** Per launch, Shotgun creates:
 
 1. an internal podman network, `shotgun-egress-<hex>` (`podman network create --internal --disable-dns`). Netavark gives an internal network no gateway and no NAT: a container on it gets an address and a route for the subnet, nothing else. With DNS disabled there is no aardvark-dns on it either.
-2. a proxy container, `shotgun-egress-<hex>`, on that network (at a fixed address in its subnet) and on podman's default `podman` network, which has the way out. It runs `container/egress-proxy.mjs` with node from the default agent image, so there is no new image or dependency. It gets no mounts, no host sockets and no `$HOME`: its whole input is the listen address and the allowlist in two environment variables. It runs read-only, with every capability dropped, `no-new-privileges` and `net.ipv4.ip_forward=0`.
+2. a proxy container, `shotgun-egress-<hex>`, on that network (at the subnet's second address) and on podman's default `podman` network, which has the way out. It runs `container/egress-proxy.mjs` with node from the default agent image, so there is no new image or dependency. It gets no mounts, no host sockets and no `$HOME`: its whole input is the listen address and the allowlist in two environment variables. It runs read-only, with every capability dropped, `no-new-privileges` and `net.ipv4.ip_forward=0`.
 
 The sandbox then runs with `--network shotgun-egress-<hex>`. It has no route off its subnet, and the only other host on the subnet is the proxy, so a direct connection fails with `Network unreachable` whether or not the program honors `HTTP_PROXY`. The proxy does not route packets; it only accepts proxy requests. Shotgun sets `HTTP_PROXY`, `HTTPS_PROXY` (both cases) and `NO_PROXY=localhost,127.0.0.1,::1` in the sandbox for convenience; the control is the network, not the variables.
 
@@ -45,7 +45,7 @@ The sandbox's own netns belongs to the rootless user namespace podman created it
 
 **Nested compose.** The nested engine's containers use slirp4netns, a userspace NAT whose outbound sockets are opened in the outer sandbox's netns, so they inherit the same no-route rule; they reach the proxy by address like the sandbox does. Podman passes the proxy variables into nested containers (`http_proxy = true` is its default), and nested image pulls honor them, which is why the container registries' CDNs are on the built-in list.
 
-**Lifecycle.** After approval and any image build, the CLI sweeps leftovers, creates the network, starts the proxy and waits for it to listen, then pins its address into the launch argv (the plan carries a placeholder, since podman assigns the subnet at launch). The proxy and network are removed in an `ensure` after the session, which also runs after `Runner`'s HUP/TERM teardown. If shotgun itself is SIGKILLed, the next `--egress` launch sweeps any `shotgun-egress-*` network more than a minute old that no sandbox is attached to (the age keeps it from racing a launch in progress). `SHOTGUN_NO_LAUNCH` creates nothing and prints the argv with the placeholder.
+**Lifecycle.** After approval and any image build, the CLI sweeps leftovers, creates the network, starts the proxy and waits for it to listen, then pins its address into the launch argv (the plan carries a placeholder, since podman assigns the subnet at launch). The proxy and network are removed in an `ensure` after the session, which also runs after `Runner`'s HUP/TERM teardown. If shotgun itself is SIGKILLed, the next launch with the policy on sweeps any `shotgun-egress-*` network more than a minute old that no sandbox is attached to (the age keeps it from racing a launch in progress). `SHOTGUN_NO_LAUNCH` creates nothing and prints the argv with the placeholder.
 
 **Visibility.** The pre-launch summary and the dry run show `egress: open (unrestricted …)` or `egress: allowlist (from --egress|.pi-sandbox) …` and the allowlist, built-in hosts and added hosts on separate lines.
 
@@ -63,7 +63,7 @@ The sandbox's own netns belongs to the rootless user namespace podman created it
 - Ports other than 443 and 80 are not offered (no `git://`, no SSH to GitHub: use https remotes).
 - Tools that ignore proxy variables fail rather than leak; that is the point, but some (a few language package managers, raw sockets) need configuring.
 - The proxy uses the default agent image (`localhost/shotgun-agent:latest`) even when `.pi-sandbox` names another image; it must be built and current (it carries `/usr/local/lib/shotgun/egress-proxy.mjs`).
-- A launch killed with SIGKILL leaves its network and proxy until the next `--egress` launch sweeps them.
+- A launch killed with SIGKILL leaves its network and proxy until the next launch with the policy on sweeps them.
 
 **Tests:** unit tests for the `[egress]` table and host validation, the policy resolution (flag vs `.pi-sandbox`, `defaults = false`, hosts added under the flag), the sandbox argv in every profile, address pinning and the summary; approval tests for hosts added under `--egress`; CLI tests for the summary, the dry-run argv and the headless refusal; integration tests that under the policy `curl https://api.anthropic.com` connects through the proxy while `https://example.com` is refused, a direct connection that ignores the proxy fails, a raw DNS query to `8.8.8.8` fails, the same holds from a nested container in the `compose` profile, and the network and proxy are gone afterwards.
 

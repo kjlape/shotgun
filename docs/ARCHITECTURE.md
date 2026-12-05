@@ -12,14 +12,17 @@ Paths.validate_repo      refuse /, $HOME, home ancestors, protected paths
 GitTopology.verify!      refuse a commondir redirect in the repo's git dir
                          (file reads only; git mode too)
 Override.load            parse ./.pi-sandbox (TOML: profile, paths, git,
-                         image, containerfile, mask, unmask)
+                         image, containerfile, mask, unmask, [egress])
 Profile.detect           RepoFacts → "repo" | "compose" | "gui" | "gui-compose"
 Override.resolve         a pinned profile wins over detection
 Paths.expand_and_validate  vet .pi-sandbox paths (repo-relative or ~/.dotdir only)
 Mask.resolve             one walk of the repo: secret files (.env, master.key,
                          `mask` patterns, minus approved `unmask`) to cover
+Egress.resolve           the egress allowlist (--egress wins over [egress]),
+                         or open; names the per-launch network
 Approval.request         what .pi-sandbox asks for beyond detection (or nil;
-                         `unmask` patterns are part of it);
+                         `unmask` patterns and, under --egress, [egress]
+                         hosts beyond the built-in list are part of it);
                          a containerfile grant rides with its exact-bytes
                          snapshot (Images.snapshot)
 Paths.mounts             ~/… entries → bind mounts under /home/dev
@@ -34,7 +37,7 @@ GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
                             sessions, held-back ones listed apart; silent when podman can't be asked)
 ```
 
-The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt — for the `.pi-sandbox` request and for a detected profile wider than the one the repo last launched with, `Plan#profile_change`), prints the summary, and — unless `SHOTGUN_NO_LAUNCH` — pulls a named `image` (`Images.ensure_pulled`) or builds the granted `containerfile` (`Images.build`: it rechecks the approved bytes immediately before podman runs and feeds podman a private 0600 copy of them, so bytes approved are bytes built, then verifies the built image's user, uid/gid, workdir and entrypoint by its immutable ID — `Images.verify` — and the launch argv runs that ID in place of the tag), writes git mode's session record, and calls `Runner.run(argv)`. Outside git mode it takes a `GitTopology.snapshot` of the workspace's git metadata right before `Runner.run` and, once the session ends, prints `GitTopology.warning_lines` for anything new, changed or redirected (`GitTopology.review`). A built tag is never pulled; the dry run (`SHOTGUN_NO_LAUNCH=1`) skips the pull/build entirely while keeping the approval check. `shotgun --help`/`-h`/`help` prints the usage line and exits 0; there is no `--plan` flag.
+The CLI then runs `Approval.check` (a saved approval, `--yolo`, or a y/N prompt — for the `.pi-sandbox` request and for a detected profile wider than the one the repo last launched with, `Plan#profile_change`), prints the summary, and — unless `SHOTGUN_NO_LAUNCH` — pulls a named `image` (`Images.ensure_pulled`) or builds the granted `containerfile` (`Images.build`: it rechecks the approved bytes immediately before podman runs and feeds podman a private 0600 copy of them, so bytes approved are bytes built, then verifies the built image's user, uid/gid, workdir and entrypoint by its immutable ID — `Images.verify` — and the launch argv runs that ID in place of the tag), with the egress allowlist on, creates the internal network and starts the proxy (`Egress.start`, which first sweeps leftovers of killed launches) and pins the proxy's address into argv, writes git mode's session record, and calls `Runner.run(argv)`; the proxy and network are removed in an `ensure` afterwards (`Egress.stop`, which also prints the hosts the proxy refused). Outside git mode it takes a `GitTopology.snapshot` of the workspace's git metadata right before `Runner.run` and, once the session ends, prints `GitTopology.warning_lines` for anything new, changed or redirected (`GitTopology.review`). A built tag is never pulled; the dry run (`SHOTGUN_NO_LAUNCH=1`) skips the pull/build entirely while keeping the approval check. `shotgun --help`/`-h`/`help` prints the usage line and exits 0; there is no `--plan` flag.
 
 ## Delivery (`shotgun deliver`)
 
@@ -76,7 +79,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 
 | File | Responsibility | Edit when… |
 |---|---|---|
-| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `--help`, default launch, `--yolo`, `--headless`, exit codes (2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
+| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver`, `clean`, `scaffold`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), exit codes (2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
 | `lib/shotgun.rb` | require list | adding a module |
 | `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
@@ -84,6 +87,8 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/override.rb` | `.pi-sandbox` parsing and validation | adding an override key |
 | `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS`, `mask_source` (the empty overlay file's checks) | changing anything a mount can reach |
 | `lib/shotgun/mask.rb` | secret masking: `DEFAULTS`/`DEFAULT_EXCEPTIONS`, pattern matching, the launch-time walk (`resolve`), overlay argv (`args`: read-only empty-file bind, read-only tmpfs for dirs) and summary lines | changing what counts as a secret or how it is covered |
+| `lib/shotgun/egress.rb` | the opt-in egress allowlist: `[egress]` validation, `DEFAULT_HOSTS`, `resolve` (flag vs `.pi-sandbox`, `Policy#grants`), sandbox argv (`args`: internal network, `--dns 127.0.0.1`, proxy variables) and `pin`, summary lines, proxy lifecycle (`start`/`stop`/`sweep`) | changing what the sandbox can reach over the network |
+| `container/egress-proxy.mjs` | the allowlist proxy (CONNECT and plain http, ports 443/80, resolved-address checks), run with node from the default image beside the sandbox | changing how the allowlist is enforced |
 | `lib/shotgun/approval.rb` | approval requests, profile changes since the last launch, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
 | `lib/shotgun/harness.rb` | vetted list of host agent config forwarded read-only (with audit notes) | forwarding new agent config |
 | `lib/shotgun/images.rb` | `.pi-sandbox` `image`/`containerfile`: `ensure_pulled` (named image, pulled if missing), `repo_image` (deterministic per-repo tag), `snapshot`/`digest`/`validate_contract` (the text preflight of the image contract, heredoc bodies skipped), `build` (rechecks approved bytes, builds via a 0600 tempfile copy, returns the built image ID from `--iidfile`), `verify` (the built image's metadata plus a sealed probe container: no mounts, no network, no capabilities) | changing image naming, the contract check, or podman build/pull |
@@ -119,12 +124,13 @@ Tests pin argv shape, so check flag ordering when you change these.
 - In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes the session record after approval and before launch.
 - Host git reads a session volume only after `Deliver.check_clone`, and in exactly two ways: `WorkspaceStatus` reads Git-visible workspace state through a trusted, configuration-isolated temp git dir (inside `podman unshare`, writing only its own temp files), and `git fetch` uses it as upload-pack's source (`--strict`). Everything written into the host repo is written by the host user; delivery creates branches with an empty old value, so it never moves an existing one, and no session volume is mounted anywhere new.
 - No host container socket, ever. Compose talks only to the nested engine.
+- Under the egress allowlist the sandbox's only network is its internal one (no gateway, no DNS server), set in `Launch`'s base argv so every profile and every nested container inherits it. The proxy container gets no mounts, no host sockets and no `$HOME`; only `--egress` (host-side) or `.pi-sandbox` turn it on, and `.pi-sandbox` hosts beyond the built-in list under `--egress` go through `Approval`.
 - Secret files found at launch are covered in every profile by `Launch`'s base argv, which every other profile builds on. Masking may be added freely; exposing a masked secret (`unmask`) goes through `Approval` like any grant.
 - `.pi-sandbox` lives in the writable workspace, so it's untrusted. Anything beyond detection goes through `Approval`.
 - Every path, including forwarded config and symlink targets, is checked with `Paths.home_exposure` and `Paths.protected_hit`.
 - UID 65535 has to match in three places: `Launch::AGENT_UID`, `ComposeLaunch::DEV_UID`, and the Containerfile — derived via `Images::UID`/`Images::GID` (which the scaffold also builds from). The comment block in `compose_launch.rb` explains why.
 - Headless launch (`--headless`) only ever aborts: `Approval.check(headless: true)` raises `ApprovalRequired` (exit 75, JSON reason on stderr) for anything that would prompt, never asks, and rejects `--yolo`.
-- Narrow-only remote control: anything a supervisor can ask of a running sandbox only reduces capability (stop, kill, drop to a less capable profile). No supported input adds paths, pins a more capable profile, enables git mode, or turns off approvals. Widening stays a local `[y/N]` on the host.
+- Narrow-only remote control: anything a supervisor can ask of a running sandbox only reduces capability (stop, kill, drop to a less capable profile, turn on the egress allowlist with `--egress`). No supported input adds paths, pins a more capable profile, enables git mode, or turns off approvals. Widening stays a local `[y/N]` on the host.
 - `.pi-sandbox` stays request-only: the agent can edit it, never grant. `deliver` stays human-initiated: no headless variant lands work on the host repo.
 - Anything a supervisor ships through the read-only config forward (hooks, extensions, skills) is not agent-editable but still advisory, since it runs inside the jail. Never forward credentials or host sockets this way.
 - Errors are raised as `Shotgun::Error` (`lib/shotgun/error.rb`). The CLI prints them as `shotgun: <msg>`.

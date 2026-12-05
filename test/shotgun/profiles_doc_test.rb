@@ -67,4 +67,19 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/renaming it over the old one/, doc)
     assert_match(/\*\*Only the working tree is masked\.\*\*/, doc)
   end
+
+  # The egress section must say egress is open by default, what the policy
+  # blocks (direct connections, DNS, nested containers), the approval rule
+  # for --egress, and its limits.
+  def test_network_egress_section_states_default_scope_and_limits
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    assert_match(/^## Network egress$/, doc)
+    assert_match(/\*\*By default egress is unbounded:\*\*/, doc)
+    assert_match(/\*\*off unless you turn it on\*\*/, doc)
+    assert_match(/\*\*deny-by-default\*\*/, doc)
+    assert_match(/The control is the network, not the\s+`HTTP_PROXY` variables/, doc)
+    assert_match(/\*\*Nested containers in `compose` and `gui-compose` are covered too\*\*/, doc)
+    assert_match(/never approved by a headless launch/, doc)
+    assert_match(/\*\*An allowed host that accepts data is still a channel\*\*/, doc)
+  end
 end

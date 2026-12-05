@@ -74,6 +74,7 @@ docker run -v /:/host
 | Use `--privileged` or escape namespaces | Rootless `userns` prevents this |
 | Touch `~/.config/shotgun/` | Protected path, outside any mount |
 | Read or write `.env`, `config/master.key` and other secret files in the repo | Covered by empty read-only overlays at launch ([details](docs/profiles.md#secret-files-in-the-repo)) |
+| Reach hosts off the allowlist (**only with `--egress` or `[egress]`; egress is open by default**) | Internal network with no route out; an allowlist proxy is the only way off it ([details](docs/profiles.md#network-egress)) |
 
 ### What the Sandbox Can Do
 
@@ -385,6 +386,19 @@ unmask = [".env.test"]         # expose a default match; needs approval, never g
 
 See [docs/profiles.md](docs/profiles.md#secret-files-in-the-repo) for the rules and limits.
 
+### Limiting Network Egress
+
+Egress is open by default. To make it deny-by-default, pass `--egress` (the host-side switch, fine with `--headless`) or set it in the repo:
+
+```toml
+[egress]
+policy = "allowlist"           # built-in list: model APIs, RubyGems, npm/yarn, GitHub, container registries
+allow = ["*.mycorp.example"]   # add hosts (under --egress, a host beyond the built-in list needs approval)
+defaults = false               # optional: only `allow`
+```
+
+The sandbox then runs on an internal network with no route out; a proxy allows the listed hosts on ports 443 and 80, and direct connections and DNS fail, nested compose containers included. The pre-launch summary lists the allowlist; when the session ends, shotgun names the hosts the proxy refused. See [docs/profiles.md](docs/profiles.md#network-egress).
+
 ---
 
 ## Integration & Testing
@@ -433,6 +447,9 @@ Paths.expand_and_validate
 Mask.resolve
   │
   │ → secret files to cover with empty read-only overlays
+Egress.resolve
+  │
+  │ → the egress allowlist (--egress or [egress]), or open
 Approval.request
   │
   │ → what .pi-sandbox asks for beyond detection (or nil)
@@ -463,12 +480,14 @@ Launch / ComposeLaunch / GUILaunch
 | `lib/shotgun/paths.rb` | **Security core:** home checks, protected dirs |
 | `lib/shotgun/approval.rb` | User prompts and `approvals.json` storage |
 | `lib/shotgun/harness.rb` | Agent config forward list (audit comments inside) |
+| `lib/shotgun/egress.rb` | Egress allowlist, sandbox network flags, proxy lifecycle |
 | `lib/shotgun/launch.rb` | Base `repo` podman argv |
 | `lib/shotgun/compose_launch.rb` | Nested-engine argv |
 | `lib/shotgun/gui_launch.rb` | Wayland socket extras |
 | `lib/shotgun/deliver.rb` | Host-side commit landing |
 | `lib/shotgun/workspace_status.rb` | Uncommitted-work check for session workspaces before delivery |
 | `container/Containerfile` | Agent image definition |
+| `container/egress-proxy.mjs` | The allowlist proxy (runs beside the sandbox, from the agent image) |
 
 ---
 
@@ -481,6 +500,7 @@ Launch / ComposeLaunch / GUILaunch
 5. **Port publishing:** Nested compose publishes ports inside the parent unless explicitly published further. Use host container ports for the parent's published ports.
 6. **Agent state persistence:** Session volumes outlive sessions; shotgun doesn't clean them up. Manual cleanup of old `/home/dev/.pi` volumes if needed.
 7. **Secret masking is decided at launch:** a secret file created during the session is not masked, and a host program that saves a masked file by renaming a new file over it (many editors do) exposes the new content for the rest of the session. Only the working tree is masked: anything ever committed stays readable through git.
+8. **Network egress is unbounded by default:** unless you pass `--egress` or set `[egress] policy = "allowlist"` in `.pi-sandbox`, the sandbox can reach anything the host network can, so anything the agent reads it can send anywhere. Under the policy, allowed hosts that accept data (a model API, GitHub with a token) are still channels, only ports 443 and 80 are offered, and a policy set only in `.pi-sandbox` can be turned off by the agent for the next launch; use `--egress` when it must hold.
 
 ---
 
