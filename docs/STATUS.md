@@ -27,6 +27,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [headless launch mode](enhancements/archive/headless-launch-mode.md) (enhancement) | ✅ completed 2026-10-24 | `--headless` aborts with exit 75 and a JSON line instead of prompting; `--yolo` is rejected with it |
 | [machine-readable session lifecycle](enhancements/archive/machine-readable-session-lifecycle.md) (enhancement) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that cycle) | `--session-id`, `--events` JSON lines, stable exit codes with a reason, `shotgun sessions [--json]`, `shotgun stop\|kill <id>` across processes |
 | [bring your own CLI coding agent](pitches/byo-cli-coding-agent.md) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that cycle) | [slices/byo-cli-coding-agent/](slices/byo-cli-coding-agent/) |
+| [herdr state broker](pitches/herdr-state-broker.md) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that cycle) | [slices/herdr-state-broker/](slices/herdr-state-broker/) |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
@@ -56,7 +57,8 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 - Phase 3: D3 done ([network-egress-policy.md](enhancements/network-egress-policy.md)): an opt-in egress allowlist (`--egress`, or `.pi-sandbox` `[egress]`). The sandbox runs on an internal podman network with no route out; a proxy container beside it allows listed hosts on 443/80, and direct connections and DNS fail, nested compose containers included. Off by default; README Known Limitations says egress is unbounded unless enabled.
 - Phase 4: D1 done ([pitch](pitches/byo-cli-coding-agent.md), [slices](slices/byo-cli-coding-agent/)): `--agent claude|codex` or an approval-gated `.pi-sandbox` `agent` runs Claude Code or Codex instead of pi, with only that agent's named credential/config files forwarded read-only into a session-only home; both are pinned in the default image, and their hosts are allowed under `--egress`.
 - Phase 5a: D4's lifecycle half done ([machine-readable-session-lifecycle.md](enhancements/archive/machine-readable-session-lifecycle.md)): every launch is a session with an id (`--session-id`, or generated) in its record, label, and git mode's volume and branch; `--events <path>` writes `launch`/`started`/`exit` JSON lines; exit statuses are the agent's own or 2 refused / 3 launch failed / 75 approval required, told apart by the exit `reason`; `shotgun sessions [--json]` lists states and `shotgun stop|kill <id>` ends a session from any shotgun process, cleaning up its egress proxy and network.
-- Phase 5b (in progress): D4's broker half ([pitch](pitches/herdr-state-broker.md), [slices](slices/herdr-state-broker/)), then D7–D10.
+- Phase 5b: D4's broker half done ([pitch](pitches/herdr-state-broker.md), [slices](slices/herdr-state-broker/)): with `--events` or from a herdr pane, the agent reports `working`/`blocked`/`idle` through a per-session write-only FIFO; the launcher emits `state` events and reports to herdr for its own pane (herdr's socket never enters the sandbox). Claude Code, Codex and pi are wired through session-only hooks or an extension; Shotgun's approval prompt reads as `blocked`.
+- Next: D7–D10.
 
 ---
 
@@ -70,7 +72,7 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- None. ([herdr-state-broker](pitches/herdr-state-broker.md) is in progress on `cycle/unattended-app-readiness`.)
+- None.
 
 ---
 

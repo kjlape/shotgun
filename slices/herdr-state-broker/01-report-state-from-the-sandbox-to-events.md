@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 190
 axis: none
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: e054222
 ---
 
 # Slice 01 — Report state from the sandbox to events

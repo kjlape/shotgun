@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 100
 axis: entry method (herdr pane vs --events)
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: 7742f0c
 ---
 
 # Slice 02 — Forward reported state to the herdr pane

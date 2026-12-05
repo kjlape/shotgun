@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 50
 axis: data variant (agent)
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: 6a2adf3
 ---
 
 # Slice 04 — Report Codex state through hooks

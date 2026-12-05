@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 60
 axis: data variant (agent)
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: 1cdbf63
 ---
 
 # Slice 05 — Report pi state through an extension

@@ -1,8 +1,8 @@
 ---
-status: in_progress
+status: completed
 pitched: 2026-11-02
 started: 2026-12-05
-completed: ~
+completed: 2026-12-05
 audited: ~
 slices: slices/herdr-state-broker/
 ---

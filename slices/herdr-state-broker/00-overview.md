@@ -1,8 +1,8 @@
 ---
-status: planned
+status: completed
 pitch: pitches/herdr-state-broker.md
 cycle_started: 2026-12-05
-cycle_completed: ~
+cycle_completed: 2026-12-05
 audited: ~
 ---
 
@@ -77,11 +77,19 @@ AGENTS.md waves: wave 1 is `01`; wave 2 is `02`; `03`–`05` would be the middle
 
 ### Ship checkpoints
 
-- [ ] After slice 01: `exe/shotgun --events /tmp/e.jsonl <repo> -- sh -c 'shotgun-state working'` (real launch) writes a `state` event
-- [ ] After slice 02: a fake herdr socket receives `pane.report_agent` tagged with the launcher's `HERDR_PANE_ID`, then `pane.release_agent`
-- [ ] After slice 03/04: real `claude -p` / `codex exec` with a fake key report `idle`/`working`
-- [ ] Final: "the herdr bar shows real transitions… the waiting-for-the-user state shows up as a distinct state" — fake herdr receives `blocked` for an approval prompt
-- [ ] Size review: actual vs `est_loc` per slice, recorded here at the end
+- [x] After slice 01: a real launch's `sh "$SHOTGUN_STATE" working` arrives as a `state` event; garbage, a 100 kB line and a 4000-line flood are dropped or coalesced (`state_broker_integration_test.rb`)
+- [x] After slice 02: a fake herdr socket receives `pane.report_agent` tagged with the launcher's `HERDR_PANE_ID`, then `pane.release_agent`; the sandbox has no `HERDR_*`, nothing at the socket path, no unix socket file
+- [x] After slices 03/04/05: real `claude -p`, `codex exec` (fake key/token, dead local URL) and `pi -p` (no credentials) report `idle` and, for Claude Code and Codex, `working`
+- [x] Final: fake herdr receives `blocked` while Shotgun's y/N prompt waits (PTY test), and a headless approval-required launch writes `blocked` before `exit`
+- [x] Size review (non-test lib/exe/bin LOC, actual vs est): 01 346/190 (1.82×: the broker's doc comments and the Paths check ran long), 02 132/100 (1.32×), 03 60/45 (1.33×), 04 133/50 (2.66×: includes the 75-line `bin/record-codex-hook-trust`, not foreseen), 05 87/60 (1.45×), 06 48/45 (1.07×). Total 806 vs 490 estimated; carry ~1.6× into the next cycle for security-path work.
+
+### Build notes
+
+- The state root moved from the drafted `~/.cache/shotgun/state` to `~/.local/state/shotgun/agent-state`: protecting a path under `~/.cache` would have newly refused `~/.cache` as a `.pi-sandbox` entry, while `~/.local/state` is already refused (it holds herdr's state), so protecting `.local/state/shotgun` narrows nothing.
+- Codex runs hooks only once trusted, and its trust hash is undocumented (a brute-force of likely serializations failed; PreToolUse and PostToolUse with identical commands hash differently, so the event is part of it). The hashes are recorded from Codex 0.174.0 by driving its TUI's "Trust all" in a throwaway, networkless container; `bin/record-codex-hook-trust` repeats it. Flag: this pre-trusts shotgun's own hooks in a session-only home; a Codex upgrade needs a re-record.
+- Codex itself emits OSC 7501 state sequences on its terminal (`state=blocked:app=codex:kind=permission`); herdr may read those from the pane. Not used.
+- Slice 03's agent test landed below `private` and only ran from slice 04 on (moved; it passes).
+- herdr's own 0.9.5 Claude/Codex integrations report only session identity, not state; pi's reports state. Shotgun reports state for all three with `source: "shotgun"`.
 
 ## Architecture Conventions
 
