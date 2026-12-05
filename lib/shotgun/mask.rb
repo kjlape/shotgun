@@ -69,7 +69,8 @@ class Shotgun::Mask
   # target may be reachable under its own name); a target outside the repo,
   # or none, is reported in `outside` and left alone — nothing outside the
   # repo is mounted there, so the link dangles in the sandbox.
-  # Only what exists now is covered: files created after launch are not.
+  # Only what exists now is covered: files created after launch are not, and
+  # an entry that vanishes mid-walk (a build deleting files) is skipped.
   # @param repo_dir [String]  @param mask [Array<String>] extra patterns
   # @param unmask [Array<String>] patterns exempted from DEFAULTS
   # @return [Result]
@@ -83,7 +84,12 @@ class Shotgun::Mask
 
       rel = Shotgun::Paths.relative_to(path, repo)
       Find.prune if File.basename(path) == ".git"
-      stat = File.lstat(path)
+      stat = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR, Errno::EACCES, Errno::ELOOP
+        # gone (or unreachable) since Find listed it: nothing there to cover
+        next
+      end
       target = stat.symlink? ? link_target(path, repo) : rel
       dir = target ? File.directory?(File.join(repo, target)) : false
       file = !stat.directory? && !(stat.symlink? && dir)

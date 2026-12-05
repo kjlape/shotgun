@@ -1,6 +1,7 @@
 require_relative "../test_helper"
 require "fileutils"
 require "tmpdir"
+require "minitest/mock"
 
 class Shotgun::MaskTest < Minitest::Test
   def with_repo
@@ -52,6 +53,26 @@ class Shotgun::MaskTest < Minitest::Test
     with_repo do |repo|
       touch(repo, ".git/.env", ".git/modules/x/config/master.key")
       assert_empty Shotgun::Mask.resolve(repo).masked
+    end
+  end
+
+  # A build or the user deletes files while the walk runs: an entry listed
+  # but gone (or no longer reachable) by the time it is stat'ed is skipped,
+  # not a crash.
+  def test_entries_vanishing_mid_walk_are_skipped
+    with_repo do |repo|
+      touch(repo, ".env", "tmp/gone.env", "tmp/swapped/.env", "tmp/locked/.env", "tmp/kept.env")
+      errors = {"gone.env" => Errno::ENOENT, "swapped" => Errno::ENOTDIR, "locked" => Errno::EACCES}
+      lstat = File.method(:lstat)
+      File.stub(:lstat, lambda { |path|
+        error = errors[File.basename(path)]
+        raise error, path if error
+
+        lstat.call(path)
+      }) do
+        # (Find's own lstat fails the same way, so it doesn't descend either)
+        assert_equal %w[.env tmp/kept.env], masked(Shotgun::Mask.resolve(repo, mask: ["*.env"]))
+      end
     end
   end
 
