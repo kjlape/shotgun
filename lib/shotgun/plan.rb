@@ -14,12 +14,14 @@ require_relative "error"
 # profile_change: the Approval::ProfileChange between the profile this repo
 #   last launched with and the resolved one; nil when unchanged. The CLI
 #   approves (or silently records) it with the request (Approval.check).
+# egress: the Egress::Policy; when enabled, the CLI starts its network and
+#   proxy right before launch and pins the proxy's address into argv
 Plan = Struct.new(:profile, :argv, :summary, :request, :session, :image, :containerfile,
-                  :repo_dir, :profile_change, keyword_init: true)
+                  :repo_dir, :profile_change, :egress, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
-  # → Paths.expand_and_validate → Mask.resolve → Approval.request → Approval.profile_change → Paths.mounts → GitDir.mount → GitDir.guards → dispatch to Launch.podman_args /
+  # → Paths.expand_and_validate → Mask.resolve → Egress.resolve → Approval.request → Approval.profile_change → Paths.mounts → GitDir.mount → GitDir.guards → dispatch to Launch.podman_args /
   # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
   # → builds summary lines in pitch order.
   # @param repo_dir [String]  @param args [Array<String>] argv to run inside
@@ -61,6 +63,13 @@ class Shotgun::Plan
   # Ended, undelivered session records add a notice right after the profile
   # line, whether or not git = true is still set: records from earlier git
   # sessions still hold work.
+  # The egress allowlist (Egress.resolve: .pi-sandbox [egress], or the
+  # host-side --egress flag, which wins) puts the sandbox on a per-launch
+  # internal network whose only way out is the proxy; planning only names the
+  # network and lists the policy in the summary, and the CLI creates both
+  # after approval. Hosts .pi-sandbox adds beyond --egress ride on the
+  # approval request (Egress::Policy#grants).
+  # @param egress [Boolean] --egress was passed
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
   # @return [Plan]
@@ -68,7 +77,7 @@ class Shotgun::Plan
   #   redirect GitTopology.verify! refuses, or a
   #   Containerfile that escapes the repo, can't be read, or breaks the image
   #   contract
-  def self.for(repo_dir, args, running: -> { Shotgun::Session.running_ids })
+  def self.for(repo_dir, args, egress: false, running: -> { Shotgun::Session.running_ids })
     facts = Shotgun::Scan.repo_facts(repo_dir)
     Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
@@ -80,10 +89,12 @@ class Shotgun::Plan
     containerfile = override.containerfile && Shotgun::Images.snapshot(abs, override.containerfile)
     # secrets in the mounted tree (the working tree, or /host in git mode)
     masks = Shotgun::Mask.resolve(abs, mask: override.mask || [], unmask: override.unmask || [])
+    policy = Shotgun::Egress.resolve(override.egress, flag: egress)
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
                                                   hosts: extra_paths, git: override.git,
                                                   containerfile: containerfile,
-                                                  unmask: override.unmask || [], exposed: masks.exposed)
+                                                  unmask: override.unmask || [], exposed: masks.exposed,
+                                                  egress: policy.grants)
     profile_change = Shotgun::Approval.profile_change(repo_dir, profile: profile, facts: facts)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     forward = Shotgun::Harness.forwarding(Shotgun::Harness::AGENT)
@@ -119,7 +130,8 @@ class Shotgun::Plan
       workspace_volume: session&.fetch("volume"),
       labels: session && {Shotgun::Session::LABEL => session["id"]},
       masks: masks.masked,
-      mask_source: mask_source
+      mask_source: mask_source,
+      egress: policy
     )
 
     argv, extra_summary =
@@ -163,6 +175,7 @@ class Shotgun::Plan
       *skipped.map { |entry| "skipping #{entry}: does not exist on the host" },
       *Shotgun::Mask.summary_lines(masks),
       *forward.summary_lines,
+      *Shotgun::Egress.summary_lines(policy),
       "agent state: #{launch.state_volume}",
       "approvals: off",
       "launching agent…"
@@ -170,7 +183,7 @@ class Shotgun::Plan
 
     Plan.new(profile: profile, argv: argv, summary: summary, request: request, session: session,
              image: override.image || built_image, containerfile: containerfile, repo_dir: abs,
-             profile_change: profile_change)
+             profile_change: profile_change, egress: policy)
   end
 
   # A hint only: launch never delivers or prompts because of it.

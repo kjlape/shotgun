@@ -427,4 +427,26 @@ class Shotgun::ApprovalTest < Minitest::Test
   def test_headless_rejects_yolo
     assert_raises(Shotgun::Error) { headless(request, yolo: true) }
   end
+
+  # hosts .pi-sandbox adds beyond a host-side --egress widen the host's policy
+  def test_egress_hosts_beyond_the_flag_are_a_request
+    req = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                    egress: ["paste.example.com"])
+    assert_equal ["profile: repo (detected)", "egress allow beyond --egress: paste.example.com"], req.lines
+    assert_equal({"profile" => "repo", "paths" => [], "egress" => ["paste.example.com"]}, req.to_record)
+    check(req, input: tty("y\n"))
+    again = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                      egress: ["paste.example.com"])
+    assert_equal "", check(again, input: StringIO.new), "approved hosts don't ask again"
+    error = assert_raises(Shotgun::ApprovalRequired) do
+      headless(Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                         egress: ["paste.example.com", "more.example.com"]))
+    end
+    assert_equal "request_not_approved", error.reason
+  end
+
+  def test_no_egress_grant_makes_no_request
+    assert_nil Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], egress: [])
+    refute request.to_record.key?("egress")
+  end
 end

@@ -7,63 +7,64 @@ require_relative "../lib/shotgun"
 module Shotgun
   module CLI
     def self.dispatch(argv)
-      yolo, headless = take_flags(argv)
+      yolo, headless, egress = take_flags(argv)
       command = argv.shift
       case command
       when "detect" then detect(argv)
-      when "run" then run_cmd(argv, yolo: yolo, headless: headless)
+      when "run" then run_cmd(argv, yolo: yolo, headless: headless, egress: egress)
       when "deliver" then deliver(argv)
       when "clean" then clean(argv)
       when "scaffold" then scaffold(argv)
       when "--help", "-h", "help" then help(argv)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
-        default_launch([command] + argv, yolo: yolo, headless: headless)
+        default_launch([command] + argv, yolo: yolo, headless: headless, egress: egress)
       end
     end
 
     # Drops leading --yolo (approve .pi-sandbox requests and profile changes
-    # without asking) and --headless (never ask: abort with exit 75 and a JSON
-    # reason when approval is needed) flags, in any order.
+    # without asking), --headless (never ask: abort with exit 75 and a JSON
+    # reason when approval is needed) and --egress (the egress allowlist,
+    # whatever .pi-sandbox says; see Egress) flags, in any order.
+    # --egress only narrows, so a supervisor may pass it with --headless.
     # Flags go before the repo; everything after it belongs to the command.
-    # @return [Array(Boolean, Boolean)] yolo, headless
+    # @return [Array(Boolean, Boolean, Boolean)] yolo, headless, egress
     def self.take_flags(argv)
-      yolo = headless = false
-      while %w[--yolo --headless].include?(argv.first)
-        (argv.shift == "--yolo") ? yolo = true : headless = true
-      end
-      [yolo, headless]
+      flags = {"--yolo" => false, "--headless" => false, Shotgun::Egress::FLAG => false}
+      flags[argv.shift] = true while flags.key?(argv.first)
+      flags.values
     end
 
     # [--yolo] <repo> [--] [args…]: everything after the repo is the command,
     # verbatim; an optional leading "--" is dropped (later ones belong to the command)
     def self.split_args(argv)
-      yolo, headless = take_flags(argv)
+      yolo, headless, egress = take_flags(argv)
       repo_dir, *inner = argv
       inner.shift if inner.first == "--"
-      [repo_dir, inner, yolo, headless]
+      [repo_dir, inner, yolo, headless, egress]
     end
 
-    def self.default_launch(argv, yolo: false, headless: false)
-      launch_command(argv, "shotgun", yolo: yolo, headless: headless)
+    def self.default_launch(argv, yolo: false, headless: false, egress: false)
+      launch_command(argv, "shotgun", yolo: yolo, headless: headless, egress: egress)
     end
 
-    def self.run_cmd(argv, yolo: false, headless: false)
-      launch_command(argv, "run", yolo: yolo, headless: headless)
+    def self.run_cmd(argv, yolo: false, headless: false, egress: false)
+      launch_command(argv, "run", yolo: yolo, headless: headless, egress: egress)
     end
 
     # Shared body of the default launch and `run`. --yolo with --headless is a
     # usage error before anything is planned: headless means no one is there to
     # have chosen to skip approval.
     # @return [Integer] the exit status
-    def self.launch_command(argv, name, yolo:, headless:)
-      repo_dir, args, flag, headless_flag = split_args(argv)
+    def self.launch_command(argv, name, yolo:, headless:, egress: false)
+      repo_dir, args, flag, headless_flag, egress_flag = split_args(argv)
       yolo ||= flag
       headless ||= headless_flag
+      egress ||= egress_flag
       return usage_error("--yolo cannot be combined with --headless") if yolo && headless
 
       repo_dir or return usage_error("#{name} requires a repo directory")
-      plan = plan_for(repo_dir, args) or return 2
+      plan = plan_for(repo_dir, args, egress: egress) or return 2
       code = approve(plan, yolo: yolo, headless: headless) and return code
       plan.summary.each { |line| puts line }
       launch_plan(plan)
@@ -116,12 +117,12 @@ module Shotgun
       0
     end
 
-    def self.plan_for(repo_dir, args)
+    def self.plan_for(repo_dir, args, egress: false)
       # Planning is podman-free by construction: the containerfile snapshot is
       # hashed and contract-checked with file reads only, so SHOTGUN_NO_LAUNCH
       # needs no special plan path — the dry run skips podman entirely in
       # launch_plan, while approval checks (above) still apply.
-      Shotgun::Plan.for(repo_dir, args)
+      Shotgun::Plan.for(repo_dir, args, egress: egress)
     rescue Shotgun::Error => e
       usage_error(e.message)
       nil
@@ -130,22 +131,44 @@ module Shotgun
     # Launches the planned sandbox: resolves the image, writes git mode's
     # session record, then runs the agent under a git-topology review.
     # SHOTGUN_NO_LAUNCH stays a no-podman dry run: no pull, no build, no
-    # launch. The session record is written after the build (and under
-    # SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must know about
-    # every session volume a launch could have put commits in.
+    # egress proxy, no launch. The session record is written after the build
+    # (and under SHOTGUN_NO_LAUNCH too, so tests can see it): deliver must
+    # know about every session volume a launch could have put commits in.
     # @return [Integer] the agent's exit status, 3 on a Shotgun::Error
     def self.launch_plan(plan)
       argv = resolve_image(plan)
-      if (record = plan.session)
-        # claim creates the record exclusively; a clashing id is redrawn, and
-        # the argv planned under the old one follows it
-        claimed = Shotgun::Session.claim(Shotgun::Session.dir(record["repo"]), record)
-        argv = Shotgun::Session.swap_id(argv, record["id"], claimed["id"]) unless claimed["id"] == record["id"]
+      with_egress(plan, argv) do |argv|
+        if (record = plan.session)
+          # claim creates the record exclusively; a clashing id is redrawn, and
+          # the argv planned under the old one follows it
+          claimed = Shotgun::Session.claim(Shotgun::Session.dir(record["repo"]), record)
+          argv = Shotgun::Session.swap_id(argv, record["id"], claimed["id"]) unless claimed["id"] == record["id"]
+        end
+        run_with_topology_review(plan, argv)
       end
-      run_with_topology_review(plan, argv)
     rescue Shotgun::Error => e
       warn "shotgun: #{e.message}"
       3
+    end
+
+    # Runs the block with the egress proxy up and its address pinned into
+    # argv, then removes the proxy and its network whatever happens: the
+    # ensure also runs after Runner's HUP/TERM teardown. What the proxy
+    # refused is printed afterwards so the allowlist can be tuned. With the
+    # policy off, or in a dry run, the block gets argv unchanged (the dry run
+    # shows the address placeholder).
+    # The proxy runs shotgun's own image, never the repo's: a .pi-sandbox
+    # image or containerfile picks only the sandbox's userland.
+    # @yieldparam argv [Array<String>]  @return the block's value
+    def self.with_egress(plan, argv)
+      return yield(argv) unless plan.egress&.enabled && !ENV["SHOTGUN_NO_LAUNCH"]
+
+      proxy = Shotgun::Egress.start(plan.egress, image: Shotgun::Launch::DEFAULT_IMAGE)
+      begin
+        yield Shotgun::Egress.pin(argv, proxy.address)
+      ensure
+        Shotgun::Egress.stop(proxy).each { |line| warn line }
+      end
     end
 
     # Builds the plan's per-repo image from the approved Containerfile snapshot
@@ -410,8 +433,8 @@ module Shotgun
 
     # One usage line, shared by --help and every usage error, so the two can
     # never drift apart.
-    USAGE = "shotgun [--yolo|--headless] <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
-            "shotgun run [--yolo|--headless] <repo> [--] [args…] | shotgun deliver [<repo>] | " \
+    USAGE = "shotgun [--yolo|--headless] [--egress] <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
+            "shotgun run [--yolo|--headless] [--egress] <repo> [--] [args…] | shotgun deliver [<repo>] | " \
             "shotgun clean [<repo>] [--all] | shotgun scaffold [--file <path>]"
 
     # --help/-h/help: prints the usage line (every subcommand with its
@@ -422,6 +445,7 @@ module Shotgun
     # @return [Integer] always 0
     def self.help(argv)
       puts "usage: #{USAGE}"
+      puts "  --egress                  deny network egress except through an allowlist proxy (see docs/profiles.md)"
       puts "  scaffold [--file <path>]  write a starting Containerfile into the current repo and set the containerfile key"
       0
     end

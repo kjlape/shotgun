@@ -148,6 +148,29 @@ module Shotgun
       end
     end
 
+    def test_egress_table_parses
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, ".pi-sandbox"),
+                   %([egress]\npolicy = "allowlist"\nallow = ["Gems.MyCorp.example"]\ndefaults = false\n))
+        egress = Override.load(dir).egress
+        assert_equal "allowlist", egress.policy
+        assert_equal ["gems.mycorp.example"], egress.allow
+        refute egress.defaults
+      end
+    end
+
+    def test_egress_absent_is_nil
+      in_tmp_repo(profile: "repo") { |dir| assert_nil Override.load(dir).egress }
+    end
+
+    def test_egress_bad_host_names_the_key
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, ".pi-sandbox"), %([egress]\nallow = ["github.com:22"]\n))
+        error = assert_raises(Error) { Override.load(dir) }
+        assert_match(/egress\.allow: "github\.com:22" has a port/, error.message)
+      end
+    end
+
     def test_git_requires_repo_profile
       pinned = Override::Override.new(profile: "compose", paths: [], git: true)
       error = assert_raises(Error) { Override.resolve("repo", pinned) }

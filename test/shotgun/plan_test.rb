@@ -48,6 +48,7 @@ class Shotgun::PlanTest < Minitest::Test
         assert_equal [
           "detected profile: repo",
           "mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace",
+          Shotgun::Egress.summary_lines(nil).first,
           "agent state: #{Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))}",
           "approvals: off",
           "launching agent…"
@@ -446,6 +447,36 @@ class Shotgun::PlanTest < Minitest::Test
       assert change.wider?
     ensure
       ENV["HOME"] = old_home
+    end
+  end
+
+  def test_egress_flags_reach_every_profile_before_the_image
+    Dir.mktmpdir do |tmp|
+      runtime = File.realpath(tmp)
+      with_env("HOME" => File.join(runtime, "home"), "WAYLAND_DISPLAY" => "wayland-1", "XDG_RUNTIME_DIR" => runtime) do
+        %w[plain-repo compose-repo gui-repo gui-compose-repo].each do |fixture|
+          plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), ["true"], egress: true)
+          assert plan.egress.enabled, fixture
+          at = plan.argv.index("--network")
+          image = plan.argv.index(Shotgun::Launch::DEFAULT_IMAGE)
+          assert at && at < image, "#{fixture}: --network before the image"
+          assert_equal plan.egress.network, plan.argv[at + 1]
+          assert_equal 1, plan.argv.count("--network"), fixture
+          assert_includes plan.argv[0...image], "HTTPS_PROXY=http://EGRESS_PROXY:3128", fixture
+          assert_includes plan.summary, Shotgun::Egress.summary_lines(plan.egress).first, fixture
+          assert_nil plan.request, "#{fixture}: --egress alone asks nothing"
+        end
+      end
+    end
+  end
+
+  def test_egress_off_adds_no_flags
+    Dir.mktmpdir do |tmp|
+      with_env("HOME" => File.join(File.realpath(tmp), "home")) do
+        plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
+        refute plan.egress.enabled
+        refute_includes plan.argv, "--network"
+      end
     end
   end
 end

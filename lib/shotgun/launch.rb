@@ -1,5 +1,6 @@
 require_relative "error"
 require_relative "mask"
+require_relative "egress"
 
 # extra_mounts: [[host_path, container_path(, options)], ...] from Paths.mounts
 #   and GitDir; options default to "z"
@@ -9,8 +10,10 @@ require_relative "mask"
 # masks: [Mask::Entry] secret files/dirs in the repo to cover with empty
 #   read-only overlays (Mask.resolve); mask_source: the empty host file they
 #   bind (Paths.mask_source), needed when any entry is a file
+# egress: the Egress::Policy; when enabled, the sandbox joins its internal
+#   network and gets the proxy variables (Egress.args)
 RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts,
-                        :workspace_volume, :labels, :masks, :mask_source, keyword_init: true)
+                        :workspace_volume, :labels, :masks, :mask_source, :egress, keyword_init: true)
 
 class Shotgun::Launch
   DEFAULT_IMAGE = "localhost/shotgun-agent:latest"
@@ -40,6 +43,9 @@ class Shotgun::Launch
   #   Masked secrets (Mask.args) come last, under the repo's mount point —
   #   /workspace, or /host in git mode, whose clone holds only tracked files.
   #   Every other profile builds on this argv, so they all carry them.
+  #   The egress allowlist's network, DNS and proxy flags (Egress.args) come
+  #   next, for the same reason: compose, gui and gui-compose inherit them,
+  #   and nested containers sit inside the network they set.
   # @param launch [RepoLaunch]
   # @return [Array<String>]
   def self.podman_args(launch)
@@ -54,6 +60,7 @@ class Shotgun::Launch
       *(launch.extra_mounts || []).flat_map { |host, target, opts = "z"| ["-v", "#{host}:#{target}:#{opts}"] },
       *Shotgun::Mask.args(launch.masks || [], root: launch.workspace_volume ? "/host" : "/workspace",
                                               source: launch.mask_source),
+      *Shotgun::Egress.args(launch.egress),
       "-w", "/workspace",
       image
     ]

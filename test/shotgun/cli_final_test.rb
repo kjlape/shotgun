@@ -18,6 +18,7 @@ module Shotgun
       assert_equal <<~EXPECTED, out
         detected profile: repo
         mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace
+        egress: open (unrestricted; --egress or .pi-sandbox [egress] policy = "allowlist" limits it)
         agent state: #{Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))}
         approvals: off
         launching agent…
