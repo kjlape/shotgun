@@ -32,7 +32,7 @@ class Shotgun::HarnessTest < Minitest::Test
   end
 
   def forwarding
-    Shotgun::Harness.forwarding(Shotgun::Harness::AGENT, home: @home)
+    Shotgun::Harness.forwarding("pi", home: @home)
   end
 
   def test_forwards_vetted_files_read_only
@@ -132,8 +132,72 @@ class Shotgun::HarnessTest < Minitest::Test
   end
 
   def test_unknown_harness_is_empty
-    result = Shotgun::Harness.forwarding("claude", home: @home)
+    result = Shotgun::Harness.forwarding("nobody", home: @home)
     refute result.any?
     assert_empty result.summary_lines
+  end
+
+  # Claude Code: exactly the named files, into its session-only home; its
+  # history, transcripts, plugins and account file stay on the host
+  def test_claude_forwards_only_its_named_files
+    dir = File.join(@home, ".claude")
+    FileUtils.mkdir_p(File.join(dir, "projects", "-home-me-repo"))
+    %w[.credentials.json settings.json CLAUDE.md history.jsonl].each { |f| File.write(File.join(dir, f), "{}") }
+    File.write(File.join(@home, ".claude.json"), "{}")
+    FileUtils.mkdir_p(File.join(dir, "plugins"))
+    skill(File.join(dir, "skills"), "review")
+
+    result = Shotgun::Harness.forwarding("claude", home: @home)
+    assert_equal [
+      [File.join(dir, ".credentials.json"), "/home/dev/.claude/.credentials.json", "ro"],
+      [File.join(dir, "settings.json"), "/home/dev/.claude/settings.json", "ro"],
+      [File.join(dir, "CLAUDE.md"), "/home/dev/.claude/CLAUDE.md", "ro"],
+      [File.join(dir, "skills", "review"), "/home/dev/.claude/skills/review", "ro"]
+    ], result.mounts
+    joined = result.mounts.flatten.join(" ")
+    %w[history.jsonl projects plugins .claude.json].each { |name| refute_includes joined, name }
+    assert_equal ["skipping ~/.claude/agents: does not exist on the host",
+                  "skipping ~/.claude/commands: does not exist on the host"], result.summary_lines.drop(1)
+  end
+
+  # ~/.claude is protected now, so a skill linked back into it (into its
+  # plugin cache, say) refuses the launch like a link into ~/.ssh
+  def test_claude_skill_linking_into_protected_state_refuses
+    dir = File.join(@home, ".claude")
+    cached = skill(File.join(dir, "plugins", "cache"), "x")
+    FileUtils.mkdir_p(File.join(dir, "skills"))
+    File.symlink(cached, File.join(dir, "skills", "x"))
+    error = assert_raises(Shotgun::Error) { Shotgun::Harness.forwarding("claude", home: @home) }
+    assert_match(%r{refusing to forward ~/.claude/skills/x: it reaches ~/.claude, a protected path}, error.message)
+  end
+
+  def test_pi_list_never_reaches_claude_files
+    FileUtils.mkdir_p(File.join(@home, ".claude"))
+    File.write(File.join(@home, ".claude", ".credentials.json"), "{}")
+    refute_includes forwarding.mounts.flatten.join(" "), ".claude"
+  end
+
+  # Codex: credentials in its home, config at the side path the setup copies
+  # from; sessions, logs and databases stay on the host
+  def test_codex_forwards_only_its_named_files
+    dir = File.join(@home, ".codex")
+    FileUtils.mkdir_p(File.join(dir, "sessions", "2026"))
+    %w[auth.json config.toml AGENTS.md history.jsonl state_5.sqlite hooks.json].each { |f| File.write(File.join(dir, f), "") }
+    result = Shotgun::Harness.forwarding("codex", home: @home)
+    assert_equal [
+      [File.join(dir, "auth.json"), "/home/dev/.codex/auth.json", "ro"],
+      [File.join(dir, "config.toml"), Shotgun::Agent::CODEX_FORWARDED_CONFIG, "ro"],
+      [File.join(dir, "AGENTS.md"), "/home/dev/.codex/AGENTS.md", "ro"]
+    ], result.mounts
+    assert_equal ["forwarding (read-only): ~/.codex/auth.json, ~/.codex/config.toml, ~/.codex/AGENTS.md"], result.summary_lines
+  end
+
+  def test_codex_credentials_symlinked_into_a_protected_path_refuse
+    FileUtils.mkdir_p(File.join(@home, ".codex"))
+    FileUtils.mkdir_p(File.join(@home, ".ssh"))
+    File.write(File.join(@home, ".ssh", "id_ed25519"), "key")
+    File.symlink(File.join(@home, ".ssh", "id_ed25519"), File.join(@home, ".codex", "auth.json"))
+    error = assert_raises(Shotgun::Error) { Shotgun::Harness.forwarding("codex", home: @home) }
+    assert_match(%r{refusing to forward ~/.codex/auth.json: it reaches ~/.ssh}, error.message)
   end
 end

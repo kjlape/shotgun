@@ -276,13 +276,15 @@ class Shotgun::DeliverTest < Minitest::Test
                  Shotgun::Deliver.held_back_lines([a, b])
   end
 
-  def test_a_held_back_record_classifies_as_undelivered
+  def test_a_held_back_record_is_kept_by_clean
     dirty = session("20260927-110000-aaaa", commits: 1)
     File.write(File.join(dirty[:clone], "a.txt"), "x")
     held = []
     Shotgun::Deliver.prepare(@host, [dirty[:record]], mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: [], held: held)
-    buckets = Shotgun::Clean.classify(held.map(&:record), running: [], exists: ->(_) { true })
-    assert_equal [dirty[:record]], buckets["undelivered"]
+    entries = held.map { |h| Shotgun::Clean::Entry.new(record: h.record, dir: @tmp, exit: nil, state: "ended") }
+    plan = Shotgun::Clean.plan(entries, all: false, volume_exists: ->(_) { true }, network_exists: ->(_) { false })
+    assert_equal [[dirty[:record]["volume"], "undelivered"]], plan.kept.map { |k| [k.target, k.reason] }
+    assert_empty plan.actions
   end
 
   def test_prepare_delivers_a_session_with_only_ignored_output

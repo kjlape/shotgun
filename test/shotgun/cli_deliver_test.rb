@@ -22,6 +22,10 @@ module Shotgun
         ps) cat "$d/running" 2>/dev/null; exit 0 ;;
         unshare) shift; exec "$@" ;;
         volume)
+          if [ "$2" = rm ]; then
+            echo "$3" >>"$d/removed"
+            rm -f "$d/volumes/$3"; echo "$3"; exit 0
+          fi
           for name; do :; done
           echo "$name" >>"$d/lookups"
           if grep -qx "$name" "$d/broken" 2>/dev/null; then echo "Error: storage is on fire" >&2; exit 125; fi
@@ -111,6 +115,28 @@ module Shotgun
       assert_equal "nothing to deliver\n", out
       assert_equal false, record(id)["delivered"]
       assert_nil ref(@repo, "refs/heads/shotgun/#{id}")
+    end
+
+    # The launcher is alive and has written no exit record, but its volume
+    # doesn't exist yet (it is still bringing up egress, say): that is not an
+    # empty session, and marking it delivered would lose what the agent does.
+    def test_a_starting_session_is_left_pending
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      File.delete(File.join(@shim, "volumes", record(id)["volume"]))
+      Shotgun::Session.write(@dir, record(id).merge("pid" => Process.pid)) # this test is the live launcher
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal "nothing to deliver\n", out
+      assert_match(/^shotgun: session #{id} is still starting; not delivered\.$/, err)
+      assert_equal false, record(id)["delivered"]
+
+      Shotgun::Lifecycle.write_exit(@dir, id, Shotgun::Lifecycle.exit_record(code: 3, reason: "launch_failed"))
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal true, record(id)["delivered"], "once it has ended, an empty session is marked"
+      refute_match(/still starting/, err)
     end
 
     def test_empty_and_vanished_sessions_are_marked_silently
@@ -621,7 +647,40 @@ module Shotgun
 
       _out, err, status = Open3.capture3(env, exe, "deliver", @repo, "extra")
       assert_equal 2, status.exitstatus
-      assert_match(/usage: .*shotgun deliver \[<repo>\]/, err)
+      assert_match(/usage: .*shotgun deliver \[<repo>\] \[--clean\]/, err)
+    end
+
+    def test_clean_removes_the_volumes_of_sessions_it_delivered_and_nothing_else
+      landed = "20260927-084215-aaaa"
+      empty = "20260927-084216-bbbb"
+      dirty = "20260927-084217-cccc"
+      running = "20260927-084218-dddd"
+      session(landed, subjects: ["work"])
+      session(empty, subjects: [])
+      session(dirty, subjects: ["wip"])
+      File.write(File.join(clone(dirty), "wip.txt"), "x")
+      session(running, subjects: ["busy"])
+      File.write(File.join(@shim, "running"), "#{running}\n")
+      state = Shotgun::Paths.state_dir_path(landed).sub(Shotgun::Paths.home, @home)
+      FileUtils.mkdir_p(state)
+
+      out, err, status = deliver(@repo, "--clean")
+      assert_equal 2, status.exitstatus, err # the dirty one is held back
+      assert_match(/delivered 1 branch/, out)
+      removed = File.read(File.join(@shim, "removed")).split
+      assert_equal [landed, empty].map { |id| record(id)["volume"] }.sort, removed.sort
+      assert_match(/^  removed #{Regexp.escape(record(landed)["volume"])}$/, out)
+      assert_equal true, record(landed)["delivered"], "the record stays, delivered"
+      refute File.exist?(state), "its agent-state dir went too"
+      assert File.exist?(File.join(@shim, "volumes", record(dirty)["volume"])), "held back: kept"
+      assert File.exist?(File.join(@shim, "volumes", record(running)["volume"])), "running: kept"
+    end
+
+    def test_without_clean_no_volume_is_removed
+      session("20260927-084215-aaaa", subjects: ["work"])
+      _out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      refute File.exist?(File.join(@shim, "removed"))
     end
 
     private

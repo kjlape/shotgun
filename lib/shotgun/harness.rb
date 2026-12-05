@@ -1,12 +1,12 @@
 require_relative "error"
 require_relative "paths"
+require_relative "agent"
 
 # Vetted host harness configuration forwarded into the sandbox.
 #
-# The image's agent is pi (container/Containerfile) and its state volume is
-# always mounted at /home/dev/.pi, so pi's vetted list applies to every
-# launch. The table is keyed by harness name for the day the image ships
-# several agents.
+# Keyed by agent name (Agent::BUILTIN): only the launched agent's list is
+# forwarded, so choosing Claude Code or Codex forwards none of pi's config
+# and vice versa. pi is the default agent.
 #
 # Vetted (audit of the host's ~/.pi/agent and ~/.agents, 2026-09-27):
 #   forwarded, read-only:
@@ -31,15 +31,58 @@ require_relative "paths"
 #     trust.json           host repo paths; meaningless inside the sandbox
 #     models-store.json    discovery cache that also caches refreshed Radius
 #                          gateway tokens; regenerable, so it stays behind
+#
+# Claude Code ("claude"; audit of ~/.claude and ~/.claude.json, 2026-12-05,
+# Claude Code 2.1.337). Its writable home is a session-only tmpfs at
+# /home/dev/.claude (Agent), CLAUDE_CONFIG_DIR points there, and these sit
+# inside it:
+#   forwarded, read-only:
+#     .credentials.json  the claude.ai OAuth tokens — the practicality
+#                        concession, like pi's auth.json. It also holds the
+#                        user's MCP server sign-ins (mcpOAuth); the file is
+#                        forwarded whole or not at all. Read-only: a refresh
+#                        the agent makes can't be saved (docs/profiles.md)
+#     settings.json      model, permissions, env; hooks and statusLine
+#                        commands in it name host paths that aren't there, so
+#                        they fail inside the jail
+#     CLAUDE.md          user instructions
+#     skills/ agents/ commands/  user resources (per entry, like pi's skills)
+#   deliberately NOT forwarded:
+#     ~/.claude.json       account state, every project's history and trust
+#                          decisions, MCP server definitions with their env
+#                          secrets; the sandbox gets a minimal session-local
+#                          one instead (onboarding done, /workspace trusted)
+#     projects/ sessions/ history.jsonl file-history/ todos/ shell-snapshots/
+#     session-env/ paste-cache/ debug/ backups/
+#                          transcripts and history: the sandbox keeps its own,
+#                          discarded at exit
+#     plugins/ hooks/      executable code and its caches
+#     cache/ statsig/ telemetry/ state/ daemon/ jobs/  caches and runtime state
+#
+# Codex ("codex"; audit of ~/.codex, 2026-12-05, Codex 0.174.0). Its home is
+# a session-only tmpfs at /home/dev/.codex (Agent; CODEX_HOME):
+#   forwarded, read-only:
+#     auth.json     ChatGPT sign-in tokens or an API key — the practicality
+#                   concession. Read-only: a refresh can't be saved
+#     config.toml   model, provider, features. Bound at a side path
+#                   (Agent::CODEX_FORWARDED_CONFIG) and copied into the home
+#                   at start, because Codex writes its trust decision there;
+#                   the copy is session-only. Its [projects] entries name
+#                   host paths and are inert in the sandbox
+#     AGENTS.md     user instructions
+#   deliberately NOT forwarded:
+#     sessions/ history.jsonl log/ *.sqlite (state, logs, memories, goals,
+#     queue)        transcripts, history and their databases
+#     models_cache.json installation_id .tmp/ tmp/ cache/  regenerable
+#     plugins/ skills/ hooks.json and the scripts it names  executable code;
+#                   Codex installs its own system skills into the home
+#     auth.json.lock auth.lock  lock files
 class Shotgun::Harness
-  # the image's agent
-  AGENT = "pi"
-
   # host_rel: under the host's $HOME  container_abs: where it lands in the sandbox
   Entry = Struct.new(:host_rel, :container_abs, keyword_init: true)
 
   VETTED = {
-    AGENT => [
+    "pi" => [
       Entry.new(host_rel: ".pi/agent/models.json", container_abs: "/home/dev/.pi/agent/models.json"),
       Entry.new(host_rel: ".pi/agent/auth.json", container_abs: "/home/dev/.pi/agent/auth.json"),
       Entry.new(host_rel: ".pi/agent/settings.json", container_abs: "/home/dev/.pi/agent/settings.json"),
@@ -48,8 +91,22 @@ class Shotgun::Harness
       Entry.new(host_rel: ".pi/agent/themes", container_abs: "/home/dev/.pi/agent/themes"),
       Entry.new(host_rel: ".pi/agent/extensions", container_abs: "/home/dev/.pi/agent/extensions"),
       Entry.new(host_rel: ".pi/agent/prompts", container_abs: "/home/dev/.pi/agent/prompts")
+    ].freeze,
+    "claude" => %w[.credentials.json settings.json CLAUDE.md skills agents commands].map do |name|
+      Entry.new(host_rel: ".claude/#{name}", container_abs: "/home/dev/.claude/#{name}")
+    end.freeze,
+    "codex" => [
+      Entry.new(host_rel: ".codex/auth.json", container_abs: "/home/dev/.codex/auth.json"),
+      Entry.new(host_rel: ".codex/config.toml", container_abs: Shotgun::Agent::CODEX_FORWARDED_CONFIG),
+      Entry.new(host_rel: ".codex/AGENTS.md", container_abs: "/home/dev/.codex/AGENTS.md")
     ].freeze
   }.freeze
+
+  # @param harness [String]  @return [Array<String>] "~/…" labels of the
+  #   agent's vetted paths, for the approval prompt
+  def self.vetted_labels(harness)
+    VETTED.fetch(harness, []).map { |entry| "~/#{entry.host_rel}" }
+  end
 
   # mounts:    [[host, container, "ro"], ...] — feeds RepoLaunch#extra_mounts
   # forwarded: display names of what actually went over

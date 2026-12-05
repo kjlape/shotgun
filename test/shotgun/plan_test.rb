@@ -44,10 +44,13 @@ class Shotgun::PlanTest < Minitest::Test
     Dir.mktmpdir do |tmp|
       tmp = File.realpath(tmp)
       with_env("HOME" => File.join(tmp, "home")) do
-        plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
+        plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [], session_id: "s1")
         assert_equal [
           "detected profile: repo",
+          "session: s1",
           "mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace",
+          Shotgun::Egress.summary_lines(nil).first,
+          Shotgun::Limits.summary_line(Shotgun::Limits.resolve),
           "agent state: #{Shotgun::Slug.state_volume(File.expand_path(File.join(FIXTURES, "plain-repo")))}",
           "approvals: off",
           "launching agent…"
@@ -127,9 +130,9 @@ class Shotgun::PlanTest < Minitest::Test
       repo = File.join(tmp, "repo")
       Dir.mkdir(repo)
       FileUtils.touch File.join(repo, "Gemfile")
-      before = Shotgun::Plan.for(repo, ["echo", "hi"], running: -> { [] })
+      before = Shotgun::Plan.for(repo, ["echo", "hi"], session_id: "same", running: -> { [] })
       File.write File.join(repo, ".pi-sandbox"), "image = \"\"\ncontainerfile = \"\"\n"
-      after = Shotgun::Plan.for(repo, ["echo", "hi"], running: -> { [] })
+      after = Shotgun::Plan.for(repo, ["echo", "hi"], session_id: "same", running: -> { [] })
       assert_equal before.argv, after.argv
       assert_equal before.summary, after.summary
       assert_nil after.image
@@ -175,6 +178,64 @@ class Shotgun::PlanTest < Minitest::Test
           assert_includes plan.summary, "mounting: #{home}/.bundle → /home/dev/.bundle"
           assert_includes plan.summary, "skipping ~/.cache/gems: does not exist on the host"
         end
+      end
+    end
+  end
+
+  # Secret files in the repo get an empty read-only overlay in every profile,
+  # after the /workspace bind, and the summary names each one.
+  def test_secret_files_are_masked_in_every_profile
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      repo = File.join(tmp, "repo")
+      FileUtils.mkdir_p(File.join(repo, "config"))
+      File.write(File.join(repo, ".env"), "KEY=1\n")
+      File.write(File.join(repo, ".env.example"), "KEY=\n")
+      File.write(File.join(repo, "config", "master.key"), "abc\n")
+      with_env("HOME" => home, "WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+        empty = File.join(home, Shotgun::Paths::MASK_SOURCE)
+        Shotgun::PROFILES.each do |profile|
+          File.write(File.join(repo, ".pi-sandbox"), %(profile = "#{profile}"\n))
+          plan = Shotgun::Plan.for(repo, [])
+          %w[.env config/master.key].each do |rel|
+            bind = "#{empty}:/workspace/#{rel}:ro,z"
+            assert_equal 1, plan.argv.count(bind), "#{profile} #{rel}"
+            assert_operator plan.argv.index(bind), :>, plan.argv.index("#{repo}:/workspace:z"), profile
+            assert_operator plan.argv.index(bind), :<, plan.argv.index(Shotgun::Launch::DEFAULT_IMAGE), profile
+            assert_includes plan.summary, "masked (empty, read-only): #{rel}"
+          end
+          refute_includes plan.argv.join(" "), ".env.example", profile
+        end
+        assert_equal 0, File.size(empty)
+      end
+    end
+  end
+
+  # git mode's clone only holds tracked files; the host checkout at /host is
+  # what holds the secrets
+  def test_git_mode_masks_secrets_under_host
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      File.write(File.join(repo, ".env"), "KEY=1\n")
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(repo, [])
+        empty = File.join(tmp, "home", Shotgun::Paths::MASK_SOURCE)
+        assert_includes plan.argv, "#{empty}:/host/.env:ro,z"
+        refute_includes plan.argv.join(" "), "/workspace/.env"
+        assert_includes plan.summary, "masked (empty, read-only): .env"
+      end
+    end
+  end
+
+  def test_no_secrets_no_overlay_and_no_empty_file
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
+        refute(plan.summary.any? { |l| l.start_with?("masked") })
+        refute File.exist?(File.join(tmp, "home", Shotgun::Paths::MASK_SOURCE))
       end
     end
   end
@@ -228,6 +289,95 @@ class Shotgun::PlanTest < Minitest::Test
         assert_includes plain.summary, "mounting: #{repo} → /workspace"
         assert_includes plain.summary, "read-only: git hooks, config and core.hooksPath dir"
         assert_equal ["echo", "hi"], plain.argv.last(2)
+      end
+    end
+  end
+
+  def test_a_caller_session_id_names_the_volume_branch_and_label
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(repo, ["echo", "hi"], session_id: "job-7")
+        assert_equal "job-7", plan.record["id"]
+        assert_equal "#{Shotgun::Slug.state_volume(repo)}-job-7", plan.session["volume"]
+        assert_equal "shotgun/job-7", plan.session["branch"]
+        assert_includes plan.argv, "shotgun.session=job-7"
+        assert_includes plan.argv, "#{plan.session["volume"]}:/workspace"
+        assert plan.session_id_given
+
+        File.write(File.join(repo, ".pi-sandbox"), "git = false\n")
+        plain = Shotgun::Plan.for(repo, ["echo", "hi"], session_id: "job-8")
+        assert_nil plain.session
+        assert_equal({"id" => "job-8", "repo" => repo, "git" => false}, plain.record.except("started"))
+        assert_includes plain.argv, "shotgun.session=job-8"
+        assert_includes plain.summary, "session: job-8"
+        refute Shotgun::Plan.for(repo, []).session_id_given
+      end
+    end
+  end
+
+  def test_a_malformed_or_taken_session_id_is_refused
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      home = File.join(tmp, "home")
+      with_env("HOME" => home) do
+        err = assert_raises(Shotgun::Error) { Shotgun::Plan.for(repo, [], session_id: "../x") }
+        assert_match(/invalid session id/, err.message)
+        other = File.join(tmp, "other")
+        Shotgun::Session.claim(Shotgun::Session.dir(other), Shotgun::Session.workspace_record(other, id: "dup"))
+        err = assert_raises(Shotgun::Error) { Shotgun::Plan.for(repo, [], session_id: "dup") }
+        assert_match(/session id dup is already in use/, err.message)
+      end
+    end
+  end
+
+  # `shotgun clean` pruned the earlier session's record and id link, but its
+  # delivered shotgun/<id> branch is still in the repo: a git-mode session
+  # reusing the id could never deliver, so it is refused up front.
+  def test_a_session_id_whose_branch_is_still_in_the_repo_is_refused_in_git_mode
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      system("git", "-C", repo, "branch", "shotgun/job-9", exception: true)
+      with_env("HOME" => File.join(tmp, "home")) do
+        refute Shotgun::Session.taken?("job-9")
+        err = assert_raises(Shotgun::Session::Taken) { Shotgun::Plan.for(repo, [], session_id: "job-9") }
+        assert_match(/session id job-9 is already in use: branch shotgun\/job-9 exists in #{Regexp.escape(repo)}/,
+                     err.message)
+        assert_equal "job-10", Shotgun::Plan.for(repo, [], session_id: "job-10").record["id"]
+
+        File.write(File.join(repo, ".pi-sandbox"), "git = false\n")
+        assert_equal "job-9", Shotgun::Plan.for(repo, [], session_id: "job-9").record["id"],
+                     "outside git mode the session makes no branch"
+      end
+    end
+  end
+
+  # A supervisor's per-run linked worktree: the session starts from the
+  # worktree's own HEAD, and the main checkout's common dir is bound read-only
+  # where the worktree's .git file points, so the clone of /host can read it.
+  def test_git_mode_on_a_linked_worktree
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      main = git_fixture(tmp)
+      wt = File.join(tmp, "run-wt")
+      git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+      system(*git, "-C", main, "worktree", "add", "-q", "-b", "run", wt, exception: true)
+      system(*git, "-C", wt, "commit", "-q", "--allow-empty", "-m", "run base", exception: true)
+      File.write(File.join(wt, ".pi-sandbox"), "git = true\n")
+      common = File.join(main, ".git")
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(wt, ["echo", "hi"])
+        session = plan.session
+        assert_equal IO.popen(["git", "-C", wt, "rev-parse", "HEAD"], &:read).strip, session["base"]
+        refute_equal IO.popen(["git", "-C", main, "rev-parse", "HEAD"], &:read).strip, session["base"]
+        assert_equal wt, session["repo"]
+        assert_includes plan.argv, "#{wt}:/host:ro,z"
+        assert_includes plan.argv, "#{common}:#{common}:ro,z"
+        refute_includes plan.argv.join(" "), "#{common}:#{common}:z", "the common dir is never writable"
+        assert_includes plan.summary, "read-only: #{common} → #{common} (git worktree)"
       end
     end
   end
@@ -324,24 +474,46 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
-  private
-
-  # A copy of the override_git fixture as a git repo with one commit.
-  def git_fixture(tmp)
-    repo = File.join(File.realpath(tmp), "gitrepo")
-    FileUtils.cp_r(File.join(FIXTURES, "override_git"), repo)
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
-    system(*git, "init", "-q", "-b", "main", repo, exception: true)
-    system(*git, "-C", repo, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
-    repo
+  # --agent claude: the summary names it, pi's config stays home, and the
+  # argv runs claude behind the agent wrapper in every profile
+  def test_agent_flag_runs_that_agent_and_forwards_none_of_pis_config
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      FileUtils.mkdir_p(File.join(home, ".pi", "agent"))
+      File.write(File.join(home, ".pi", "agent", "auth.json"), "{}")
+      with_env("HOME" => home, "WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+        %w[plain-repo compose-repo gui-repo gui-compose-repo].each do |fixture|
+          plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [], agent: "claude")
+          assert_includes plan.summary, "agent: claude (--agent)", fixture
+          assert_equal %w[shotgun-agent claude], plan.argv.last(2), fixture
+          refute_includes plan.argv.join(" "), ".pi/agent/auth.json", fixture
+        end
+        pi = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
+        assert_includes pi.argv.join(" "), ".pi/agent/auth.json"
+        refute(pi.summary.any? { |line| line.start_with?("agent: ") })
+      end
+    end
   end
 
-  def with_env(vars)
-    old = vars.to_h { |k, _| [k, ENV[k]] }
-    vars.each { |k, v| ENV[k] = v }
-    yield
-  ensure
-    old.each { |k, v| ENV[k] = v }
+  def test_agent_runs_inside_git_modes_setup
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      repo = git_fixture(tmp)
+      File.write(File.join(repo, ".pi-sandbox"), "git = true\n")
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(repo, [], agent: "codex")
+        at = plan.argv.index("shotgun-setup")
+        assert_equal ["sh", "-c"], plan.argv[at + 1, 2], "the agent wrapper runs after the clone"
+        assert_equal %w[shotgun-agent codex], plan.argv.last(2)
+        assert_equal ["shotgun-setup", "pi"], Shotgun::Plan.for(repo, []).argv.last(2), "pi as before"
+      end
+    end
+  end
+
+  def test_unknown_agent_aborts_the_plan
+    error = assert_raises(Shotgun::Error) { Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [], agent: "aider") }
+    assert_match(/unknown agent "aider"/, error.message)
   end
 
   def test_reports_the_profile_change_since_the_last_launch
@@ -362,5 +534,106 @@ class Shotgun::PlanTest < Minitest::Test
     ensure
       ENV["HOME"] = old_home
     end
+  end
+
+  def test_egress_flags_reach_every_profile_before_the_image
+    Dir.mktmpdir do |tmp|
+      runtime = File.realpath(tmp)
+      with_env("HOME" => File.join(runtime, "home"), "WAYLAND_DISPLAY" => "wayland-1", "XDG_RUNTIME_DIR" => runtime) do
+        %w[plain-repo compose-repo gui-repo gui-compose-repo].each do |fixture|
+          plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), ["true"], egress: true)
+          assert plan.egress.enabled, fixture
+          at = plan.argv.index("--network")
+          image = plan.argv.index(Shotgun::Launch::DEFAULT_IMAGE)
+          assert at && at < image, "#{fixture}: --network before the image"
+          assert_equal plan.egress.network, plan.argv[at + 1]
+          assert_equal 1, plan.argv.count("--network"), fixture
+          assert_includes plan.argv[0...image], "HTTPS_PROXY=http://EGRESS_PROXY:3128", fixture
+          assert_includes plan.summary, Shotgun::Egress.summary_lines(plan.egress).first, fixture
+          assert_nil plan.request, "#{fixture}: --egress alone asks nothing"
+        end
+      end
+    end
+  end
+
+  def test_egress_off_adds_no_flags
+    Dir.mktmpdir do |tmp|
+      with_env("HOME" => File.join(File.realpath(tmp), "home")) do
+        plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [])
+        refute plan.egress.enabled
+        refute_includes plan.argv, "--network"
+      end
+    end
+  end
+
+  def test_allow_profiles_refuses_a_detected_profile_outside_the_set
+    error = assert_raises(Shotgun::Profile::NotAllowed) do
+      Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), [], allow_profiles: %w[repo])
+    end
+    assert_equal "compose", error.profile
+    assert_match(/profile compose \(detected from docker-compose.yml\) is not allowed/, error.message)
+  end
+
+  def test_allow_profiles_refuses_a_pinned_profile_outside_the_set
+    error = assert_raises(Shotgun::Profile::NotAllowed) do
+      Shotgun::Plan.for(File.join(FIXTURES, "pinned-repo"), [], allow_profiles: %w[repo gui])
+    end
+    assert_match(/profile compose \(\.pi-sandbox pins it\)/, error.message)
+  end
+
+  def test_allow_profiles_refuses_gui_and_passes_an_allowed_profile
+    with_env("WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+      assert_raises(Shotgun::Profile::NotAllowed) do
+        Shotgun::Plan.for(File.join(FIXTURES, "gui-repo"), [], allow_profiles: %w[repo compose])
+      end
+    end
+    plan = Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), [], allow_profiles: %w[repo compose])
+    assert_equal "compose", plan.profile
+    assert_equal %w[repo compose], plan.allowed_profiles
+    assert_includes plan.summary, "allowed profiles: repo, compose (--allow-profiles)"
+  end
+
+  LIMITS_HOST = Shotgun::Limits::Host.new(memory: 32 * Shotgun::Limits::GIB, cpus: 8)
+
+  def test_limits_are_on_by_default_in_every_profile_before_the_workdir
+    %w[plain-repo compose-repo].each do |fixture|
+      plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [], host: LIMITS_HOST)
+      at = plan.argv.index("--memory")
+      refute_nil at, fixture
+      assert_equal ["--memory", "16g", "--memory-swap", "16g", "--cpus", "6", "--pids-limit", "4096", "-w", "/workspace"],
+                   plan.argv[at, 10], fixture
+      assert_includes plan.summary, "limits: memory 16g (no swap), cpus 6, pids 4096 (defaults)"
+      assert_equal 16 * Shotgun::Limits::GIB, plan.limits.memory
+    end
+  end
+
+  def test_limits_from_flags_and_a_capped_pi_sandbox
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, ".pi-sandbox"), "[limits]\nmemory = \"64g\"\npids = 256\n")
+      plan = Shotgun::Plan.for(dir, [], host: LIMITS_HOST, limits: {"cpus" => "2"})
+      at = plan.argv.index("--memory")
+      assert_equal ["--memory", "16g", "--memory-swap", "16g", "--cpus", "2", "--pids-limit", "256"], plan.argv[at, 8]
+      assert_includes plan.summary.join("\n"), ".pi-sandbox memory 64g capped to the default (raise it with --memory)"
+    end
+  end
+
+  private
+
+  # A copy of the override_git fixture as a git repo with one commit.
+  def git_fixture(tmp)
+    repo = File.join(File.realpath(tmp), "gitrepo")
+    FileUtils.cp_r(File.join(FIXTURES, "override_git"), repo)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    system(*git, "init", "-q", "-b", "main", repo, exception: true)
+    system(*git, "-C", repo, "commit", "-q", "--allow-empty", "-m", "init", exception: true)
+    repo
+  end
+
+  def with_env(vars)
+    old = vars.to_h { |k, _| [k, ENV[k]] }
+    vars.each { |k, v| ENV[k] = v }
+    yield
+  ensure
+    old.each { |k, v| ENV[k] = v }
   end
 end

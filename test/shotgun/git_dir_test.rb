@@ -42,6 +42,33 @@ class Shotgun::GitDirTest < Minitest::Test
     assert_equal [File.join(@main, ".git"), "/client/.git"], Shotgun::GitDir.mount(wt)
   end
 
+  # a relative gitdir: line is translated against the sandbox root, with ..
+  # clamped at /, so a main checkout named like a sandbox path would land on it
+  def test_relative_worktree_path_that_lands_on_a_sandbox_path_is_refused
+    %w[workspace host].each do |name|
+      main = File.join(@tmp, "q", name)
+      wt = File.join(@tmp, "q", "wt-#{name}")
+      git("init", "-q", "-b", "main", main)
+      git("-C", main, "commit", "-q", "--allow-empty", "-m", "init")
+      git("-C", main, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", wt)
+      skip "git too old for relative worktree paths" unless File.read(File.join(wt, ".git")).include?("gitdir: ..")
+      %w[/workspace /host].each do |root|
+        error = assert_raises(Shotgun::Error) { Shotgun::GitDir.mount(wt, root: root) }
+        assert_match %r{lands on /#{name}/\.git in the sandbox}, error.message
+      end
+    end
+  end
+
+  def test_sandbox_path_check_covers_ancestors_and_the_state_volume
+    [%w[/workspace/.git /workspace], %w[/host /host], %w[/home/dev/.pi/x /home/dev/.pi],
+     %w[/home /home/dev/.pi], %w[/home/dev /home/dev/.pi]].each do |path, reserved|
+      assert_equal reserved, Shotgun::GitDir.sandbox_clash(path), path
+    end
+    %w[/dev/client/.git /client/.git /home/dev/client/.git /hostile/.git /workspaces/.git].each do |path|
+      assert_nil Shotgun::GitDir.sandbox_clash(path), path
+    end
+  end
+
   def test_rejects_dot_git_file_pointing_at_non_git_dir
     repo = File.join(@tmp, "odd")
     FileUtils.mkdir_p(repo)

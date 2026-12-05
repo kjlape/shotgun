@@ -54,4 +54,45 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/the post-session warning is a warning, not a block/, doc)
     assert_match(/The scan prunes nothing/, doc)
   end
+
+  # The masking section must say it covers every profile, that unmasking is
+  # approval-gated, and the limits a reader would otherwise assume away.
+  def test_secret_masking_section_states_scope_approval_and_limits
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    assert_match(/^## Secret files in the repo$/, doc)
+    assert_match(/\*\*empty read-only\s+overlay\*\*/, doc)
+    assert_match(/In \*\*every profile\*\*, and\s+in git mode too/, doc)
+    assert_match(/headless launch never approves it/, doc)
+    assert_match(/\*\*A secret file created during the session is not masked\*\*/, doc)
+    assert_match(/renaming it over the old one/, doc)
+    assert_match(/\*\*Only the working tree is masked\.\*\*/, doc)
+  end
+
+  # The egress section must say egress is open by default, what the policy
+  # blocks (direct connections, DNS, nested containers), the approval rule
+  # for --egress, and its limits.
+  def test_network_egress_section_states_default_scope_and_limits
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    assert_match(/^## Network egress$/, doc)
+    assert_match(/\*\*By default egress is unbounded:\*\*/, doc)
+    assert_match(/\*\*off unless you turn it on\*\*/, doc)
+    assert_match(/\*\*deny-by-default\*\*/, doc)
+    assert_match(/The control is the network, not the\s+`HTTP_PROXY` variables/, doc)
+    assert_match(/\*\*Nested containers in `compose` and `gui-compose` are covered too\*\*/, doc)
+    assert_match(/never approved by a headless launch/, doc)
+    assert_match(/\*\*An allowed host that accepts data is still a channel\*\*/, doc)
+  end
+
+  # The agents section must say what goes over (read-only, only the chosen
+  # agent's), that the agent's home is session-only, that permission prompts
+  # stay, and the token-refresh limit.
+  def test_agents_section_states_forwarding_home_and_limits
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    assert_match(/^## Agents$/, doc)
+    assert_match(/\*\*Only the chosen agent's files go over, read-only\.\*\*/, doc)
+    assert_match(/\*\*discarded when it\s+ends\*\*/, doc)
+    assert_match(/\*\*its permission prompts are untouched\*\*/, doc)
+    assert_match(/\*\*A read-only token can't be refreshed and saved by the agent\.\*\*/, doc)
+    assert_match(/\*\*The forwarded credential is readable by everything in the sandbox\.\*\*/, doc)
+  end
 end

@@ -10,7 +10,9 @@ The default. Repo mounted read/write at `/workspace`; agent state in a named
 volume. Nothing else from `$HOME` is writable, no host container socket. TUI
 apps need nothing special beyond a real PTY. Standard container-to-host
 networking reaches host-published ports — use this when a stack already runs
-on the host.
+on the host. Network egress is **unbounded by default** in every profile;
+see [Network egress](#network-egress) for the opt-in allowlist (under it,
+host-published ports are out of reach too).
 
 The git dir's `hooks/` and `config` (and `config.worktree` files, when
 `extensions.worktreeConfig` is on) are mounted read-only, as is a linked
@@ -102,8 +104,22 @@ profile but `repo`. In git mode the sandbox is laid out differently:
 Shotgun keeps a record of each session (its volume, branch and starting
 commit) under `~/.config/shotgun/sessions/`, a protected path the sandbox
 can never reach, so the agent can't forge where its work started or whether
-it was delivered. Session volumes outlive the session; shotgun doesn't clean
-them up.
+it was delivered. Session volumes outlive the session until you remove
+them: `shotgun deliver --clean` removes the volumes of the sessions it just
+delivered, and `shotgun clean` removes delivered ones (and ones where no
+agent ever ran) after a y/N, or with `--yes`. Undelivered work is removed
+only by `shotgun clean --all` with a `y` typed on a terminal; `--yes` never
+covers it.
+
+Git mode works on a linked worktree (a checkout made with `git worktree
+add`, whose `.git` is a file). The session starts at the worktree's own
+commit, and its common git dir is mounted read-only where the `.git` file
+points. Delivered `shotgun/<session id>` branches land in that shared git
+dir, so every checkout of the repo sees them, and neither checkout's branch
+moves. A worktree made with relative paths whose git dir would land on a
+path the sandbox uses itself (`/workspace`, `/host`, `/home/dev/.pi`, or a
+directory above one of them) is refused before launch; move it or recreate
+it with absolute paths. This holds outside git mode too.
 
 `shotgun deliver [<repo>]` (default `.`) collects every session that has
 ended and hasn't been delivered yet, and creates `shotgun/<session id>` in
@@ -160,10 +176,231 @@ and never touches a running session. Delivery:
 A session whose workspace is clean and that has no commits of its own is
 marked delivered without a word, as is one whose volume is gone. Delivery
 makes no promise about history or files beyond what it checks, and it
-neither recovers missing storage nor cleans storage up.
+never recovers missing storage; it removes storage only with `--clean`, and
+then only that of the sessions it just marked delivered.
 
 **Guarantee:** a git-mode sandbox cannot write any part of the host repo,
 working tree or git data included.
+
+## Secret files in the repo
+
+The repo is mounted into every sandbox, and its working tree often holds
+secrets the agent has no business reading: `.env` files with API keys and
+database passwords, a Rails `config/master.key`. In **every profile**, and
+in git mode too, shotgun covers each such file with an **empty read-only
+overlay** before the agent starts:
+
+- `cat .env` prints nothing. Writing, `chmod`, `rm` and `mv` on it fail, and
+  the file on the host is untouched.
+- A masked directory is an empty read-only directory: none of its files show
+  through, and nothing can be created in it.
+- In git mode the overlays sit on `/host`, the read-only checkout. The
+  private clone at `/workspace` only ever holds committed files.
+- The pre-launch summary (and the `SHOTGUN_NO_LAUNCH` dry run) lists every
+  masked path as `masked (empty, read-only): <path>`.
+- Nested containers in `compose` and `gui-compose` see the same empty file
+  when they mount `/workspace`. The kernel refuses the ways around it from
+  inside the sandbox: unmounting an overlay, or binding `/workspace`
+  without the mounts on top of it.
+
+**Masked by default** (a name without a `/` matches at any depth; one with a
+`/` is anchored at the repo root, and `**/` spans directories): `.env`,
+`.env.*` (but not `.env.example`, `.env.sample` or `.env.template`),
+`**/config/master.key`, `**/config/credentials/*.key`, private SSH keys
+(`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`), `*.p12`, `*.pfx`, `.netrc`,
+`.git-credentials` and `.pgpass`. The defaults match files only, so a Python
+virtualenv named `.env/` keeps working. Nothing under `.git` is masked.
+
+`.pi-sandbox` can change the list:
+
+```toml
+mask = ["secrets/", "*.jks"]   # cover more files or directories
+unmask = [".env.test"]         # expose files a default would cover
+```
+
+`mask` only narrows what the agent sees, so it needs no approval. `unmask`
+exposes a secret, so it is a request like a `~/...` path: shotgun shows the
+patterns and the files they expose now, asks `[y/N]`, and remembers the
+approved patterns. A headless launch never approves it. A file matched by
+both `mask` and `unmask` stays masked.
+
+A matched symlink whose target is in the repo masks the target. One that
+points out of the repo is left alone, since its target isn't mounted, and
+the summary says so (`not masked: <path> (symlink out of the repo…)`).
+
+The empty file every overlay binds is `~/.cache/shotgun/empty`, created by
+shotgun, kept read-only and checked before every launch: a symlink, a
+non-empty file or one that reaches a protected path refuses the launch.
+
+**Limits.** The list is resolved once, at launch:
+
+- **A secret file created during the session is not masked**, whether the
+  agent or a host tool creates it.
+- **A host program that saves a masked file by writing a new file and
+  renaming it over the old one** (many editors and secret managers do)
+  detaches the overlay, and the new content is readable in the sandbox for
+  the rest of the session. Saving in place keeps the overlay. Edit secrets
+  between sessions, or relaunch afterwards.
+- **Only the working tree is masked.** A secret that was ever committed is
+  in the git objects, readable with `git show` (and cloned into git mode's
+  private clone).
+- A tracked file that is masked looks emptied to git inside the sandbox; an
+  agent that commits everything (`git add -A`) would commit it empty.
+- A hard link to a secret under another name is not found.
+- A masked path whose name contains `:` or `,` can't be expressed in
+  podman's mount syntax, so the launch is refused, naming the file.
+
+**Guarantee:** a secret file that matches the list when the session starts
+reads as empty inside the sandbox and can't be changed from it.
+
+## Network egress
+
+**By default egress is unbounded:** in every profile the sandbox reaches
+whatever the host's network can, so whatever the agent can read it can send
+anywhere. The allowlist below is **off unless you turn it on**.
+
+Turn it on from the host with a flag, or from the repo:
+
+```sh
+shotgun --egress <repo>          # also: shotgun run --egress <repo>
+```
+
+```toml
+[egress]
+policy = "allowlist"             # "open" (the default) or "allowlist"
+allow = ["*.mycorp.example"]     # hosts added to the built-in list
+defaults = false                 # optional: drop the built-in list, keep only `allow`
+```
+
+Under the policy the sandbox is **deny-by-default**. It runs on its own
+internal podman network with no route out; the only other host on that
+network is a proxy that allows listed hosts on ports **443 and 80** and
+refuses everything else with `403`. The control is the network, not the
+`HTTP_PROXY` variables shotgun sets for convenience (`HTTP_PROXY`,
+`HTTPS_PROXY`, lower-case too, and `NO_PROXY=localhost,127.0.0.1,::1`):
+
+- `curl https://api.anthropic.com` connects through the proxy;
+  `curl https://example.com` gets `403` from it.
+- A program that ignores the proxy variables (`curl --noproxy '*'`, a raw
+  socket to `1.1.1.1:443`) fails with `Network unreachable`.
+- DNS fails: the sandbox's resolver is `127.0.0.1`, where nothing listens,
+  and a query to `8.8.8.8` has no route. Nothing needs it: the proxy
+  resolves names itself.
+- The sandbox can't change its own routes or addresses, even as root in a
+  nested engine.
+- **Nested containers in `compose` and `gui-compose` are covered too**: they
+  reach the network through the outer sandbox's, so a direct connection or
+  DNS query fails there as well, and podman passes the proxy variables into
+  them. Image pulls inside the sandbox go through the proxy.
+- The proxy resolves each name once and refuses an allowed name that
+  resolves to loopback, link-local, multicast or one of its own networks.
+
+**Built-in list:** the model APIs (`api.anthropic.com`, `api.openai.com`),
+RubyGems (`rubygems.org`, `index.rubygems.org`), npm and yarn
+(`registry.npmjs.org`, `registry.yarnpkg.com`, `repo.yarnpkg.com`), GitHub
+(`github.com`, `codeload.github.com`, `objects.githubusercontent.com`), and
+container registries with their download CDNs (Docker Hub: `docker.io`,
+`registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com`,
+`production.cloudfront.docker.com`; `ghcr.io`,
+`pkg-containers.githubusercontent.com`; `quay.io`, `*.quay.io`).
+
+**Agent hosts:** with `--agent claude` or `--agent codex` (see
+[Agents](#agents)) the agent's own hosts are allowed too, even with
+`defaults = false`, and listed on their own summary line
+(`egress allow (codex): …`): Claude Code `api.anthropic.com`,
+`platform.claude.com` (token refresh); Codex `api.openai.com`,
+`chatgpt.com` (a ChatGPT sign-in's backend), `auth.openai.com` (token
+refresh). They are part of the agent, not a grant. What else an agent
+reaches for (plugin marketplaces on GitHub, Codex's experiment and asset
+hosts) is refused and named after the session; neither agent needs it to
+work.
+
+**Host syntax:** an exact name (`api.example.com`), an IPv4 address, or
+`*.example.com`, which matches every subdomain but not `example.com` itself.
+Ports, schemes, paths, `*` and single-label wildcards such as `*.com` are
+refused.
+
+**Approval.** Turning the policy on or narrowing it needs no approval:
+every allowlist is narrower than open egress. `--egress` is the host's own
+policy and wins over the repo: under it, `policy = "open"` is ignored (the
+summary says so), and an `allow` host that is not on the built-in list is a
+request like a `~/...` path (`egress allow beyond --egress: <host>`), asked
+`[y/N]` once and never approved by a headless launch.
+
+**Visibility.** The pre-launch summary and the `SHOTGUN_NO_LAUNCH` dry run
+show `egress: open (unrestricted; …)` or `egress: allowlist via proxy
+(--egress|.pi-sandbox)` and the allowed hosts. When the session ends,
+shotgun names each host the proxy refused
+(`shotgun: egress refused example.com:443`).
+
+**Lifecycle.** The network (`shotgun-egress-<hex>`) and the proxy container
+of the same name are created right before the sandbox starts and removed
+when it ends, also after a closed terminal (`SIGHUP`/`SIGTERM`). If shotgun
+itself is killed with `SIGKILL`, the next `--egress` or allowlist launch
+removes leftovers no sandbox uses any more. The dry run creates nothing.
+The proxy gets no mounts, no host sockets and nothing of `$HOME`: only the
+listen address and the allowlist. It runs from the default agent image
+(`localhost/shotgun-agent:latest`) even when `.pi-sandbox` names another
+image, so that image must be built from a current `container/`.
+
+**Limits.**
+
+- **Off by default.** The repo's `.pi-sandbox` is agent-editable, so a
+  policy set only there can be turned off for the next launch. Pass
+  `--egress` when it must hold.
+- **An allowed host that accepts data is still a channel**: a model API
+  with a forwarded key, a push to GitHub with a token, a package publish.
+  The policy bounds where data can go, not what an allowed host accepts.
+- Only ports 443 and 80: no SSH or `git://` remotes (use https), no other
+  ports.
+- Tools that ignore proxy variables fail rather than leak; some need
+  configuring to use the proxy.
+- Plain `http://` goes one request per connection, to the host its URL
+  names: a `Host` header naming another host is refused (no reaching a
+  different site behind an allowed address), as is a chunked request body,
+  and anything pipelined after the request is dropped.
+
+**Guarantee:** under the policy, the sandbox and every container nested in
+it can open connections only to the allowed hosts, on 443 and 80, through
+the proxy; nothing else leaves, DNS included.
+
+## Resource limits
+
+Every launch, in every profile, runs under memory, CPU and pids limits, so
+a runaway test run, a browser leak or a fork bomb is contained in the
+sandbox instead of starving the host:
+
+| Limit | Default | Flag |
+|---|---|---|
+| memory | half the host's memory (whole GiB), **no swap** beyond it | `--memory <size>` (`512m`, `8g`) |
+| CPUs | three quarters of the host's CPUs | `--cpus <n>` (`1.5` ok) |
+| pids (processes and threads) | 4096 | `--pids-limit <n>` |
+
+`max` lifts a limit (`--memory max`). The flags are the host's own choice:
+no approval, any value, fine with `--headless`. A repo can only lower them:
+
+```toml
+[limits]
+memory = "4g"
+cpus = 2
+pids = 1024
+```
+
+`.pi-sandbox` sits in the writable workspace, so a value above the default
+is capped to the default (the summary says so); raise a limit with the flag.
+The summary shows the limits and where each came from, and the record and
+`launch` event carry them (`limits`).
+
+**Guarantee:** the sandbox's cgroup carries the limits, and everything the
+sandbox starts lives below it, **nested compose containers included**: the
+kernel charges their memory, CPU and tasks to the sandbox's limits. Memory
+past the limit is reclaimed by the OOM killer inside the sandbox (the
+offending process dies; the host and other sessions don't feel it). Not
+covered: disk use (volumes and the repo have no quota), and several sessions
+together, each within its own limits, can still add up to the whole host;
+pass lower limits when running many. Podman needs the `memory`, `cpu` and
+`pids` cgroup controllers delegated to your user (systemd does this by
+default on cgroups v2); without one, pass `max` for that limit.
 
 ## Sandbox image
 
@@ -253,13 +490,19 @@ key. The scaffold is the default image's recipe with the customization points
 marked (and the default image's companion files embedded), so it passes the
 contract by construction. It is pure file work: no build, no prompt, no
 approval record — the first launch treats the new file like any other
-Containerfile.
+Containerfile. Commented hints in it show what to add for an app's stack
+(a Rails app's Ruby base, native-gem build deps, Chromium, Postgres and
+Redis servers) and for the other agents (Claude Code, Codex), which the
+scaffold doesn't install. [services.md](services.md) walks through running
+an app's database and cache inside such an image on the `repo` profile,
+compared with compose.
 
 **Not in this cycle:** no image publishing or pushing, no digest pinning, no
 more than one image or Containerfile per repo, and no image caching or
 pruning policy — the per-repo images shotgun builds
-(`localhost/shotgun-<repo>:repo`) are never managed, pruned or
-garbage-collected; remove them yourself with `podman rmi`.
+(`localhost/shotgun-<repo>:repo`) are not garbage-collected (`shotgun clean
+--everywhere` only untags redundant tags); remove images yourself with
+`podman rmi`.
 
 ## Forwarded agent config
 
@@ -283,6 +526,115 @@ over; edits happen there first and are re-audited before forwarding.
 Stow-style symlinked skill entries are resolved and mounted individually
 (dangling entries are skipped), and every symlink is checked: a link that
 resolves to `$HOME`, its ancestors, or a protected path refuses the launch.
+
+## Agents
+
+Pi is the default agent and launches exactly as it always has. Claude Code
+(`claude`) and Codex (`codex`) are built in too; pick one per launch:
+
+```sh
+shotgun --agent claude <repo>                        # interactive Claude Code
+shotgun --headless --agent claude <repo> -- claude -p "fix the failing spec" --permission-mode acceptEdits
+shotgun --agent codex <repo> -- codex exec --sandbox workspace-write "…"
+```
+
+`--agent` is the host's own choice: it needs no approval and works with
+`--headless`. A repo can name its agent too:
+
+```toml
+agent = "claude"     # pi (the default), claude or codex
+```
+
+The flag wins over the repo. Because `.pi-sandbox` is agent-editable and
+choosing an agent forwards that agent's credentials, a repo choosing
+anything but pi is a request like a `~/...` path (`agent: claude (forwards
+read-only: …)`), asked `[y/N]` once and never approved by a headless launch. With no command after the repo the sandbox runs the agent
+itself; with one, that command runs as given, with the agent's
+configuration in place (`shotgun --agent claude <repo> sh` is a shell in
+which `claude` is signed in). Git mode works the same way. The summary shows
+`agent: <name> (--agent)`, what is forwarded and the agent's home.
+
+**Only the chosen agent's files go over, read-only.** Choosing Claude Code
+forwards none of pi's configuration, and the other way round. Each agent's
+list is the vetted one in `lib/shotgun/harness.rb`:
+
+- **Claude Code:** `~/.claude/.credentials.json`, `~/.claude/settings.json`,
+  `~/.claude/CLAUDE.md`, and the entries of `~/.claude/skills`,
+  `~/.claude/agents`, `~/.claude/commands`.
+- **Codex:** `~/.codex/auth.json`, `~/.codex/config.toml`,
+  `~/.codex/AGENTS.md`.
+
+Never forwarded: transcripts, history, sessions, logs, caches, plugins, hook
+scripts, and Claude Code's account file `~/.claude.json` (every project's
+history and its MCP servers' secrets). `~/.claude`, `~/.claude.json` and
+`~/.codex` are protected paths, like `~/.pi`: no `.pi-sandbox` path can
+mount them, and a forwarded symlink that resolves into one refuses the
+launch.
+
+**A session-only home.** Claude Code and Codex write to their config
+directories constantly, so each gets a fresh, empty, writable directory
+(`/home/dev/.claude`, `/home/dev/.codex`) that is private to the session and
+**discarded when it ends** (a tmpfs owned by the sandbox user; nothing of it
+is on the host).
+The read-only files sit inside it; writing to them fails (`Read-only file
+system`). Nothing carries over between launches: no resuming an earlier
+conversation. Shotgun seeds a minimal account file there so Claude Code
+starts without its onboarding screens and without the "trust this folder?"
+dialog for `/workspace`; **its permission prompts are untouched**. Pass its
+own flags (`--permission-mode`, `--allowedTools`, …) in the command when an
+unattended run needs fewer prompts. Its auto-updater, telemetry and the
+claude.ai connectors (the account's mail, calendar and drives) are switched
+off in the sandbox.
+
+Codex's credentials are bound read-only in its home like Claude Code's.
+Its `config.toml` is bound read-only beside it and **copied** into the home
+at start, with `[projects."/workspace"] trust_level = "trusted"` appended
+unless your config already names `/workspace`: Codex saves its trust
+decision in that file, and the copy lives only as long as the session.
+Codex's own approval policy and sandbox mode are untouched; `codex exec`
+runs read-only unless you pass `--sandbox workspace-write` (its sandbox
+works inside shotgun's).
+
+**Installing.** The default image ships pinned Claude Code
+(`@anthropic-ai/claude-code`) and Codex (`@openai/codex`) next to pi. A
+repo's own `image` or `containerfile` must install whichever agent it uses;
+on an Alpine-based recipe (like the one `shotgun scaffold` writes):
+
+```dockerfile
+RUN apk add --no-cache libgcc libstdc++ bubblewrap
+RUN npm install -g --ignore-scripts @anthropic-ai/claude-code@2.1.337 @openai/codex@0.174.0 \
+ && node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs \
+ && npm cache clean --force
+```
+
+Claude Code's package places its native binary in a postinstall script,
+which `--ignore-scripts` skips, hence the explicit `install.cjs`. The two
+agents add about 800 MB to the image.
+
+**Missing agent.** Every agent but pi runs behind a small check: if the
+image has no `claude` (or `codex`) on `PATH`, the sandbox prints
+`shotgun: the claude agent needs claude on PATH and this image has none; …`
+and exits 127 before anything else runs. The check happens in the sandbox,
+not before it starts: shotgun never probes a named image.
+
+**Limits.**
+
+- **A read-only token can't be refreshed and saved by the agent.** The
+  forwarded access token is used until it expires. Then the agent tries to
+  refresh it: it may hold the new token in memory for the rest of the
+  session, or fail and ask you to sign in, which you can't do usefully in
+  the sandbox. With a provider that rotates refresh tokens, a refresh inside
+  the sandbox can also leave the host's copy unusable, signing the host's
+  agent out. Before a long unattended run, start the agent on the host once
+  so its token is fresh. A proxy that holds the key outside the sandbox is
+  the later option; it is not built.
+- **The forwarded credential is readable by everything in the sandbox.**
+  Whatever the agent runs can read it and send it to any host it can reach;
+  the egress allowlist bounds where, not what. Claude Code's credentials
+  file also holds your MCP servers' sign-ins; it goes over whole or not at
+  all.
+- Hooks, status lines and plugins named in a forwarded `settings.json` point
+  at host files that aren't in the sandbox; they fail there.
 
 ## `compose`
 
@@ -330,7 +682,10 @@ paths = ["tmp/", "~/.bundle"]
 `.pi-sandbox` sits in the writable `/workspace`, so the agent can edit it. Any
 request beyond the auto-detected default (a pinned profile that differs from
 detection, or a `~/...` path, which mounts read/write) needs your approval
-before launch. Shotgun prints the exact request and asks `[y/N]`. A yes is
+before launch, as does an `unmask` pattern (see [Secret files in the
+repo](#secret-files-in-the-repo)) and, under `--egress`, an `[egress]` host
+beyond the built-in list (see [Network egress](#network-egress)) and an
+`agent` other than pi without `--agent` (see [Agents](#agents)). Shotgun prints the exact request and asks `[y/N]`. A yes is
 saved in `~/.config/shotgun/approvals.json`, keyed by the repo and the exact
 request (resolved profile plus each path and where it resolves), so the next
 launch doesn't ask. If anything in the request changes, including the detected
@@ -338,7 +693,11 @@ profile under it, shotgun asks again. With no terminal to ask on, it refuses to
 launch. `shotgun --yolo <repo>` (or `shotgun run --yolo <repo>`) approves
 without asking and saves nothing. The approval store is a protected path: no
 whitelist or repo may reach `~/.config/shotgun`. The same goes for
-`~/.config/herdr` and `~/.local/state/herdr`.
+`~/.config/herdr`, `~/.local/state/herdr` and `~/.local/state/shotgun`. Other tools' state (a
+supervisor's keys, sockets or run state under `~/.config` or
+`~/.local/state`) is not refused by name, but it is never mounted unless a
+`.pi-sandbox` path asks for it and you approve, and a headless launch never
+approves.
 
 ### Headless launches
 
@@ -359,6 +718,94 @@ if a terminal is attached, and never defaults to yes:
 - `--yolo` with `--headless` is rejected (exit 2). No flag, environment
   variable or file an unattended caller can supply widens the sandbox:
   widening stays a `[y/N]` on the host.
+- `--agent <name>` is the host's choice of agent and combines with
+  `--headless`; a repo's own `agent` key needs an earlier interactive yes
+  (see [Agents](#agents)).
+- `--egress` only narrows, so it combines with `--headless`
+  (`shotgun --headless --egress <repo>`); hosts the repo's `.pi-sandbox`
+  adds beyond it need an earlier interactive yes (see [Network
+  egress](#network-egress)).
+- `--allow-profiles <p,…>` refuses the launch (exit 2) unless the
+  resolved profile, detected or pinned by `.pi-sandbox`, is one of those
+  listed. It only restricts: repeating it intersects the lists, and nothing
+  else changes. A marker file the agent adds (a `compose.yml`, a `.desktop`
+  file) or a `profile` pin can't take an unattended launch to `compose` or
+  `gui` past it. For unattended agents, pass `--headless --allow-profiles
+  repo` (or `repo,compose` if the repo needs nested containers); without it
+  a headless launch resolves any profile, as before. The refusal comes
+  before any prompt, build, record or container; with `--events`, its `exit`
+  event carries `refusal: "profile_not_allowed"`, `profile` and
+  `allowed_profiles`.
+
+### Supervising sessions
+
+Every launch is a session with an id (`--session-id <id>`, or generated),
+recorded under `~/.config/shotgun/sessions/`, a protected path no sandbox can
+reach, and carried as the container's `shotgun.session` label. `--events
+<path>` writes JSON lines about the launch to a file the host names (refused
+inside the repo, where the agent could forge them); `shotgun sessions` lists
+sessions and `shotgun stop|kill <id>` ends one. These only observe or end a
+session: none of them widens what a sandbox can reach, and the sandbox has no
+way to call them (no Shotgun store, no podman socket). See the README's
+Supervising Sessions for the event fields and exit statuses.
+`shotgun clean` (and `deliver --clean`) only remove what ended sessions
+left; they never touch a running or starting session, and a supervisor's
+`--yes` never covers undelivered work.
+
+### Agent state reports
+
+When someone listens (`--events`, or a launch from a herdr pane), the
+sandbox gets one more thing: a
+write-only channel for saying what the agent is doing. It is this session's
+own directory, `~/.local/state/shotgun/agent-state/<id>/`, mounted
+read-only at `/opt/shotgun/state`, holding a FIFO (`report`) and a reporter
+(`sh /opt/shotgun/state/shotgun-state working|blocked|idle`, also named by
+`$SHOTGUN_STATE`). What crosses it is one word per line, and only three
+words: `working`, `blocked` (waiting for the user) and `idle`. The launcher
+on the host drops anything else, drops lines over 16 bytes, and forwards at
+most one change every 0.2 s (a burst collapses to its latest state), as
+`state` events and, from a herdr pane, as herdr's `pane.report_agent` for
+the launching pane (`HERDR_PANE_ID`), followed by `pane.release_agent` when
+the session ends. The launcher talks to herdr from the host; herdr's control
+socket, its directories and the `HERDR_*` variables never enter the sandbox
+(whoever holds that socket can type into any pane). The channel has no read path and no addressing: nothing
+flows back into the sandbox, it can't name another session, and it can't
+create, replace or remove anything in that directory. Other sessions'
+directories are a protected path (`~/.local/state/shotgun`), so no
+`.pi-sandbox` entry reaches them. Without a listener there is no mount and
+no reader. The directory is removed when the session ends, and refused
+outright if it would hold herdr's socket.
+
+The built-in agents report through it by themselves, wired from files in
+that directory, never from the host's hook configuration:
+
+- **Claude Code:** `claude` gets `--settings
+  /opt/shotgun/state/claude-settings.json`, an extra settings layer merged
+  with yours: a prompt or tool use reports `working`, a permission or
+  question dialog `blocked`, a finished or failed turn and a new session
+  `idle`. Only when the command starts with `claude`.
+- **Codex:** its setup copies the same hooks into the session-only
+  `~/.codex/hooks.json` (the host's `hooks.json` is never forwarded) and adds
+  Codex's trust records for exactly those hooks to the session's config
+  copy, so they run without a review prompt. The records are recorded from
+  the image's pinned Codex (`bin/record-codex-hook-trust`); a different
+  Codex in a custom image may ask to review them or skip them.
+- **pi:** `pi` gets `-e /opt/shotgun/state/pi-state.ts`, a small extension:
+  a new session reports `idle`, a run `working` until pi settles, and
+  `blocked` while another extension holds pi's in-process `herdr:blocked`
+  event (pi itself has no approval prompts). With no command in a custom
+  image, whose default command is unknown, pi reports nothing.
+
+Any other command reports only what it writes itself (`sh "$SHOTGUN_STATE"
+working`). Without a listener, every agent launches exactly as before.
+
+Shotgun's own wait for a person counts too: while its y/N approval prompt
+is up, the stream gets a `blocked` state with `source: "shotgun"` and a
+herdr pane shows `blocked` until the answer; a headless launch that needs
+approval writes the same `blocked` state just before exiting 75. A report
+is only as true as the agent making it: a compromised agent can claim to be
+idle, never anything more, and agents that don't report keep herdr's
+screen-based detection.
 
 ### Detected profile changes
 

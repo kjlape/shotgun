@@ -73,6 +73,31 @@ class Shotgun::ApprovalTest < Minitest::Test
     assert request(profile: "compose", detected: "repo", raw: [])
   end
 
+  # exposing a secret is a grant; the patterns are what is approved, and
+  # what they match now is shown but never recorded
+  def test_unmask_is_a_request_recorded_by_pattern
+    req = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                    unmask: [".env.test"], exposed: [".env.test", "api/.env.test"])
+    assert_equal ["profile: repo (detected)", "expose masked secrets: .env.test",
+                  "exposed now: .env.test, api/.env.test"], req.lines
+    assert_equal({"profile" => "repo", "paths" => [], "unmask" => [".env.test"]}, req.to_record)
+
+    check(req, input: tty("y\n"))
+    same_pattern = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                             unmask: [".env.test"], exposed: [])
+    assert_equal "", check(same_pattern, input: StringIO.new), "approved patterns don't ask again"
+    wider = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                      unmask: [".env.*"], exposed: [])
+    assert_raises(Shotgun::Error) { check(wider, input: StringIO.new) }
+    assert_includes @output.string, "exposed now: nothing"
+  end
+
+  def test_no_unmask_keeps_the_record_unchanged
+    assert_nil Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                         unmask: [], exposed: [])
+    refute request.to_record.key?("unmask")
+  end
+
   def test_nothing_to_approve_passes_silently
     assert_equal "", check(nil, input: StringIO.new)
   end
@@ -401,5 +426,68 @@ class Shotgun::ApprovalTest < Minitest::Test
 
   def test_headless_rejects_yolo
     assert_raises(Shotgun::Error) { headless(request, yolo: true) }
+  end
+
+  # hosts .pi-sandbox adds beyond a host-side --egress widen the host's policy
+  def test_egress_hosts_beyond_the_flag_are_a_request
+    req = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                    egress: ["paste.example.com"])
+    assert_equal ["profile: repo (detected)", "egress allow beyond --egress: paste.example.com"], req.lines
+    assert_equal({"profile" => "repo", "paths" => [], "egress" => ["paste.example.com"]}, req.to_record)
+    check(req, input: tty("y\n"))
+    again = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                      egress: ["paste.example.com"])
+    assert_equal "", check(again, input: StringIO.new), "approved hosts don't ask again"
+    error = assert_raises(Shotgun::ApprovalRequired) do
+      headless(Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                         egress: ["paste.example.com", "more.example.com"]))
+    end
+    assert_equal "request_not_approved", error.reason
+  end
+
+  def test_no_egress_grant_makes_no_request
+    assert_nil Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], egress: [])
+    refute request.to_record.key?("egress")
+  end
+
+  # .pi-sandbox choosing an agent forwards its credentials: a grant
+  def test_an_agent_chosen_by_the_repo_is_a_request
+    req = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], agent: "claude")
+    assert_equal "profile: repo (detected)", req.lines.first
+    assert_match(%r{\Aagent: claude \(forwards read-only: ~/.claude/.credentials.json, ~/.claude/settings.json, }, req.lines.last)
+    assert_equal({"profile" => "repo", "paths" => [], "agent" => "claude"}, req.to_record)
+    error = assert_raises(Shotgun::ApprovalRequired) { headless(req) }
+    assert_equal "request_not_approved", error.reason
+    check(req, input: tty("y\n"))
+    again = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], agent: "claude")
+    assert_equal "", check(again, input: StringIO.new), "an approved agent doesn't ask again"
+    other = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], agent: "codex")
+    assert_raises(Shotgun::ApprovalRequired, "another agent is a new grant") { headless(other) }
+    refute request.to_record.key?("agent")
+  end
+
+  # the launcher reports "blocked" exactly while the y/N is being read
+  def test_waiting_brackets_the_answer_and_only_when_asking
+    calls = []
+    waiting = ->(blocked) { calls << [blocked, @output.string.end_with?("[y/N] ")] }
+    @output = StringIO.new
+    Shotgun::Approval.check(request, input: tty("y\n"), output: @output, store: @store, waiting: waiting)
+    assert_equal [[true, true], [false, true]], calls
+
+    calls.clear
+    Shotgun::Approval.check(request, input: tty(""), output: StringIO.new, store: @store, waiting: waiting)
+    assert_empty calls, "an approved request asks nothing"
+    Shotgun::Approval.check(request(raw: ["~/.other"]), yolo: true, store: @store, waiting: waiting)
+    assert_empty calls, "--yolo asks nothing"
+    assert_raises(Shotgun::Error) do
+      Shotgun::Approval.check(request(raw: ["~/.third"]), input: StringIO.new("y\n"), output: StringIO.new,
+                                                          store: @store, waiting: waiting)
+    end
+    assert_empty calls, "no terminal, no wait"
+    assert_raises(Shotgun::Error) do
+      Shotgun::Approval.check(request(raw: ["~/.fourth"]), input: tty("n\n"), output: StringIO.new,
+                                                           store: @store, waiting: waiting)
+    end
+    assert_equal [true, false], calls.map(&:first), "a declined answer still ends the wait"
   end
 end

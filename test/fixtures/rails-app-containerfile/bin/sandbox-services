@@ -1,0 +1,26 @@
+#!/bin/sh
+# Starts the app's Postgres and Redis inside the sandbox, for this session
+# only, so the app stays on the `repo` profile (docs/services.md). Both listen
+# on localhost; their data lives under $SERVICES_DIR (default /tmp/services),
+# which goes away with the sandbox: every session starts from an empty
+# database. Run it again to restart a stopped service; a running one is left
+# alone.
+set -eu
+dir=${SERVICES_DIR:-/tmp/services}
+mkdir -p "$dir"
+
+if [ ! -s "$dir/postgres/PG_VERSION" ]; then
+  initdb --pgdata "$dir/postgres" --username postgres --auth trust >"$dir/initdb.log" 2>&1
+fi
+if ! pg_ctl --pgdata "$dir/postgres" status >/dev/null 2>&1; then
+  pg_ctl --pgdata "$dir/postgres" --log "$dir/postgres.log" --wait \
+    --options "-c listen_addresses=localhost -c unix_socket_directories=$dir" start >/dev/null
+fi
+
+if ! redis-cli -h 127.0.0.1 ping >/dev/null 2>&1; then
+  redis-server --bind 127.0.0.1 --port 6379 --dir "$dir" --daemonize yes \
+    --logfile "$dir/redis.log" --save '' --appendonly no
+fi
+
+echo "DATABASE_URL=postgres://postgres@localhost:5432"
+echo "REDIS_URL=redis://localhost:6379/0"

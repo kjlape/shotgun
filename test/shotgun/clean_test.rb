@@ -3,8 +3,9 @@ require "fileutils"
 require "open3"
 require "tmpdir"
 
-# Pure classification, candidates, times and listing for `shotgun clean`.
-# Podman is never called here; running ids and volume existence are injected.
+# Pure planning, times and listing for `shotgun clean`, plus its file
+# removals under a tmp HOME. Podman is never called here: states, volume and
+# network existence and podman itself are injected.
 class Shotgun::CleanTest < Minitest::Test
   def setup
     @tmp = File.realpath(Dir.mktmpdir)
@@ -19,57 +20,194 @@ class Shotgun::CleanTest < Minitest::Test
      "base" => "a" * 40, "started" => started, "delivered" => delivered}
   end
 
-  def test_classify_buckets_by_running_and_delivered
-    asked = []
-    exists = ->(v) { asked << v; !v.start_with?("gone") }
-    running = "20260928-090000-rrrr"
-    records = [
-      record("20260928-090000-rrrr"),                                    # running
-      record("20260928-080000-kkkk", delivered: true),                   # removable
-      record("20260928-070000-uuuu", delivered: false),                  # undelivered
-      record("20260928-060000-gggg", delivered: true, volume: "gone-1"), # gone, was delivered
-      record("20260928-050000-hhhh", delivered: false, volume: "gone-2") # gone, never delivered
-    ]
-    buckets = Shotgun::Clean.classify(records, running: [running], exists: exists)
-    assert_equal [%w[20260928-090000-rrrr], %w[20260928-080000-kkkk],
-                  %w[20260928-070000-uuuu], %w[20260928-060000-gggg 20260928-050000-hhhh]],
-                 buckets.values_at("running", "removable", "undelivered", "gone")
-                        .map { |b| b.map { |r| r["id"] } }
-    # the running session's volume was never probed
-    assert_equal %w[vol-20260928-080000-kkkk vol-20260928-070000-uuuu gone-1 gone-2], asked
+  def entry(record, state: "ended", exit: nil)
+    Shotgun::Clean::Entry.new(record: record, dir: "/s/repo", exit: exit, state: state)
   end
 
-  def test_classify_keeps_the_callers_order_session_all_newest_first
-    exists = ->(_) { true }
-    # Session.all returns newest started first; the CLI passes that order
-    # through, and classification preserves it within each bucket
-    records = [
-      record("20260928-090000-bbbb", delivered: true, started: "2026-09-28T09:00:00+00:00"),
-      record("20260928-080000-aaaa", delivered: true, started: "2026-09-28T08:00:00+00:00")
-    ]
-    buckets = Shotgun::Clean.classify(records, running: [], exists: exists)
-    assert_equal %w[20260928-090000-bbbb 20260928-080000-aaaa], buckets["removable"].map { |r| r["id"] }
+  def plan_of(entries, all: false, exists: ->(_) { true }, networks: ->(_) { false }, state_dir: ->(_) { nil })
+    Shotgun::Clean.plan(entries, all: all, volume_exists: exists, network_exists: networks, state_dir: state_dir)
   end
 
-  def test_classify_asks_exists_exactly_once_per_not_running_volume
-    asked = []
-    exists = ->(v) { asked << v; true }
-    records = [record("20260928-080000-aaaa", delivered: true), record("20260928-090000-rrrr")]
-    Shotgun::Clean.classify(records, running: %w[20260928-090000-rrrr], exists: exists)
-    assert_equal %w[vol-20260928-080000-aaaa], asked
+  def summary(plan)
+    {actions: plan.actions.map { |a| [a.kind, a.session_id, a.reason] },
+     kept: plan.kept.map { |k| [k.kind, k.session_id, k.reason] }}
   end
 
-  def test_candidates_respects_the_all_flag
-    exists = ->(_) { true }
-    records = [
-      record("20260928-090000-rrrr"),
-      record("20260928-080000-kkkk", delivered: true),
-      record("20260928-070000-uuuu", delivered: false)
+  def test_held_sessions_are_left_whole
+    plan = plan_of([entry(record("r"), state: "running"), entry(record("s"), state: "starting"),
+                    entry(record("u"), state: "unknown")], all: true, networks: ->(_) { true },
+                   state_dir: ->(_) { "/dir" })
+    assert_equal({actions: [], kept: [["session", "r", "running"], ["session", "s", "starting"], ["session", "u", "unknown"]]},
+                 summary(plan))
+  end
+
+  def test_a_delivered_volume_and_its_record_go
+    plan = plan_of([entry(record("k", delivered: true))])
+    assert_equal({actions: [["volume", "k", "delivered"], ["record", "k", "ended"]], kept: []}, summary(plan))
+    assert_equal "/s/repo/k.json", plan.actions.last.target
+  end
+
+  def test_an_undelivered_volume_keeps_its_record_unless_all
+    assert_equal({actions: [], kept: [["volume", "u", "undelivered"]]}, summary(plan_of([entry(record("u"))])))
+    assert_equal({actions: [["volume", "u", "undelivered"], ["record", "u", "ended"]], kept: []},
+                 summary(plan_of([entry(record("u"))], all: true)))
+  end
+
+  def test_a_volume_no_agent_ran_in_goes_without_delivery
+    failed = Shotgun::Lifecycle.exit_record(code: 3, reason: "launch_failed")
+    assert_equal [["volume", "n", "never_started"], ["record", "n", "ended"]],
+                 summary(plan_of([entry(record("n"), exit: failed)]))[:actions]
+    ran = Shotgun::Lifecycle.exit_record(code: 3, reason: "launch_failed", container_id: "c0ffee")
+    assert_equal [["volume", "n", "undelivered"]], summary(plan_of([entry(record("n"), exit: ran)]))[:kept],
+                 "a container existed: something may have run"
+    agent = Shotgun::Lifecycle.exit_record(code: 0, reason: "agent_exited")
+    assert_equal [["volume", "n", "undelivered"]], summary(plan_of([entry(record("n"), exit: agent)]))[:kept]
+  end
+
+  # `shotgun stop` writes the exit record itself when the launcher is gone;
+  # it can't know whether a container ran before it got there
+  def test_a_stop_written_record_is_never_taken_for_never_started
+    gone = Shotgun::Lifecycle.exit_record(code: nil, reason: "stopped", launcher_gone: true)
+    assert_equal true, gone["launcher_gone"]
+    refute Shotgun::Clean.never_started?(gone)
+    assert_equal [["volume", "n", "undelivered"]], summary(plan_of([entry(record("n"), exit: gone)]))[:kept]
+    refute Shotgun::Lifecycle.exit_record(code: 143, reason: "stopped").key?("launcher_gone")
+  end
+
+  def test_a_gone_volume_leaves_only_its_record_to_prune
+    plan = plan_of([entry(record("g"))], exists: ->(_) { false })
+    assert_equal({actions: [["record", "g", "ended"]], kept: []}, summary(plan))
+  end
+
+  def test_workspace_and_dry_run_records_and_their_leftovers
+    workspace = {"id" => "w", "repo" => "/repo", "git" => false, "started" => "2026-09-28T10:00:00+00:00",
+                 "egress" => {"network" => "shotgun-egress-1"}}
+    dry = workspace.merge("id" => "d", "egress" => {"network" => nil})
+    plan = plan_of([entry(workspace), entry(dry, exit: Shotgun::Lifecycle.exit_record(code: 0, reason: "dry_run"))],
+                   exists: ->(_) { flunk "a workspace session has no volume" },
+                   networks: ->(n) { n == "shotgun-egress-1" }, state_dir: ->(id) { "/state/#{id}" if id == "w" })
+    assert_equal [["egress", "w", "ended"], ["state_dir", "w", "ended"], ["record", "w", "ended"],
+                  ["record", "d", "dry_run"]], summary(plan)[:actions]
+  end
+
+  def test_orphan_state_dirs_and_dangling_index_links
+    root = File.join(@tmp, "agent-state")
+    FileUtils.mkdir_p(File.join(root, "known-1"))
+    FileUtils.mkdir_p(File.join(root, "orphan-1"))
+    FileUtils.mkdir_p(File.join(root, ".hidden"))
+    File.write(File.join(root, "file-1"), "")
+    found = Shotgun::Clean.orphan_state_dirs(root, Set["known-1"])
+    assert_equal [["orphan-1", "orphan"]], found.map { |a| [a.session_id, a.reason] }
+    assert_equal [], Shotgun::Clean.orphan_state_dirs(File.join(@tmp, "none"), Set.new)
+
+    index = File.join(@tmp, "ids")
+    FileUtils.mkdir_p(index)
+    File.write(File.join(@tmp, "live.json"), "{}")
+    File.symlink(File.join(@tmp, "live.json"), File.join(index, "live"))
+    File.symlink(File.join(@tmp, "gone.json"), File.join(index, "gone"))
+    assert_equal ["gone"], Shotgun::Clean.dangling_index(index).map(&:session_id)
+  end
+
+  def test_image_plan_keeps_current_tags_untags_stale_and_duplicate_ones
+    images = [
+      ["localhost/shotgun-app-aaaaaa:repo", "sha256:1"],   # current
+      ["localhost/shotgun-old-bbbbbb:repo", "sha256:1"],   # stale (repo gone)
+      ["localhost/shotgun-tmp-cccccc:repo", "sha256:1"],   # unknown, image named by current
+      ["localhost/shotgun-x-dddddd:repo", "sha256:2"],     # unknown, only tags of their image:
+      ["localhost/shotgun-y-eeeeee:repo", "sha256:2"],     #   the first stays
+      ["localhost/shotgun-z-ffffff:repo", "sha256:3"],     # unknown, named by a tag of another name
+      ["localhost/probe:latest", "sha256:3"],
+      ["localhost/shotgun-agent:latest", "sha256:4"]       # not a per-repo tag: never touched
     ]
-    buckets = Shotgun::Clean.classify(records, running: %w[20260928-090000-rrrr], exists: exists)
-    assert_equal %w[20260928-080000-kkkk], Shotgun::Clean.candidates(buckets, all: false).map { |r| r["id"] }
-    assert_equal %w[20260928-080000-kkkk 20260928-070000-uuuu],
-                 Shotgun::Clean.candidates(buckets, all: true).map { |r| r["id"] }
+    known = {"localhost/shotgun-app-aaaaaa:repo" => :current, "localhost/shotgun-old-bbbbbb:repo" => :stale}
+    plan = Shotgun::Clean.image_plan(images, known: known)
+    assert_equal [["localhost/shotgun-old-bbbbbb:repo", "stale"], ["localhost/shotgun-tmp-cccccc:repo", "duplicate"],
+                  ["localhost/shotgun-y-eeeeee:repo", "duplicate"], ["localhost/shotgun-z-ffffff:repo", "duplicate"]],
+                 plan.actions.map { |a| [a.target, a.reason] }
+    assert_equal [["localhost/shotgun-app-aaaaaa:repo", "current"], ["localhost/shotgun-x-dddddd:repo", "only_tag"]],
+                 plan.kept.map { |a| [a.target, a.reason] }
+  end
+
+  def test_known_tags_from_repos
+    current = File.join(@tmp, "current")
+    plain = File.join(@tmp, "plain")
+    broken = File.join(@tmp, "broken")
+    FileUtils.mkdir_p([current, plain, broken])
+    File.write(File.join(current, ".pi-sandbox"), "containerfile = \"Containerfile\"\n")
+    File.write(File.join(broken, ".pi-sandbox"), "not toml [\n")
+    gone = File.join(@tmp, "gone")
+    known = Shotgun::Clean.known_tags([current, plain, broken, gone])
+    assert_equal :current, known[Shotgun::Images.repo_image(current)]
+    assert_equal :stale, known[Shotgun::Images.repo_image(plain)]
+    assert_equal :current, known[Shotgun::Images.repo_image(broken)], "unreadable config: keep"
+    assert_equal :stale, known[Shotgun::Images.repo_image(gone)]
+  end
+
+  def test_execute_runs_in_order_and_keeps_a_record_whose_volume_failed
+    with_home do |home|
+      dir = File.join(home, ".config", "shotgun", "sessions", "shotgun-repo-000000")
+      FileUtils.mkdir_p(dir)
+      %w[a b].each { |id| File.write(File.join(dir, "#{id}.json"), "{}") }
+      act = ->(kind, target, id) { Shotgun::Clean::Action.new(kind: kind, target: target, session_id: id) }
+      actions = [act.call("record", File.join(dir, "a.json"), "a"), act.call("record", File.join(dir, "b.json"), "b"),
+                 act.call("volume", "vol-a", "a"), act.call("volume", "vol-b", "b"), act.call("image_tag", "t:repo", nil)]
+      podman = []
+      seen = []
+      failed = Shotgun::Clean.execute(actions, podman: ->(args) { podman << args; [true, true] },
+                                               runner: ->(argv) { argv.last == "vol-a" ? 1 : 0 },
+                                               inspect: ->(_) { ["", "", nil] }) do |action, error|
+        seen << [action.kind, action.session_id, error.nil?]
+      end
+      assert_equal 2, failed
+      assert_equal [["volume", "a", false], ["volume", "b", true], ["record", "a", false], ["record", "b", true],
+                    ["image_tag", nil, true]], seen
+      assert File.exist?(File.join(dir, "a.json")), "a's volume failed: its record stays"
+      refute File.exist?(File.join(dir, "b.json"))
+      assert_equal [["untag", "t:repo", "t:repo"]], podman, "only that name: a lone image argument untags every name"
+    end
+  end
+
+  def test_remove_record_takes_its_files_and_own_index_link_only
+    with_home do |home|
+      root = File.join(home, ".config", "shotgun", "sessions")
+      dir = File.join(root, "shotgun-repo-000000")
+      FileUtils.mkdir_p([dir, File.join(root, "ids")])
+      %w[json exit stop].each { |ext| File.write(File.join(dir, "s1.#{ext}"), "x") }
+      File.symlink("../shotgun-repo-000000/s1.json", File.join(root, "ids", "s1"))
+      File.write(File.join(root, "other.json"), "x")
+      File.symlink("../other.json", File.join(root, "ids", "s2"))
+      File.write(File.join(dir, "s2.json"), "x")
+      Shotgun::Clean.remove_record(File.join(dir, "s1.json"))
+      assert_empty Dir.glob(File.join(dir, "s1.*"))
+      refute File.symlink?(File.join(root, "ids", "s1"))
+      Shotgun::Clean.remove_record(File.join(dir, "s2.json"))
+      assert File.symlink?(File.join(root, "ids", "s2")), "a link to another record is not ours"
+      assert_raises(Shotgun::Error) { Shotgun::Clean.remove_record(File.join(home, "elsewhere", "x.json")) }
+      assert_raises(Shotgun::Error) { Shotgun::Clean.remove_record(File.join(root, "ids", "s2.json")) }
+    end
+  end
+
+  def test_remove_state_dir_only_under_the_state_root
+    with_home do |home|
+      root = File.join(home, Shotgun::Paths::STATE_ROOT)
+      FileUtils.mkdir_p(File.join(root, "s1"))
+      outside = File.join(home, "keep")
+      FileUtils.mkdir_p(outside)
+      File.symlink(outside, File.join(root, "s2"))
+      Shotgun::Clean.remove_state_dir(File.join(root, "s1"))
+      Shotgun::Clean.remove_state_dir(File.join(root, "s2"))
+      refute File.exist?(File.join(root, "s1"))
+      refute File.symlink?(File.join(root, "s2"))
+      assert File.directory?(outside), "a symlink is removed, never followed"
+      assert_raises(Shotgun::Error) { Shotgun::Clean.remove_state_dir(outside) }
+      assert_raises(Shotgun::Error) { Shotgun::Clean.remove_state_dir(File.join(root, "..")) }
+    end
+  end
+
+  def test_describe_counts_by_kind
+    act = ->(kind) { Shotgun::Clean::Action.new(kind: kind) }
+    assert_equal "2 volumes, 1 session record, 1 image tag",
+                 Shotgun::Clean.describe([act.call("record"), act.call("volume"), act.call("image_tag"), act.call("volume")])
   end
 
   def test_relative_time_buckets
@@ -88,45 +226,34 @@ class Shotgun::CleanTest < Minitest::Test
     end
   end
 
-  def test_listing_omits_empty_sections_and_counts
-    exists = ->(v) { v != "gone" }
-    records = [
-      record("20260928-090000-rrrr", started: "2026-09-28T09:00:00+00:00"),
-      record("20260928-080000-kkkk", delivered: true, started: "2026-09-28T08:00:00+00:00"),
-      record("20260928-070000-uuuu", delivered: false, started: "2026-09-28T07:00:00+00:00"),
-      record("20260928-060000-gggg", delivered: true, volume: "gone", started: "2026-09-28T06:00:00+00:00")
-    ]
-    buckets = Shotgun::Clean.classify(records, running: %w[20260928-090000-rrrr], exists: exists)
+  def test_listing_sections
     now = Time.utc(2026, 9, 28, 12, 0, 0)
+    failed = Shotgun::Lifecycle.exit_record(code: 3, reason: "launch_failed")
+    plan = plan_of([entry(record("r", started: "2026-09-28T09:00:00+00:00"), state: "running"),
+                    entry(record("s", started: "2026-09-28T09:30:00+00:00"), state: "starting"),
+                    entry(record("k", delivered: true, started: "2026-09-28T08:00:00+00:00")),
+                    entry(record("n", started: "2026-09-28T08:30:00+00:00"), exit: failed),
+                    entry(record("u", started: "2026-09-28T07:00:00+00:00"))])
+    plan += Shotgun::Clean::Plan.new(actions: [Shotgun::Clean::Action.new(kind: "image_tag", target: "t:repo", reason: "duplicate")], kept: [])
     assert_equal [
-      "1 removable volume (delivered), 1 undelivered volume, 1 session still running",
+      "2 removable volumes (delivered), 1 undelivered volume, 2 sessions still running",
       "",
       "removable (delivered, not running):",
-      "    20260928-080000-kkkk  4 hours ago",
+      "    k  4 hours ago",
+      "    n  3 hours ago  never started",
       "",
       "undelivered — kept unless you run clean --all (discarding may lose uncommitted work and undelivered commits):",
-      "    20260928-070000-uuuu  5 hours ago",
+      "    u  5 hours ago",
       "",
       "running — never removed:",
-      "    20260928-090000-rrrr  3 hours ago",
+      "    r  3 hours ago",
+      "    s  2 hours ago  starting",
       "",
-      "already cleaned up: 1 volume"
-    ], Shotgun::Clean.listing(buckets, now: now)
-  end
-
-  def test_listing_with_only_one_bucket_per_line
-    exists = ->(_) { true }
-    buckets = Shotgun::Clean.classify(
-      [record("20260928-080000-kkkk", delivered: true, started: "2026-09-28T08:00:00+00:00")],
-      running: [], exists: exists
-    )
-    now = Time.utc(2026, 9, 28, 12, 0, 0)
-    assert_equal [
-      "1 removable volume (delivered), 0 undelivered volumes, 0 sessions still running",
+      "session records to prune: 2",
       "",
-      "removable (delivered, not running):",
-      "    20260928-080000-kkkk  4 hours ago"
-    ], Shotgun::Clean.listing(buckets, now: now)
+      "image tags to untag (an image stays while another tag names it):",
+      "    t:repo  duplicate"
+    ], Shotgun::Clean.listing(plan, now: now)
   end
 
   def test_remove_shells_out_to_podman_volume_rm_once_per_name
@@ -172,21 +299,21 @@ class Shotgun::CleanTest < Minitest::Test
   end
 
   def test_confirm_reads_yes_and_refuses_everything_else
-    assert_equal true, Shotgun::Clean.confirm(2, input: Tty.new("y\n"), output: StringIO.new)
-    assert_equal true, Shotgun::Clean.confirm(2, input: Tty.new("YES\n"), output: StringIO.new)
-    assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new("n\n"), output: StringIO.new)
-    assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new("\n"), output: StringIO.new)
-    assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new("yolo\n"), output: StringIO.new)
+    assert_equal true, Shotgun::Clean.confirm("2 volumes", input: Tty.new("y\n"), output: StringIO.new)
+    assert_equal true, Shotgun::Clean.confirm("2 volumes", input: Tty.new("YES\n"), output: StringIO.new)
+    assert_equal false, Shotgun::Clean.confirm("2 volumes", input: Tty.new("n\n"), output: StringIO.new)
+    assert_equal false, Shotgun::Clean.confirm("2 volumes", input: Tty.new("\n"), output: StringIO.new)
+    assert_equal false, Shotgun::Clean.confirm("2 volumes", input: Tty.new("yolo\n"), output: StringIO.new)
     # EOF (closed stdin) is a no, never a yes
-    assert_equal false, Shotgun::Clean.confirm(2, input: Tty.new(""), output: StringIO.new)
+    assert_equal false, Shotgun::Clean.confirm("2 volumes", input: Tty.new(""), output: StringIO.new)
   end
 
   def test_confirm_names_lost_work_only_when_undelivered_sessions_are_at_stake
     out = StringIO.new
-    assert_equal true, Shotgun::Clean.confirm(2, undelivered: 1, input: Tty.new("y\n"), output: out)
+    assert_equal true, Shotgun::Clean.confirm("2 volumes", undelivered: 1, input: Tty.new("y\n"), output: out)
     assert_match(/1 undelivered session: may lose uncommitted work and undelivered commits\)/, out.string)
     plain = StringIO.new
-    Shotgun::Clean.confirm(2, input: Tty.new("n\n"), output: plain)
+    Shotgun::Clean.confirm("2 volumes", input: Tty.new("n\n"), output: plain)
     assert_equal "Remove 2 volumes? [y/N] ", plain.string
   end
 
@@ -194,18 +321,19 @@ class Shotgun::CleanTest < Minitest::Test
     asked = StringIO.new("y\n")
     def asked.tty? = false
     out = StringIO.new
-    assert_equal false, Shotgun::Clean.confirm(1, input: asked, output: out)
+    assert_equal false, Shotgun::Clean.confirm("1 volume", input: asked, output: out)
     assert_empty out.string, "the question is not even printed without a tty"
   end
 
-  def test_nothing_to_clean
-    assert Shotgun::Clean.nothing?(Shotgun::Clean.classify([], running: [], exists: ->(_) { true }))
-    buckets = Shotgun::Clean.classify([record("20260928-080000-kkkk", delivered: true)],
-                                      running: [], exists: ->(_) { true })
-    refute Shotgun::Clean.nothing?(buckets)
-    # gone is history: a fully cleaned-up repo reads as nothing to do
-    gone = Shotgun::Clean.classify([record("20260928-060000-gggg", volume: "nope")],
-                                   running: [], exists: ->(_) { false })
-    assert Shotgun::Clean.nothing?(gone)
+  private
+
+  def with_home
+    home = File.join(@tmp, "home")
+    FileUtils.mkdir_p(home)
+    old = ENV["HOME"]
+    ENV["HOME"] = home
+    yield home
+  ensure
+    ENV["HOME"] = old
   end
 end

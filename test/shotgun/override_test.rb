@@ -12,6 +12,23 @@ module Shotgun
       end
     end
 
+    def test_limits_table_parses_and_is_nil_when_absent
+      Dir.mktmpdir do |dir|
+        assert_nil Override.load(dir).limits
+        File.write(File.join(dir, ".pi-sandbox"), "[limits]\nmemory = \"2g\"\ncpus = 2\npids = 512\n")
+        assert_equal({"memory" => 2 * 1024**3, "cpus" => 2.0, "pids" => 512}, Override.load(dir).limits)
+      end
+    end
+
+    def test_limits_table_refuses_max_and_bad_values
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, ".pi-sandbox"), "[limits]\nmemory = \"max\"\n")
+        assert_raises(Shotgun::Error) { Override.load(dir) }
+        File.write(File.join(dir, ".pi-sandbox"), "[limits]\ncpus = \"lots\"\n")
+        assert_raises(Shotgun::Error) { Override.load(dir) }
+      end
+    end
+
     def test_missing_file_is_noop
       in_tmp_repo do |dir|
         o = Override.load(dir)
@@ -64,6 +81,27 @@ module Shotgun
           File.write File.join(dir, ".pi-sandbox"), bad
           error = assert_raises(Error, bad) { Override.load(dir) }
           assert_match(/must be a string/, error.message)
+        end
+      end
+    end
+
+    def test_mask_and_unmask_keys_parse_and_default_to_empty
+      Dir.mktmpdir do |dir|
+        assert_equal [[], []], Override.load(dir).then { |o| [o.mask, o.unmask] }
+        File.write File.join(dir, ".pi-sandbox"), %(mask = ["secrets/", "*.jks"]\nunmask = [".env.test"]\n)
+        o = Override.load(dir)
+        assert_equal ["secrets/", "*.jks"], o.mask
+        assert_equal [".env.test"], o.unmask
+      end
+    end
+
+    def test_mask_and_unmask_refuse_bad_patterns
+      Dir.mktmpdir do |dir|
+        {%(mask = ".env") => /mask must be an array/, %(unmask = ["/etc/x"]) => /unmask: "\/etc\/x" must be repo-relative/,
+         %(mask = ["../x"]) => /may not contain/}.each do |toml, message|
+          File.write File.join(dir, ".pi-sandbox"), toml
+          error = assert_raises(Shotgun::Error, toml) { Override.load(dir) }
+          assert_match message, error.message
         end
       end
     end
@@ -124,6 +162,42 @@ module Shotgun
           error = assert_raises(Error, bad) { Override.load(dir) }
           assert_match(/git must be true or false/, error.message)
         end
+      end
+    end
+
+    def test_egress_table_parses
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, ".pi-sandbox"),
+                   %([egress]\npolicy = "allowlist"\nallow = ["Gems.MyCorp.example"]\ndefaults = false\n))
+        egress = Override.load(dir).egress
+        assert_equal "allowlist", egress.policy
+        assert_equal ["gems.mycorp.example"], egress.allow
+        refute egress.defaults
+      end
+    end
+
+    def test_egress_absent_is_nil
+      in_tmp_repo(profile: "repo") { |dir| assert_nil Override.load(dir).egress }
+    end
+
+    def test_egress_bad_host_names_the_key
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, ".pi-sandbox"), %([egress]\nallow = ["github.com:22"]\n))
+        error = assert_raises(Error) { Override.load(dir) }
+        assert_match(/egress\.allow: "github\.com:22" has a port/, error.message)
+      end
+    end
+
+    def test_agent_key_parses_and_refuses_unknown_names
+      Dir.mktmpdir do |dir|
+        assert_nil Override.load(dir).agent
+        File.write(File.join(dir, ".pi-sandbox"), %(agent = "codex"\n))
+        assert_equal "codex", Override.load(dir).agent
+        File.write(File.join(dir, ".pi-sandbox"), %(agent = "aider"\n))
+        error = assert_raises(Error) { Override.load(dir) }
+        assert_match(/unknown agent "aider" \(expected one of: pi, claude, codex\)/, error.message)
+        File.write(File.join(dir, ".pi-sandbox"), %(agent = 1\n))
+        assert_match(/agent must be a string/, assert_raises(Error) { Override.load(dir) }.message)
       end
     end
 

@@ -1,3 +1,5 @@
+require_relative "error"
+
 module Shotgun
   PROFILES = %w[repo compose gui gui-compose].freeze
 
@@ -35,6 +37,62 @@ module Shotgun
     # @return [Boolean] whether moving from `from` to `to` gains any grant
     def self.wider?(from, to)
       gained(from, to).any?
+    end
+
+    # A supervisor's --allow-profiles: the launch is refused (exit 2) when the
+    # resolved profile (detected, or pinned by .pi-sandbox) is not in the
+    # set. Only ever restricts; nothing here can widen a launch.
+    class NotAllowed < Shotgun::Error
+      attr_reader :profile, :allowed
+
+      def initialize(message, profile:, allowed:)
+        super(message)
+        @profile = profile
+        @allowed = allowed
+      end
+    end
+
+    # Parses --allow-profiles values: each a comma-separated list of PROFILES.
+    # Several flags intersect (a later flag can only narrow an earlier one),
+    # so a wrapper adding its own restriction can never undo the caller's.
+    # @param values [Array<String>] one entry per --allow-profiles flag
+    # @return [Array<String>, nil] the allowed profiles in PROFILES order;
+    #   nil when no flag was given (no restriction)
+    # @raise [Shotgun::Error] on an unknown or empty profile name, or when
+    #   the intersection is empty
+    def self.allowed(values)
+      return nil if values.nil? || values.empty?
+
+      sets = values.map do |value|
+        names = value.to_s.split(",", -1).map(&:strip)
+        if names.empty? || names.any?(&:empty?)
+          raise Shotgun::Error, "--allow-profiles needs a comma-separated list of: #{PROFILES.join(", ")}"
+        end
+        unknown = names - PROFILES
+        unless unknown.empty?
+          raise Shotgun::Error, "--allow-profiles: unknown profile #{unknown.first.inspect} " \
+                                "(expected one of: #{PROFILES.join(", ")})"
+        end
+        names
+      end
+      allowed = PROFILES.select { |p| sets.all? { |set| set.include?(p) } }
+      raise Shotgun::Error, "--allow-profiles: the flags given allow no profile at all" if allowed.empty?
+
+      allowed
+    end
+
+    # Refuses a resolved profile outside the allowed set.
+    # @param profile [String] the resolved profile
+    # @param allowed [Array<String>, nil] from allowed; nil: anything goes
+    # @param why [String, nil] where the profile came from, for the message
+    # @return [void]
+    # @raise [NotAllowed]
+    def self.restrict!(profile, allowed, why: nil)
+      return if allowed.nil? || allowed.include?(profile)
+
+      raise NotAllowed.new("profile #{profile}#{" (#{why})" if why} is not allowed by " \
+                           "--allow-profiles #{allowed.join(",")}; not launching",
+                           profile: profile, allowed: allowed)
     end
 
     # Detect maps facts to a profile. Both compose+gui → "gui-compose"; neither → "repo".

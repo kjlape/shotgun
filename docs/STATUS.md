@@ -25,6 +25,10 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [concurrent sessions on one repo](enhancements/archive/concurrent-sessions-on-one-repo.md) (enhancement) | ✅ completed 2026-10-23 | `deliver` lands each session independently; failures, unexpected errors and failed delivered-mark writes are reported per session |
 | [session id collision resistance](enhancements/archive/session-id-collision-resistance.md) (enhancement) | ✅ completed 2026-10-24 | session records are created exclusively; a clashing id is redrawn (format unchanged) |
 | [headless launch mode](enhancements/archive/headless-launch-mode.md) (enhancement) | ✅ completed 2026-10-24 | `--headless` aborts with exit 75 and a JSON line instead of prompting; `--yolo` is rejected with it |
+| [machine-readable session lifecycle](enhancements/archive/machine-readable-session-lifecycle.md) (enhancement) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that cycle) | `--session-id`, `--events` JSON lines, stable exit codes with a reason, `shotgun sessions [--json]`, `shotgun stop\|kill <id>` across processes |
+| [bring your own CLI coding agent](pitches/byo-cli-coding-agent.md) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that cycle) | [slices/byo-cli-coding-agent/](slices/byo-cli-coding-agent/) |
+| [herdr state broker](pitches/herdr-state-broker.md) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that cycle) | [slices/herdr-state-broker/](slices/herdr-state-broker/) |
+| [unattended app readiness](enhancements/unattended-app-readiness-roadmap.md) (roadmap cycle) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that branch) | pitches [byo-cli-coding-agent](pitches/byo-cli-coding-agent.md) and [herdr-state-broker](pitches/herdr-state-broker.md); enhancements [workspace-secret-masking](enhancements/archive/workspace-secret-masking.md), [network-egress-policy](enhancements/archive/network-egress-policy.md), [machine-readable-session-lifecycle](enhancements/archive/machine-readable-session-lifecycle.md), [unattended-profile-restriction](enhancements/archive/unattended-profile-restriction.md), [resource-limits](enhancements/archive/resource-limits.md), [session-volume-cleanup](enhancements/archive/session-volume-cleanup.md); [docs/services.md](docs/services.md); acceptance test `test/shotgun/unattended_acceptance_integration_test.rb` |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
@@ -41,19 +45,40 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 - `.pi-sandbox` `containerfile` key: build a per-repo image from a repo Containerfile, behind a per-repo approval that re-prompts (with a changed-instructions diff) when the file changes
 - `image` and `containerfile` are mutually exclusive; omitting both keeps the default image
 - `shotgun scaffold`: writes a commented, buildable starting Containerfile and sets the `containerfile` key
-- Known limit: the image-contract check on built images is text-only (recipe), not a post-build uid/gid or entrypoint check
+- The image contract is checked twice for a repo `containerfile`: a text preflight before any prompt or build, then the built image's metadata plus a sealed probe (uid/gid 65535, `dev`, exec-form entrypoint) before launch. Known limit: images named with the `image` key are not verified
+- Linked worktrees work in git mode end to end; a relative worktree git dir that would land on a sandbox path is refused
+- Secret files in the workspace (`.env*`, `config/master.key`, keys, …) are masked with empty read-only overlays in every profile and in git mode; `.pi-sandbox` `mask` adds patterns, `unmask` needs approval
+- Opt-in egress allowlist (`--egress` or `.pi-sandbox` `[egress]`): an internal network with no route out and a proxy that allows listed hosts on 443/80, nested compose containers included
+- `--agent claude|codex` (or an approved `.pi-sandbox` `agent`) runs Claude Code or Codex, both pinned in the default image, with only their vetted credential/config files forwarded read-only into a session-only home
+- Every launch is a session: `--session-id`, `--events` JSON lines (`launch`, `started`, `state`, `exit`), stable exit codes with a reason, `shotgun sessions [--json]`, `shotgun stop|kill <id>`
+- Agent state (`working`/`blocked`/`idle`) reported through a per-session write-only channel to `state` events and the launching herdr pane; Claude Code, Codex and pi report by themselves
+- `--allow-profiles <p,…>` refuses a launch whose profile is outside the supervisor's set
+- Memory, CPU and pids limits on every sandbox by default; host flags set any value, `.pi-sandbox` `[limits]` only lowers
+- `shotgun clean` and `shotgun deliver --clean` remove ended sessions' volumes, records and leftovers
+- `shotgun scaffold` hints an app stack (a Rails app's Ruby base, native-gem deps, Chromium, Postgres and Redis) and the other agents; [docs/services.md](docs/services.md) covers running an app's services in the image versus with compose
 
 ---
 
-## In-progress cycle
+## Unattended app readiness cycle (completed, lands with its branch)
 
-- None.
+Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-readiness-roadmap.md](enhancements/unattended-app-readiness-roadmap.md). Decisions D1–D7 were recorded 2026-12-05 (secret masking, read-only credential forward per agent, opt-in allowlist egress proxy, both broker and JSON lifecycle, in-image services recommended).
+
+- Phase 1 done: D5 (git mode on a linked worktree, end to end: works; a relative-path worktree landing on a sandbox path is now refused) and D11 (supervisor-state repro closed by test).
+- Phase 2: D2 done ([workspace-secret-masking.md](enhancements/archive/workspace-secret-masking.md)): secret files in the repo (`.env*`, `config/master.key`, …) are covered by empty read-only overlays in every profile and in git mode; `.pi-sandbox` `mask` adds patterns, `unmask` exposes defaults behind approval.
+- Phase 3: D3 done ([network-egress-policy.md](enhancements/archive/network-egress-policy.md)): an opt-in egress allowlist (`--egress`, or `.pi-sandbox` `[egress]`). The sandbox runs on an internal podman network with no route out; a proxy container beside it allows listed hosts on 443/80, and direct connections and DNS fail, nested compose containers included. Off by default; README Known Limitations says egress is unbounded unless enabled.
+- Phase 4: D1 done ([pitch](pitches/byo-cli-coding-agent.md), [slices](slices/byo-cli-coding-agent/)): `--agent claude|codex` or an approval-gated `.pi-sandbox` `agent` runs Claude Code or Codex instead of pi, with only that agent's named credential/config files forwarded read-only into a session-only home; both are pinned in the default image, and their hosts are allowed under `--egress`.
+- Phase 5a: D4's lifecycle half done ([machine-readable-session-lifecycle.md](enhancements/archive/machine-readable-session-lifecycle.md)): every launch is a session with an id (`--session-id`, or generated) in its record, label, and git mode's volume and branch; `--events <path>` writes `launch`/`started`/`exit` JSON lines; exit statuses are the agent's own or 2 refused / 3 launch failed / 75 approval required, told apart by the exit `reason`; `shotgun sessions [--json]` lists states and `shotgun stop|kill <id>` ends a session from any shotgun process, cleaning up its egress proxy and network.
+- Phase 5b: D4's broker half done ([pitch](pitches/herdr-state-broker.md), [slices](slices/herdr-state-broker/)): with `--events` or from a herdr pane, the agent reports `working`/`blocked`/`idle` through a per-session write-only FIFO; the launcher emits `state` events and reports to herdr for its own pane (herdr's socket never enters the sandbox). Claude Code, Codex and pi are wired through session-only hooks or an extension; Shotgun's approval prompt reads as `blocked`.
+- Phase 6: D10 done ([unattended-profile-restriction.md](enhancements/archive/unattended-profile-restriction.md)): `--allow-profiles <p,…>` refuses (exit 2, `refusal: "profile_not_allowed"` on the `exit` event) a launch whose detected or pinned profile is outside the supervisor's set; only restricts.
+- Phase 6: D9 done ([resource-limits.md](enhancements/archive/resource-limits.md)): memory (no swap), CPU and pids limits on every sandbox by default, sized from the host; `--memory`/`--cpus`/`--pids-limit` set any value, `.pi-sandbox` `[limits]` only lowers; nested compose containers are bounded by the outer cgroup.
+- Phase 6: D8 done ([session-volume-cleanup.md](enhancements/archive/session-volume-cleanup.md)): `shotgun clean` (repo, `--session <id>` or `--everywhere`; `--yes`, `--dry-run`, `--json`) removes ended sessions' delivered or never-started volumes, records (dry runs' always), egress and agent-state leftovers, and redundant per-repo image tags; `shotgun deliver --clean` removes the volumes it just delivered. Undelivered work only with `--all` on a terminal.
+- Phase 7: D6 (Shotgun's side) and D7 done: a generic Rails-app recipe fixture (`test/fixtures/rails-app-containerfile/`) passes the image contract's text preflight and built-image verification, and its stack (native `pg` build, node 20 and yarn, Chromium, Postgres and Redis) works inside the sandbox on the `repo` profile; the scaffold gained commented hints for an app stack and for Claude Code/Codex; [docs/services.md](docs/services.md) documents in-image services versus compose. The roadmap's "Done when" #3 is met by `test/shotgun/unattended_acceptance_integration_test.rb`; #1, #2, #4 and #5 are met on Shotgun's side, with the runner's wiring and the app's own image outside Shotgun. D12 stays Later.
 
 ---
 
 ## Open bugs (tracked in `bugs/`)
 
-- [supervisor-state-unreachable-repro](bugs/supervisor-state-unreachable-repro.md): low, no test proves a sandbox cannot reach a supervisor's state dir.
+- None.
 
 Fixed bugs are in `bugs/archive/`.
 
@@ -62,13 +87,11 @@ Fixed bugs are in `bugs/archive/`.
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
 - [agent-commit-signing](pitches/agent-commit-signing.md): agent commits signed with a dedicated, Shotgun-managed SSH key delivered as a podman secret (git mode only, no passphrase, no host sockets)
-- [herdr-state-broker](pitches/herdr-state-broker.md): in-band agent state for herdr via a one-way, per-pane reporting channel (never the raw socket); outcome of the herdr interface spike
 
 ---
 
 ## Draft pitches (`pitches/`)
 
-- [byo-cli-coding-agent](pitches/byo-cli-coding-agent.md): bring your own CLI coding agent (stub)
 - [extra-socket-mount](pitches/extra-socket-mount.md): single sanctioned extra socket (stub, deferred until the fleetd P1 items work)
 - [recover-other-session-branches](pitches/recover-other-session-branches.md): recover work left on other session branches (builds on the previous pitch)
 
@@ -76,12 +99,8 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Open enhancements (tracked in `enhancements/`)
 
+- [unattended-app-readiness-roadmap](enhancements/unattended-app-readiness-roadmap.md): index, decisions and priority order for running unattended app work in Shotgun (Shotgun's side complete; the runner's wiring, the app's image and D12 remain outside this repo)
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration
-- [machine-readable-session-lifecycle](enhancements/machine-readable-session-lifecycle.md): P1, JSON launch output, session list/stop, stable exit codes
-- [session-volume-cleanup](enhancements/session-volume-cleanup.md): P2, prune ended sessions' volumes
-- [network-egress-policy](enhancements/network-egress-policy.md): P3, optional egress policy
-- [resource-limits](enhancements/resource-limits.md): P3, per-launch CPU/memory/pids/disk caps
-- [unattended-profile-restriction](enhancements/unattended-profile-restriction.md): P3, caller can forbid profiles in unattended launches
 
 ---
 

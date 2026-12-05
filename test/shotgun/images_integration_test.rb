@@ -4,7 +4,7 @@ require "minitest/mock"
 require "tmpdir"
 
 # The contract check must not reject the real default recipe: a copy of
-# container/Containerfile (with its three companion files — the recipe only
+# container/Containerfile (with its four companion files — the recipe only
 # builds with them) builds under the per-repo tag.
 class Shotgun::ImagesIntegrationTest < Minitest::Test
   include Shotgun::IntegrationTest
@@ -14,7 +14,7 @@ class Shotgun::ImagesIntegrationTest < Minitest::Test
       repo = File.join(File.realpath(tmp), "repo")
       FileUtils.mkdir_p(repo)
       FileUtils.touch(File.join(repo, "Gemfile"))
-      %w[Containerfile storage.conf containers.conf entrypoint.sh].each do |file|
+      %w[Containerfile storage.conf containers.conf entrypoint.sh egress-proxy.mjs].each do |file|
         FileUtils.cp(File.expand_path("../../container/#{file}", __dir__), repo)
       end
 
@@ -62,7 +62,7 @@ class Shotgun::ImagesIntegrationTest < Minitest::Test
       repo = File.join(File.realpath(tmp), "repo")
       FileUtils.mkdir_p(repo)
       FileUtils.touch(File.join(repo, "Gemfile"))
-      %w[Containerfile storage.conf containers.conf entrypoint.sh].each do |file|
+      %w[Containerfile storage.conf containers.conf entrypoint.sh egress-proxy.mjs].each do |file|
         FileUtils.cp(File.expand_path("../../container/#{file}", __dir__), repo)
       end
 

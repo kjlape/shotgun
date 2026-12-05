@@ -25,6 +25,48 @@ class Shotgun::PathsTest < Minitest::Test
     refute Shotgun::Paths.inside?("/x", "/a/b")
   end
 
+  def test_mask_source_is_an_empty_read_only_file_under_home
+    source = Shotgun::Paths.mask_source
+    assert_equal File.join(@home, ".cache", "shotgun", "empty"), source
+    assert_equal 0, File.size(source)
+    assert_equal 0o444, File.stat(source).mode & 0o777
+    assert_equal source, Shotgun::Paths.mask_source, "reused on the next launch"
+  end
+
+  # whatever wrote into it, the overlay would no longer be empty
+  def test_mask_source_refuses_a_non_empty_file
+    source = Shotgun::Paths.mask_source
+    File.chmod(0o644, source)
+    File.write(source, "x")
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.mask_source }
+    assert_match(/must be an empty regular file/, error.message)
+  end
+
+  def test_mask_source_refuses_a_symlink
+    FileUtils.mkdir_p(File.join(@home, ".cache", "shotgun"))
+    File.write(File.join(@home, "notes.txt"), "")
+    File.symlink(File.join(@home, "notes.txt"), File.join(@home, Shotgun::Paths::MASK_SOURCE))
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.mask_source }
+    assert_match(/is a symlink/, error.message)
+    # one into a protected dir is refused before anything is touched
+    FileUtils.mkdir_p(File.join(@home, ".ssh"))
+    File.write(File.join(@home, ".ssh", "id_rsa"), "")
+    File.delete(File.join(@home, Shotgun::Paths::MASK_SOURCE))
+    File.symlink(File.join(@home, ".ssh", "id_rsa"), File.join(@home, Shotgun::Paths::MASK_SOURCE))
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.mask_source }
+    assert_match(/reaches ~\/\.ssh/, error.message)
+  end
+
+  # ~/.cache itself may be a link (to a cache disk, say); its target is
+  # checked like any mount source
+  def test_mask_source_refuses_a_cache_dir_that_reaches_a_protected_path
+    FileUtils.mkdir_p(File.join(@home, ".ssh"))
+    File.symlink(File.join(@home, ".ssh"), File.join(@home, ".cache"))
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.mask_source }
+    assert_match(/reaches ~\/\.ssh/, error.message)
+    refute File.exist?(File.join(@home, ".ssh", "shotgun")), "nothing is created in the protected dir"
+  end
+
   def test_repo_root_resolves_symlinks
     link = File.join(@tmp, "link")
     File.symlink(@repo, link)
@@ -91,6 +133,16 @@ class Shotgun::PathsTest < Minitest::Test
     refused("~/.pi", /protected path/)
     refused("~/.local/share/containers", /protected path/)
     refused("~/.local", /protected path/)
+  end
+
+  # Claude Code's and Codex's host state: only Harness's vetted files from
+  # them reach a sandbox, read-only; no .pi-sandbox path may mount them
+  def test_rejects_claude_code_and_codex_state
+    refused("~/.claude", /protected path/)
+    refused("~/.claude/projects", /protected path/)
+    refused("~/.claude.json", /protected path/)
+    refused("~/.codex", /protected path/)
+    refused("~/.codex/sessions", /protected path/)
   end
 
   def test_rejects_the_approval_store
@@ -185,5 +237,54 @@ class Shotgun::PathsTest < Minitest::Test
   def test_rejects_dangling_symlink
     File.symlink(File.join(@home, "gone"), File.join(@home, ".cache"))
     refused("~/.cache", /dangling symlink/)
+  end
+
+  # --- agent-state dirs (StateBroker)
+
+  def test_state_dir_is_a_fresh_private_dir_per_session
+    dir = Shotgun::Paths.state_dir("run-1")
+    assert_equal File.join(@home, ".local", "state", "shotgun", "agent-state", "run-1"), dir
+    assert_equal dir, Shotgun::Paths.state_dir_path("run-1")
+    assert_equal 0o700, File.stat(dir).mode & 0o777
+    File.write(File.join(dir, "leftover"), "x")
+    assert_empty Dir.children(Shotgun::Paths.state_dir("run-1")), "a killed launcher's leftovers go"
+  end
+
+  def test_state_dir_refuses_ids_that_could_leave_its_root
+    ["../x", "a/b", ".hidden", "", "x" * 65, "a b"].each do |id|
+      assert_raises(Shotgun::Error, id) { Shotgun::Paths.state_dir_path(id) }
+    end
+  end
+
+  def test_state_dir_refuses_a_symlink_on_its_path
+    elsewhere = File.join(@tmp, "elsewhere")
+    FileUtils.mkdir_p([elsewhere, File.join(@home, ".local")])
+    File.symlink(elsewhere, File.join(@home, ".local", "state"))
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.state_dir("run-1") }
+    assert_match(/symlink/, error.message)
+    assert_empty Dir.children(elsewhere)
+  end
+
+  def test_state_dir_refuses_a_symlinked_session_dir
+    root = File.dirname(Shotgun::Paths.state_dir_path("run-1"))
+    FileUtils.mkdir_p(root)
+    File.symlink(File.join(@home, ".ssh"), File.join(root, "run-1"))
+    assert_raises(Shotgun::Error) { Shotgun::Paths.state_dir("run-1") }
+  end
+
+  # herdr's control socket can type into any pane: never mount a dir holding it
+  def test_state_dir_refuses_a_dir_holding_the_herdr_socket
+    socket = File.join(Shotgun::Paths.state_dir_path("run-1"), "herdr.sock")
+    error = assert_raises(Shotgun::Error) do
+      Shotgun::Paths.state_dir("run-1", env: {"HERDR_SOCKET_PATH" => socket})
+    end
+    assert_match(/herdr's control socket/, error.message)
+    refute File.exist?(File.dirname(socket))
+    assert Shotgun::Paths.state_dir("run-1", env: {"HERDR_SOCKET_PATH" => File.join(@home, ".config/herdr/herdr.sock")})
+  end
+
+  def test_no_whitelist_reaches_the_agent_state_root
+    refused("~/.local/state/shotgun", /protected/)
+    refused("~/.local/state/shotgun/agent-state/run-1", /protected/)
   end
 end

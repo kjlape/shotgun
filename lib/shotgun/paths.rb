@@ -1,3 +1,4 @@
+require "fileutils"
 require_relative "error"
 
 class Shotgun::Paths
@@ -55,18 +56,136 @@ class Shotgun::Paths
 
   # Paths under $HOME that no whitelist may reach, nor any ancestor of one
   # (so "~/.config" is refused because of "~/.config/gh"): credential stores,
-  # the host agent's own state (~/.pi, which also shadows the state volume),
+  # the host agents' own state (~/.pi, which also shadows the state volume;
+  # Claude Code's ~/.claude and ~/.claude.json, which hold its credentials,
+  # every project's transcripts and MCP server secrets; Codex's ~/.codex —
+  # only Harness's vetted files from them ever reach a sandbox, read-only),
   # host podman storage (which also shadows the nested engine's), and
   # shotgun's own approvals (Approval::STORE), which the sandbox must not forge,
   # and herdr's config/state dirs, which hold its control sockets (a holder can
-  # type into any host pane).
+  # type into any host pane), and the agent-state channels (STATE_ROOT): a
+  # session sees only its own, through state_dir, never another's.
   PROTECTED_DIRS = %w[
     .ssh .gnupg .aws .azure .kube .docker .password-store .netrc .git-credentials
     .config/gh .config/containers .local/share/keyrings
-    .pi .local/share/containers
+    .pi .claude .claude.json .codex .local/share/containers
     .config/shotgun
     .config/herdr .local/state/herdr
+    .local/state/shotgun
   ].freeze
+
+  # Where each session's agent-state channel lives (StateBroker), one
+  # directory per session id. Protected (.local/state/shotgun): only
+  # state_dir hands one out. Under ~/.local/state, which no whitelist can
+  # name anyway (it holds herdr's state), so protecting it narrows nothing.
+  STATE_ROOT = File.join(".local", "state", "shotgun", "agent-state")
+  # what a state dir's name may be (Session ids, validated before this)
+  STATE_ID = /\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/
+
+  # @param id [String] the session id  @return [String] its state dir's
+  #   path (nothing is created; the dry run and argv use this)
+  # @raise [Shotgun::Error] on an id that could leave STATE_ROOT
+  def self.state_dir_path(id)
+    raise Shotgun::Error, "agent state: bad session id #{id.inspect}" unless id.is_a?(String) && id.match?(STATE_ID)
+
+    File.join(home, STATE_ROOT, id)
+  end
+
+  # Creates and vets a session's agent-state dir, the one host path the
+  # agent-state channel mounts into the sandbox (read-only). It is held to
+  # mask_source's rules and more: exactly <home>/STATE_ROOT/<id> with no
+  # symlink anywhere on the way (a planted link could aim the mount at
+  # another dir), never $HOME or an ancestor, a fresh 0700 dir this user owns
+  # (a leftover of a SIGKILLed launcher is removed first: ids are never
+  # reused), and never a dir holding herdr's control socket
+  # ($HERDR_SOCKET_PATH): that socket must never reach a sandbox.
+  # @param id [String]  @return [String] the dir
+  # @raise [Shotgun::Error] when it can't be made or fails a check
+  def self.state_dir(id, env: ENV)
+    dir = state_dir_path(id)
+    root = File.dirname(dir)
+    home = self.home
+    raise Shotgun::Error, "agent state: refusing #{root}: a symlink is on its path" unless resolve(root) == root
+
+    FileUtils.mkdir_p(root, mode: 0o700)
+    raise Shotgun::Error, "agent state: refusing #{root}: a symlink is on its path" unless File.realpath(root) == root
+    raise Shotgun::Error, "agent state: #{dir} is a symlink; remove it" if File.symlink?(dir)
+
+    FileUtils.rm_rf(dir)
+    Dir.mkdir(dir, 0o700)
+    stat = File.lstat(dir)
+    unless stat.directory? && stat.owned? && File.realpath(dir) == dir
+      raise Shotgun::Error, "agent state: #{dir} must be a directory you own"
+    end
+
+    reason = home_exposure(dir, home)
+    raise Shotgun::Error, "agent state: refusing #{dir}: it is #{reason}" if reason
+    refuse_herdr_socket(dir, env)
+    dir
+  rescue SystemCallError => e
+    raise Shotgun::Error, "agent state: can't prepare #{dir}: #{e.message}"
+  end
+
+  def self.refuse_herdr_socket(dir, env)
+    socket = env["HERDR_SOCKET_PATH"].to_s
+    return if socket.empty?
+
+    real = resolve(File.expand_path(socket))
+    return unless real == dir || inside?(real, dir) || inside?(dir, real)
+
+    FileUtils.rm_rf(dir)
+    raise Shotgun::Error, "agent state: refusing #{dir}: herdr's control socket (#{socket}) would reach the sandbox"
+  end
+  private_class_method :refuse_herdr_socket
+
+  # The one host file Mask binds read-only over every masked secret file,
+  # under $HOME but outside every protected path.
+  MASK_SOURCE = File.join(".cache", "shotgun", "empty")
+
+  # Creates (when missing) and vets the empty file masked secrets are covered
+  # with (Mask.args). It is mounted into every sandbox that masks a file, so
+  # it is held to the rules of any other mount: no $HOME or ancestor, no
+  # protected path, no symlink at its own name (a planted link could swap
+  # another file in), and it must be a regular file this user owns with no
+  # content, so the overlay really is empty. Kept 0444; a non-empty file
+  # refuses the launch instead of being truncated, since something wrote it.
+  # @return [String] the file's real path
+  # @raise [Shotgun::Error] when the file can't be created or fails a check
+  def self.mask_source
+    home = self.home
+    path = File.join(home, MASK_SOURCE)
+    # checked before anything is created, and again on the result: a
+    # symlinked ~/.cache must not lead shotgun to write into a protected dir
+    refuse_mask_source(resolve(path), home)
+    FileUtils.mkdir_p(File.dirname(path), mode: 0o700)
+    begin
+      File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o444).close
+    rescue Errno::EEXIST
+      nil # vetted below
+    end
+    raise Shotgun::Error, "mask: #{path} is a symlink; remove it" if File.symlink?(path)
+
+    real = File.realpath(path)
+    refuse_mask_source(real, home)
+
+    stat = File.lstat(real)
+    unless stat.file? && stat.owned? && stat.size.zero?
+      raise Shotgun::Error, "mask: #{real} must be an empty regular file you own; remove it and launch again"
+    end
+
+    File.chmod(0o444, real) unless (stat.mode & 0o777) == 0o444
+    real
+  rescue SystemCallError => e
+    raise Shotgun::Error, "mask: can't prepare #{path}: #{e.message}"
+  end
+
+  def self.refuse_mask_source(abs, home)
+    reason = home_exposure(abs, home)
+    hit = protected_hit(abs, home)
+    raise Shotgun::Error, "mask: refusing #{abs} as the overlay: it is #{reason}" if reason
+    raise Shotgun::Error, "mask: refusing #{abs} as the overlay: it reaches ~/#{hit}" if hit
+  end
+  private_class_method :refuse_mask_source
 
   # Expands and validates extra host paths. .pi-sandbox is committed in the
   # repo, so its entries are untrusted: only two forms are allowed, and "~/..."

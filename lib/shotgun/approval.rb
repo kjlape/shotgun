@@ -3,6 +3,8 @@ require_relative "paths"
 require_relative "override"
 require_relative "images"
 require_relative "profile"
+require_relative "egress"
+require_relative "harness"
 require "fileutils"
 require "json"
 
@@ -29,8 +31,21 @@ class Shotgun::Approval
   #             or while the bytes still match. Display only: the request
   #             being approved is always `containerfile`, and a yes replaces
   #             the stored record (new digest, new text).
+  #   unmask    .pi-sandbox `unmask` patterns: secrets the built-in masks
+  #             would cover that the repo asks to expose. The patterns are
+  #             the grant (a new file matching an approved pattern is exposed
+  #             without asking again); [] when there are none.
+  #   exposed   repo-relative files those patterns expose at this launch.
+  #             Display only, never part of the record.
+  #   egress    hosts .pi-sandbox adds to the allowlist a host-side --egress
+  #             set (Egress::Policy#grants): the flag is the host's policy,
+  #             and the agent can edit .pi-sandbox, so widening it is a
+  #             grant; [] when there are none
+  #   agent     the agent .pi-sandbox picks (not pi) when --agent doesn't: it
+  #             forwards that agent's credentials, so it is a grant; nil
+  #             when there is none
   Request = Struct.new(:repo, :profile, :detected, :paths, :git, :containerfile,
-                       :approved_containerfile, keyword_init: true) do
+                       :approved_containerfile, :unmask, :exposed, :egress, :agent, keyword_init: true) do
     # "git" and "containerfile" go in only when granted: approved? compares
     # records exactly, so adding a key to every record would expire approvals
     # saved before it existed and prompt every upgrading user again. The
@@ -41,6 +56,9 @@ class Shotgun::Approval
     def to_record
       base = {"profile" => profile, "paths" => paths}
       base = base.merge("git" => true) if git
+      base = base.merge("unmask" => unmask) if unmask&.any?
+      base = base.merge("egress" => egress) if egress&.any?
+      base = base.merge("agent" => agent) if agent
       if containerfile
         base = base.merge("containerfile" => {"path" => containerfile[:path],
                                               "digest" => containerfile[:digest],
@@ -54,10 +72,21 @@ class Shotgun::Approval
       pin = profile == detected ? "#{profile} (detected)" : "#{profile} (pinned; detected: #{detected})"
       [*containerfile_lines, "profile: #{pin}",
        *paths.map { |entry, host| "mount read/write: #{entry} → #{host}" },
-       *([GIT_LINE] if git)]
+       *([GIT_LINE] if git),
+       *unmask_lines,
+       *(egress || []).map { |host| "egress allow beyond #{Shotgun::Egress::FLAG}: #{host}" },
+       *(["agent: #{agent} (forwards read-only: #{Shotgun::Harness.vetted_labels(agent).join(", ")})"] if agent)]
     end
 
     private
+
+    # @return [Array<String>] one line per unmask pattern, then what it exposes now
+    def unmask_lines
+      return [] unless unmask&.any?
+
+      [*unmask.map { |pattern| "expose masked secrets: #{pattern}" },
+       "exposed now: #{exposed&.any? ? exposed.join(", ") : "nothing"}"]
+    end
 
     # The build grant's prompt lines, first so the strongest grant leads. Once
     # the approved bytes differ, the +/- diff against the persisted text
@@ -113,7 +142,9 @@ class Shotgun::Approval
 
   # Collects what .pi-sandbox asks for beyond detection: a profile pin that
   # differs from the detected profile, "~/..." paths (repo-relative paths
-  # are already under /workspace and add nothing), the git capability, and
+  # are already under /workspace and add nothing), the git capability,
+  # `unmask` patterns that expose a masked secret, egress hosts that widen a
+  # host-side --egress, and
   # the Containerfile build grant. A grant is never silent, so a containerfile
   # key alone already makes a request.
   # @param repo_dir [String]  @param detected [String]  @param profile [String] resolved
@@ -122,14 +153,22 @@ class Shotgun::Approval
   # @param git [Boolean] Override#git; a grant is never silent, so it always asks
   # @param containerfile [Hash, nil] {path:, digest:, text:} — Images.snapshot
   #   of the repo's Containerfile; nil without a containerfile key
+  # @param unmask [Array<String>] Override#unmask; exposing a secret is a grant
+  # @param exposed [Array<String>] Mask::Result#exposed, for the prompt
+  # @param egress [Array<String>] Egress::Policy#grants: allowlist hosts
+  #   .pi-sandbox adds beyond a host-side --egress
+  # @param agent [String, nil] the agent .pi-sandbox picks, when it is not
+  #   pi and no --agent flag overrides it
   # @return [Request, nil] nil when there is nothing beyond the default
-  def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false, containerfile: nil)
+  def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false, containerfile: nil,
+                   unmask: [], exposed: [], egress: [], agent: nil)
     paths = raw.zip(hosts).select { |entry, _| entry.start_with?("~/") }
-    return nil if profile == detected && paths.empty? && !git && !containerfile
+    return nil if profile == detected && paths.empty? && !git && !containerfile && unmask.empty? &&
+                  egress.empty? && agent.nil?
 
     repo = File.realpath(repo_dir)
     Request.new(repo: repo, profile: profile, detected: detected, paths: paths, git: git,
-                containerfile: containerfile,
+                containerfile: containerfile, unmask: unmask, exposed: exposed, egress: egress, agent: agent,
                 approved_containerfile: containerfile && previous_grant(repo, containerfile[:digest]))
   end
 
@@ -199,10 +238,14 @@ class Shotgun::Approval
   # @param output [IO] where the request and prompt are written
   # @param store [String] approval store path
   # @param headless [Boolean] abort instead of asking
+  # @param waiting [#call, nil] called with true right before the y/N answer
+  #   is read (someone must act: the launcher reports "blocked", StateBroker)
+  #   and with false once it is read, or the read failed
   # @raise [Shotgun::ApprovalRequired] headless and approval is needed
   # @raise [Shotgun::Error] if the request or change is declined or cannot be asked about,
   #   or yolo is combined with headless
-  def self.check(request, change: nil, yolo: false, headless: false, input: $stdin, output: $stderr, store: store_path)
+  def self.check(request, change: nil, yolo: false, headless: false, input: $stdin, output: $stderr, store: store_path,
+                 waiting: nil)
     raise Shotgun::Error, "--yolo cannot be combined with --headless" if yolo && headless
     return if yolo
 
@@ -211,14 +254,15 @@ class Shotgun::Approval
         output.puts "shotgun: #{File.join(request.repo, Shotgun::Override::FILENAME)} asks for more than the detected default:"
         lines = [*(change.lines("profile since the last launch") if change&.wider?), *request.lines]
         headless_abort(request.repo, "request_not_approved", lines) if headless
-        ask(lines, "this request is not approved", "request not approved", input: input, output: output)
+        ask(lines, "this request is not approved", "request not approved", input: input, output: output,
+                                                                            waiting: waiting)
         save(request, store)
       end
     elsif change&.wider?
       headless_abort(change.repo, "profile_change_not_approved", change.lines) if headless
       output.puts "shotgun: #{change.repo}: the detected profile widened since the last launch:"
       ask(change.lines, "this profile change is not approved", "profile change not approved",
-          input: input, output: output)
+          input: input, output: output, waiting: waiting)
     end
     record_profile(change.repo, change.to, store) if change
   end
@@ -233,7 +277,7 @@ class Shotgun::Approval
 
   # Shows lines and reads a y/N answer.
   # @raise [Shotgun::Error] without a TTY, or on anything but yes
-  def self.ask(lines, unapproved, declined, input:, output:)
+  def self.ask(lines, unapproved, declined, input:, output:, waiting: nil)
     lines.each { |line| output.puts "  #{line}" }
     unless input.tty?
       raise Shotgun::Error, "not launching: #{unapproved} and there is no terminal to ask on " \
@@ -242,7 +286,12 @@ class Shotgun::Approval
 
     output.print "approve and remember for this repo? [y/N] "
     output.flush
-    answer = input.gets.to_s.strip.downcase
+    waiting&.call(true)
+    begin
+      answer = input.gets.to_s.strip.downcase
+    ensure
+      waiting&.call(false)
+    end
     raise Shotgun::Error, "not launching: #{declined}" unless %w[y yes].include?(answer)
   end
   private_class_method :ask

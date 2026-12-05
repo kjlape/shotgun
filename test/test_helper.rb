@@ -25,3 +25,9 @@ ENV["XDG_CONFIG_HOME"] = File.join(SHOTGUN_REAL_HOME, ".config") if ENV["XDG_CON
 test_home = Dir.mktmpdir("shotgun-test-home")
 ENV["HOME"] = test_home
 Minitest.after_run { FileUtils.rm_rf(test_home) }
+
+# A test run from a herdr pane inherits HERDR_ENV, HERDR_SOCKET_PATH and
+# HERDR_PANE_ID, and a launch would then report agent state into the
+# developer's real pane (StateBroker::Herdr). Drop them for the whole run;
+# tests that exercise herdr point these at a fake socket of their own.
+ENV.keys.grep(/\AHERDR_/).each { |key| ENV.delete(key) }
