@@ -3,6 +3,7 @@ require "open3"
 require "fileutils"
 require "json"
 require "tmpdir"
+require "pty"
 require_relative "../fake_herdr"
 
 module Shotgun
@@ -126,7 +127,50 @@ module Shotgun
       herdr&.close
     end
 
+    def test_a_headless_launch_needing_approval_reports_blocked_before_exit
+      ask_for_a_path
+      _out, _err, status = Open3.capture3(env("SHOTGUN_NO_LAUNCH" => "1"), exe, "--headless", "--session-id", "s-9",
+                                          "--events", @events, @repo)
+      assert_equal 75, status.exitstatus
+      assert_equal %w[state exit], events.map { |e| e["event"] }
+      assert_equal({"state" => "blocked", "source" => "shotgun", "reason" => "approval_required", "session_id" => "s-9"},
+                   events.first.slice("state", "source", "reason", "session_id"))
+    end
+
+    # The y/N prompt in a herdr pane: blocked for the pane while it waits,
+    # released once answered (here: declined).
+    def test_the_approval_prompt_shows_as_blocked_in_herdr_until_answered
+      ask_for_a_path
+      herdr = FakeHerdr.new(File.join(@tmp, "herdr.sock"))
+      output = +""
+      PTY.spawn(env("SHOTGUN_NO_LAUNCH" => "1", **herdr_env(herdr.path)), exe, "--events", @events, @repo) do |r, w, pid|
+        output << r.readpartial(4096) until output.include?("[y/N]")
+        assert herdr.wait_for { |q| q.size == 1 }, "blocked before the answer"
+        w.write("n\n")
+        begin
+          loop { output << r.readpartial(4096) }
+        rescue Errno::EIO, EOFError
+          nil
+        end
+        Process.wait(pid)
+      end
+      assert_equal 2, $?.exitstatus, output
+      methods = herdr.requests.map { |q| q["method"] }
+      assert_equal %w[pane.report_agent pane.release_agent], methods
+      assert_equal "blocked", herdr.requests.first.dig("params", "state")
+      assert_equal "w3:p7", herdr.requests.first.dig("params", "pane_id")
+      blocked = events.find { |e| e["event"] == "state" }
+      assert_equal %w[blocked shotgun approval_prompt], blocked.values_at("state", "source", "reason")
+    ensure
+      herdr&.close
+    end
+
     private
+
+    def ask_for_a_path
+      FileUtils.mkdir_p(File.join(@home, ".bundle"))
+      File.write(File.join(@repo, ".pi-sandbox"), %(paths = ["~/.bundle"]\n))
+    end
 
     def herdr_env(socket)
       {"HERDR_ENV" => "1", "HERDR_SOCKET_PATH" => socket, "HERDR_PANE_ID" => "w3:p7"}

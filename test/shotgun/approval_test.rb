@@ -465,4 +465,29 @@ class Shotgun::ApprovalTest < Minitest::Test
     assert_raises(Shotgun::ApprovalRequired, "another agent is a new grant") { headless(other) }
     refute request.to_record.key?("agent")
   end
+
+  # the launcher reports "blocked" exactly while the y/N is being read
+  def test_waiting_brackets_the_answer_and_only_when_asking
+    calls = []
+    waiting = ->(blocked) { calls << [blocked, @output.string.end_with?("[y/N] ")] }
+    @output = StringIO.new
+    Shotgun::Approval.check(request, input: tty("y\n"), output: @output, store: @store, waiting: waiting)
+    assert_equal [[true, true], [false, true]], calls
+
+    calls.clear
+    Shotgun::Approval.check(request, input: tty(""), output: StringIO.new, store: @store, waiting: waiting)
+    assert_empty calls, "an approved request asks nothing"
+    Shotgun::Approval.check(request(raw: ["~/.other"]), yolo: true, store: @store, waiting: waiting)
+    assert_empty calls, "--yolo asks nothing"
+    assert_raises(Shotgun::Error) do
+      Shotgun::Approval.check(request(raw: ["~/.third"]), input: StringIO.new("y\n"), output: StringIO.new,
+                                                          store: @store, waiting: waiting)
+    end
+    assert_empty calls, "no terminal, no wait"
+    assert_raises(Shotgun::Error) do
+      Shotgun::Approval.check(request(raw: ["~/.fourth"]), input: tty("n\n"), output: StringIO.new,
+                                                           store: @store, waiting: waiting)
+    end
+    assert_equal [true, false], calls.map(&:first), "a declined answer still ends the wait"
+  end
 end

@@ -103,7 +103,7 @@ module Shotgun
       rescue Shotgun::Error => e
         return refused.call(e.message)
       end
-      if (outcome = approve(plan, yolo: opts[:yolo], headless: opts[:headless]))
+      if (outcome = approve(plan, yolo: opts[:yolo], headless: opts[:headless], events: events))
         return finish(events, plan.record["id"], outcome)
       end
 
@@ -122,12 +122,32 @@ module Shotgun
     # detected profile (see Approval.check). Headless never asks: it prints the
     # request, then one JSON line (see ApprovalRequired#to_json_line), and
     # returns the dedicated exit code.
+    # Waiting for the y/N is Shotgun's own "blocked on the user": a "state"
+    # event (source "shotgun") and, from a herdr pane, blocked for the pane
+    # until the answer, then released for the agent's own reports. A
+    # headless launch that needs approval is blocked on a human too, so its
+    # stream says so (reason approval_required) before the exit event.
     # @return [Hash, nil] nil to go ahead; otherwise the exit record (after
     #   saying why): 75 headless-needs-approval, 2 declined or unaskable
-    def self.approve(plan, yolo:, headless: false)
-      Shotgun::Approval.check(plan.request, change: plan.profile_change, yolo: yolo, headless: headless)
+    def self.approve(plan, yolo:, headless: false, events: Shotgun::Lifecycle::Events.new(nil))
+      id = plan.record["id"]
+      target = herdr
+      reporter = target && Shotgun::StateBroker::Herdr::Reporter.new(target, agent: plan.agent.name)
+      waiting = lambda do |blocked|
+        if blocked
+          events.emit("state", "session_id" => id, "state" => "blocked", "source" => "shotgun",
+                               "reason" => "approval_prompt")
+          reporter&.call("blocked")
+        else
+          reporter&.close
+        end
+      end
+      Shotgun::Approval.check(plan.request, change: plan.profile_change, yolo: yolo, headless: headless,
+                                            waiting: waiting)
       nil
     rescue Shotgun::ApprovalRequired => e
+      events.emit("state", "session_id" => id, "state" => "blocked", "source" => "shotgun",
+                           "reason" => "approval_required")
       warn "shotgun: #{e.repo}: approval required:"
       e.lines.each { |line| warn "  #{line}" }
       warn "shotgun: #{e.message}"
@@ -732,7 +752,7 @@ module Shotgun
       puts "  --egress                  deny network egress except through an allowlist proxy (see docs/profiles.md)"
       puts "  --agent <name>            run #{Shotgun::Agent::BUILTIN.keys.join(", ")} (default: #{Shotgun::Agent::DEFAULT}); forwards only that agent's vetted config"
       puts "  --session-id <id>         name the session (letters, digits, - and _; refused if taken)"
-      puts "  --events <path>           append JSON lines about the session (launch, started, exit) to path"
+      puts "  --events <path>           append JSON lines about the session (launch, started, state, exit) to path"
       puts "  sessions [<repo>] [--json]  list sessions and their state"
       puts "  stop|kill <id>            end a session started by any shotgun process"
       puts "  exit status: the agent's own; 2 refused, 3 launch failed, 75 headless approval needed (--events tells them apart)"

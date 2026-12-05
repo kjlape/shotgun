@@ -238,10 +238,14 @@ class Shotgun::Approval
   # @param output [IO] where the request and prompt are written
   # @param store [String] approval store path
   # @param headless [Boolean] abort instead of asking
+  # @param waiting [#call, nil] called with true right before the y/N answer
+  #   is read (someone must act: the launcher reports "blocked", StateBroker)
+  #   and with false once it is read, or the read failed
   # @raise [Shotgun::ApprovalRequired] headless and approval is needed
   # @raise [Shotgun::Error] if the request or change is declined or cannot be asked about,
   #   or yolo is combined with headless
-  def self.check(request, change: nil, yolo: false, headless: false, input: $stdin, output: $stderr, store: store_path)
+  def self.check(request, change: nil, yolo: false, headless: false, input: $stdin, output: $stderr, store: store_path,
+                 waiting: nil)
     raise Shotgun::Error, "--yolo cannot be combined with --headless" if yolo && headless
     return if yolo
 
@@ -250,14 +254,15 @@ class Shotgun::Approval
         output.puts "shotgun: #{File.join(request.repo, Shotgun::Override::FILENAME)} asks for more than the detected default:"
         lines = [*(change.lines("profile since the last launch") if change&.wider?), *request.lines]
         headless_abort(request.repo, "request_not_approved", lines) if headless
-        ask(lines, "this request is not approved", "request not approved", input: input, output: output)
+        ask(lines, "this request is not approved", "request not approved", input: input, output: output,
+                                                                            waiting: waiting)
         save(request, store)
       end
     elsif change&.wider?
       headless_abort(change.repo, "profile_change_not_approved", change.lines) if headless
       output.puts "shotgun: #{change.repo}: the detected profile widened since the last launch:"
       ask(change.lines, "this profile change is not approved", "profile change not approved",
-          input: input, output: output)
+          input: input, output: output, waiting: waiting)
     end
     record_profile(change.repo, change.to, store) if change
   end
@@ -272,7 +277,7 @@ class Shotgun::Approval
 
   # Shows lines and reads a y/N answer.
   # @raise [Shotgun::Error] without a TTY, or on anything but yes
-  def self.ask(lines, unapproved, declined, input:, output:)
+  def self.ask(lines, unapproved, declined, input:, output:, waiting: nil)
     lines.each { |line| output.puts "  #{line}" }
     unless input.tty?
       raise Shotgun::Error, "not launching: #{unapproved} and there is no terminal to ask on " \
@@ -281,7 +286,12 @@ class Shotgun::Approval
 
     output.print "approve and remember for this repo? [y/N] "
     output.flush
-    answer = input.gets.to_s.strip.downcase
+    waiting&.call(true)
+    begin
+      answer = input.gets.to_s.strip.downcase
+    ensure
+      waiting&.call(false)
+    end
     raise Shotgun::Error, "not launching: #{declined}" unless %w[y yes].include?(answer)
   end
   private_class_method :ask

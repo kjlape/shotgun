@@ -158,7 +158,8 @@ module Shotgun
       _out, err, status = Open3.capture3(env, exe, "--headless", "--session-id", "run-1", "--events", @events, @repo)
       assert_equal 75, status.exitstatus, err
       ended = events.last
-      assert_equal %w[exit], events.map { |e| e["event"] }
+      # blocked on a human (StateBroker's vocabulary), then the exit
+      assert_equal %w[state exit], events.map { |e| e["event"] }
       assert_equal "approval_required", ended["reason"]
       assert_equal "request_not_approved", ended["approval"]
       assert(ended["requests"].any? { |r| r.include?("profile: compose") })
