@@ -76,10 +76,15 @@ class Shotgun::Egress
   #   added         hosts .pi-sandbox adds
   #   ignored_open  .pi-sandbox asked for "open" and --egress overruled it
   #   network       the per-launch network (and proxy container) name
-  Policy = Struct.new(:enabled, :source, :defaults, :added, :ignored_open, :network, keyword_init: true) do
+  #   agent         the launched agent's name, when it brings hosts
+  #   agent_hosts   the hosts that agent needs (Agent::Spec#hosts): allowed
+  #                 whenever the policy is on, built-in list or not, since
+  #                 the agent can't work without them
+  Policy = Struct.new(:enabled, :source, :defaults, :added, :ignored_open, :network, :agent, :agent_hosts,
+                      keyword_init: true) do
     # @return [Array<String>] every allowed host, built-in ones first
     def hosts
-      [*(DEFAULT_HOSTS if defaults), *added].uniq
+      [*(DEFAULT_HOSTS if defaults), *agent_hosts, *added].uniq
     end
 
     # Hosts that widen a policy the host set: under --egress, .pi-sandbox
@@ -91,7 +96,7 @@ class Shotgun::Egress
     def grants
       return [] unless enabled && source == FLAG
 
-      added - DEFAULT_HOSTS
+      added - DEFAULT_HOSTS - (agent_hosts || [])
     end
   end
 
@@ -147,13 +152,16 @@ class Shotgun::Egress
 
   # @param config [Config, nil] .pi-sandbox's [egress] table
   # @param flag [Boolean] --egress was passed
+  # @param agent [Agent::Spec, nil] the launched agent; its hosts join the list
   # @return [Policy]
-  def self.resolve(config, flag: false)
+  def self.resolve(config, flag: false, agent: nil)
     config ||= Config.new(policy: nil, allow: [], defaults: true)
     enabled = flag || config.policy == "allowlist"
-    return Policy.new(enabled: false, added: [], defaults: true, ignored_open: false) unless enabled
+    return Policy.new(enabled: false, added: [], defaults: true, ignored_open: false, agent_hosts: []) unless enabled
 
+    agent_hosts = agent&.hosts || []
     Policy.new(enabled: true, source: flag ? FLAG : ".pi-sandbox", defaults: config.defaults,
+               agent: (agent.name if agent_hosts.any?), agent_hosts: agent_hosts,
                added: config.allow, ignored_open: flag && config.policy == "open",
                network: "#{PREFIX}#{SecureRandom.hex(4)}")
   end
@@ -202,6 +210,7 @@ class Shotgun::Egress
       "egress: allowlist via proxy (#{policy.source}); direct connections and DNS are blocked, ports 443 and 80 only",
       *(["egress: .pi-sandbox policy = \"open\" ignored under #{FLAG}"] if policy.ignored_open),
       *(["egress allow (built-in): #{DEFAULT_HOSTS.join(", ")}"] if policy.defaults),
+      *(["egress allow (#{policy.agent}): #{policy.agent_hosts.join(", ")}"] if policy.agent_hosts&.any?),
       *(["egress allow (.pi-sandbox): #{policy.added.join(", ")}"] if policy.added.any?),
       *(["egress allow: nothing (every connection is refused)"] if hosts.empty?)
     ]

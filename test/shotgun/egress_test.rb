@@ -97,6 +97,27 @@ class Shotgun::EgressTest < Minitest::Test
     assert_equal ["api.anthropic.com", "paste.example.com"], policy.hosts
   end
 
+  # the chosen agent's hosts ride along whenever the policy is on, even
+  # without the built-in list, and are never a grant
+  def test_agent_hosts_join_the_list_and_are_not_grants
+    codex = Shotgun::Agent.fetch("codex")
+    policy = Egress.resolve(config(allow: ["chatgpt.com", "paste.example.com"], defaults: false), flag: true, agent: codex)
+    assert_equal %w[api.openai.com chatgpt.com auth.openai.com paste.example.com], policy.hosts
+    assert_equal ["paste.example.com"], policy.grants
+    assert_includes Egress.summary_lines(policy), "egress allow (codex): api.openai.com, chatgpt.com, auth.openai.com"
+    assert_includes Egress.proxy_argv(policy, Egress::Proxy.new(network: "n", container: "n", address: "10.0.0.2"), "img"),
+                    "SHOTGUN_EGRESS_ALLOW=api.openai.com,chatgpt.com,auth.openai.com,paste.example.com"
+
+    claude = Egress.resolve(nil, flag: true, agent: Shotgun::Agent.fetch("claude"))
+    assert_includes claude.hosts, "platform.claude.com"
+    assert_equal claude.hosts.uniq, claude.hosts
+
+    pi = Egress.resolve(nil, flag: true, agent: Shotgun::Agent.fetch("pi"))
+    assert_equal Egress::DEFAULT_HOSTS, pi.hosts
+    refute(Egress.summary_lines(pi).any? { |line| line.start_with?("egress allow (pi)") })
+    refute Egress.resolve(nil, agent: codex).enabled, "an agent never turns the policy on"
+  end
+
   def test_each_launch_gets_its_own_network
     refute_equal Egress.resolve(nil, flag: true).network, Egress.resolve(nil, flag: true).network
   end

@@ -41,7 +41,9 @@ class Shotgun::Agent
       name: "claude", command: ["claude"], binary: "claude", home: "/home/dev/.claude",
       env: {"CLAUDE_CONFIG_DIR" => "/home/dev/.claude", "DISABLE_AUTOUPDATER" => "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" => "1", "ENABLE_CLAUDEAI_MCP_SERVERS" => "false"},
-      hosts: [],
+      # the API, and where OAuth tokens are refreshed
+      # (code.claude.com/docs/en/network-config)
+      hosts: %w[api.anthropic.com platform.claude.com],
       setup: <<~SH
         [ -e /home/dev/.claude/.claude.json ] || printf '%s\\n' '{"hasCompletedOnboarding":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}}' > /home/dev/.claude/.claude.json
         if command -v rg >/dev/null 2>&1; then export USE_BUILTIN_RIPGREP=0; fi
@@ -57,7 +59,10 @@ class Shotgun::Agent
     "codex" => Spec.new(
       name: "codex", command: ["codex"], binary: "codex", home: "/home/dev/.codex",
       env: {"CODEX_HOME" => "/home/dev/.codex"},
-      hosts: [],
+      # the API (API-key sign-in), ChatGPT's backend that a ChatGPT sign-in
+      # talks to (streaming over a websocket through the same CONNECT), and
+      # where its tokens are refreshed
+      hosts: %w[api.openai.com chatgpt.com auth.openai.com],
       setup: <<~SH
         if [ -f #{CODEX_FORWARDED_CONFIG} ]; then cat #{CODEX_FORWARDED_CONFIG} > /home/dev/.codex/config.toml; fi
         if ! grep -qF '[projects."/workspace"]' /home/dev/.codex/config.toml 2>/dev/null; then

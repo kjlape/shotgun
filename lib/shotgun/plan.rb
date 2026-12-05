@@ -96,12 +96,12 @@ class Shotgun::Plan
     containerfile = override.containerfile && Shotgun::Images.snapshot(abs, override.containerfile)
     # secrets in the mounted tree (the working tree, or /host in git mode)
     masks = Shotgun::Mask.resolve(abs, mask: override.mask || [], unmask: override.unmask || [])
-    policy = Shotgun::Egress.resolve(override.egress, flag: egress)
     # --agent is the host's choice; .pi-sandbox's (agent-editable) choice of
     # anything but pi forwards that agent's credentials, so it is a grant
     spec = Shotgun::Agent.fetch(agent || override.agent || Shotgun::Agent::DEFAULT)
     agent_source = agent ? "--agent" : (override.agent && Shotgun::Override::FILENAME)
     agent_grant = spec.name if agent.nil? && spec.name != Shotgun::Agent::DEFAULT
+    policy = Shotgun::Egress.resolve(override.egress, flag: egress, agent: spec)
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
                                                   hosts: extra_paths, git: override.git,
                                                   containerfile: containerfile,

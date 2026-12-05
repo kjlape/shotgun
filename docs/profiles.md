@@ -299,6 +299,17 @@ container registries with their download CDNs (Docker Hub: `docker.io`,
 `production.cloudfront.docker.com`; `ghcr.io`,
 `pkg-containers.githubusercontent.com`; `quay.io`, `*.quay.io`).
 
+**Agent hosts:** with `--agent claude` or `--agent codex` (see
+[Agents](#agents)) the agent's own hosts are allowed too, even with
+`defaults = false`, and listed on their own summary line
+(`egress allow (codex): …`): Claude Code `api.anthropic.com`,
+`platform.claude.com` (token refresh); Codex `api.openai.com`,
+`chatgpt.com` (a ChatGPT sign-in's backend), `auth.openai.com` (token
+refresh). They are part of the agent, not a grant. What else an agent
+reaches for (plugin marketplaces on GitHub, Codex's experiment and asset
+hosts) is refused and named after the session; neither agent needs it to
+work.
+
 **Host syntax:** an exact name (`api.example.com`), an IPv4 address, or
 `*.example.com`, which matches every subdomain but not `example.com` itself.
 Ports, schemes, paths, `*` and single-label wildcards such as `*.com` are

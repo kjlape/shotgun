@@ -68,6 +68,14 @@ module Shotgun
       end
     end
 
+    def test_the_chosen_agents_hosts_are_listed
+      with_repo do |repo, home|
+        out, err, status = Open3.capture3(env(home), exe, "--headless", "--egress", "--agent", "claude", repo)
+        assert_equal 0, status.exitstatus, err
+        assert_includes out.lines(chomp: true), "egress allow (claude): api.anthropic.com, platform.claude.com"
+      end
+    end
+
     def test_bad_egress_table_is_a_usage_error
       with_repo(%([egress]\npolicy = "closed"\n)) do |repo, home|
         _, err, status = Open3.capture3(env(home), exe, repo, "true")
