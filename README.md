@@ -442,6 +442,10 @@ Pi is the default. `--agent claude` (Claude Code) or `--agent codex` (Codex) run
 
 Only the chosen agent's vetted files are forwarded, read-only: Claude Code's `~/.claude/.credentials.json`, `settings.json`, `CLAUDE.md`, skills, agents and commands; Codex's `~/.codex/auth.json`, `config.toml` and `AGENTS.md`. Never their history, transcripts or `~/.claude.json`. Each agent writes to a private home that is discarded when the session ends, and starts without onboarding or folder-trust screens; its permission prompts are untouched. Under `--egress` the agent's API and sign-in hosts are allowed. A read-only token can't be refreshed and saved: refresh on the host before a long unattended run. See [docs/profiles.md](docs/profiles.md#agents).
 
+### App Services (Databases, Caches)
+
+A Rails app with Postgres and Redis can run both inside its own sandbox image (`shotgun scaffold`, then the scaffold's commented "your app's stack" hint) and start them from a repo script at the start of a session. That keeps it on the `repo` profile, the narrowest one, and lets an unattended launch pass `--allow-profiles repo`. Keeping `docker-compose.yml` works too, under the `compose` profile, at the cost of a nested engine, a wider sandbox and image pulls on every launch. [docs/services.md](docs/services.md) has the recipe, the start script and the tradeoffs.
+
 ---
 
 ## Supervising Sessions

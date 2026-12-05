@@ -486,13 +486,19 @@ key. The scaffold is the default image's recipe with the customization points
 marked (and the default image's companion files embedded), so it passes the
 contract by construction. It is pure file work: no build, no prompt, no
 approval record — the first launch treats the new file like any other
-Containerfile.
+Containerfile. Commented hints in it show what to add for an app's stack
+(a Rails app's Ruby base, native-gem build deps, Chromium, Postgres and
+Redis servers) and for the other agents (Claude Code, Codex), which the
+scaffold doesn't install. [services.md](services.md) walks through running
+an app's database and cache inside such an image on the `repo` profile,
+compared with compose.
 
 **Not in this cycle:** no image publishing or pushing, no digest pinning, no
 more than one image or Containerfile per repo, and no image caching or
 pruning policy — the per-repo images shotgun builds
-(`localhost/shotgun-<repo>:repo`) are never managed, pruned or
-garbage-collected; remove them yourself with `podman rmi`.
+(`localhost/shotgun-<repo>:repo`) are not garbage-collected (`shotgun clean
+--everywhere` only untags redundant tags); remove images yourself with
+`podman rmi`.
 
 ## Forwarded agent config
 
