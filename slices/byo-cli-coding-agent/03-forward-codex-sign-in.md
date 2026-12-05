@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 75
 axis: data variant
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [67ecc3f, 45ca548]
 ---
 
 # Slice 03 — Forward Codex sign-in

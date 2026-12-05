@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 70
 axis: entry method
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [4a930b3]
 ---
 
 # Slice 04 — Pick the agent in .pi-sandbox

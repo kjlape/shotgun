@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 30
 axis: workflow step
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [5309e87, eb106c4]
 ---
 
 # Slice 06 — Ship Claude Code and Codex in the default image

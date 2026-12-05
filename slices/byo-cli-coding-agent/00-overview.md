@@ -1,8 +1,8 @@
 ---
-status: planned
+status: completed
 pitch: pitches/byo-cli-coding-agent.md
 cycle_started: 2026-12-05
-cycle_completed: ~
+cycle_completed: 2026-12-05
 audited: ~
 ---
 
@@ -78,11 +78,18 @@ AGENTS.md waves: wave 1 is `01`; `02`–`05` would be the middle wave, but they 
 
 ### Ship checkpoints
 
-- [ ] After slice 01: `SHOTGUN_NO_LAUNCH=1 exe/shotgun --agent claude <repo>` prints `agent: claude (--agent)` and argv ends in the wrapper running `claude`
-- [ ] After slice 02: dry run lists `~/.claude/.credentials.json` forwarded and the `--tmpfs /home/dev/.claude` home
-- [ ] After slice 06: `SHOTGUN_INTEGRATION=1 bundle exec rake` runs `claude --version`/`codex --version` in the sandbox
-- [ ] Final: `shotgun --headless --agent claude <repo> -- claude -p …` answers from inside the sandbox
-- [ ] Size review: compare actual LOC to `est_loc` per slice
+- [x] After slice 01: `SHOTGUN_NO_LAUNCH=1 exe/shotgun --agent claude <repo>` prints `agent: claude (--agent)` and argv ends in the wrapper running `claude`
+- [x] After slice 02: dry run lists `~/.claude/.credentials.json` forwarded and the `--tmpfs /home/dev/.claude` home
+- [x] After slice 06: `SHOTGUN_INTEGRATION=1 bundle exec rake` runs `claude --version`/`codex --version` in the sandbox
+- [x] Final: `shotgun --headless --agent claude <repo> -- claude -p …` answers from inside the sandbox
+- [x] Size review (non-test lib/exe/container LOC, actual vs est): 01 192/150 (1.28×; the flag parsing and git-mode plumbing ran larger), 02 59/120 (0.49×), 03 53/75 (0.71×), 04 52/70 (0.74×), 05 30/50 (0.6×), 06 17/30 (0.57×). Total 403 vs 495 estimated.
+
+### Build notes
+
+- `.codex` joined `PROTECTED_DIRS` in slice 02 (one line with `.claude`), not 03.
+- While building, three existing `plan_test.rb` tests (profile change, egress flags) were found below `private` and never ran; moved above it (`45ca548`), all pass.
+- Verified live (real credentials, default image rebuilt): `--headless --egress --agent claude <repo> -- claude -p …` answered; `--egress --agent codex <repo> -- codex exec …` answered; both through the proxy with `defaults = false`. Refused (not needed): `github.com` (plugin marketplaces), Codex's `ab.chatgpt.com` and `*.oaiusercontent.com`.
+- Not exercised by tests: Codex's interactive TUI with the seeded trust (headless `codex exec` verified); Claude Code's interactive start with the seed was verified manually (no theme picker, no trust dialog).
 
 ## Architecture Conventions
 

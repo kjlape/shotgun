@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 50
 axis: business rule
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [8efbfe3]
 ---
 
 # Slice 05 — Allow agent hosts under egress

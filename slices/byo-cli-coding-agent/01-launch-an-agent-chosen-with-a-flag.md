@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 150
 axis: none
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [96d065b]
 ---
 
 # Slice 01 — Launch an agent chosen with a flag
