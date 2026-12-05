@@ -25,7 +25,7 @@ One cycle. Scope is limited to git-mode sessions: one agent signing key per user
 
 ### One agent key, managed by Shotgun
 
-The user creates a dedicated agent signing key once. Shotgun makes it, stores it in Podman's secret store (not as a file Shotgun mounts), and prints the public half to register with their forge:
+The user creates a dedicated agent signing key once. Shotgun makes it, keeps it in its own store outside every repo, and prints the public half to register with their forge:
 
 ```
 $ shotgun signing create --name "Kaleb's agent" --email agent+shotgun@example.com --expires 30d
@@ -63,9 +63,9 @@ $ shotgun ~/dev/client-rails
   launching agent…
 ```
 
-Inside the session, the agent's clone commits under the agent identity and signs every commit by default. No host path or host socket is added to the sandbox; the key reaches it through Podman's secret mechanism.
+Inside the session, the agent's clone commits under the agent identity and signs every commit by default. The key reaches the session without adding any host path or host socket to what the sandbox can see, and it never appears as a file in the repo or the user's home directory.
 
-If the key is missing or expired, Shotgun refuses to launch and says how to fix it (`shotgun signing create`). It does not quietly fall back to unsigned commits. In `--headless` mode this is the same exit 75 with a JSON reason that other unmet launch requirements produce.
+If the key is missing or expired, Shotgun refuses to launch and says how to fix it (`shotgun signing create`). It does not quietly fall back to unsigned commits. In `--headless` mode it exits 2, the code for a refused launch, with a reason that names the missing or expired key. It is not exit 75: no approval can create a key, so a supervisor must not ask for one and retry.
 
 ### Delivery says what's signed
 
@@ -86,16 +86,16 @@ Unsigned commits are reported, not held back. The branch still lands, and the us
 It is worth spelling out, because a Verified badge invites more trust than it has earned:
 
 - **It does mean** the commit was made by something holding the agent key: a Shotgun session, unless the key has leaked.
-- **It does not mean** a human reviewed the commit, or that the commit was made inside the sandbox. The key is readable from inside the session, and network egress isn't restricted yet. Treat the key as something that will eventually leak.
+- **It does not mean** a human reviewed the commit, or that the commit was made inside the sandbox. The key is readable from inside the session, and network egress is unbounded unless the session runs under the egress allowlist. Treat the key as something that will eventually leak. Signing is recommended together with the allowlist, not required, so the summary says when a signing session runs without it.
 - **The real controls** are a distinct identity, a short expiry, and easy removal. A passphrase is not one of them.
 
 ## Rabbit Holes
 
-- **Don't add a passphrase.** An unattended agent needs the unlocked key, so the passphrase has to live where the agent can reach it, or in an agent process inside the container that has already unlocked it. Either way, whatever can steal the key can also use it. It would only protect the key at rest on the host, which the secret store already covers about as well. Supporting a passphrase invites prompt plumbing and pinentry work for no real protection.
+- **Don't add a passphrase.** An unattended agent needs the unlocked key, so the passphrase has to live where the agent can reach it, or in an agent process inside the container that has already unlocked it. Either way, whatever can steal the key can also use it. It would only protect the key at rest on the host. There the key is about as exposed as any unencrypted file in the user's account: any process running as the user can read it. That risk is accepted, because the short expiry and easy removal are the controls that matter. Supporting a passphrase invites prompt plumbing and pinentry work for no real protection against the threat that matters, a compromised session.
 - **Don't forward the host's ssh-agent or gpg-agent.** It is a host socket, which the hard rule forbids. It also gives the agent a signing oracle for the user's own keys, which is worse than handing it a separate key.
 - **Don't sign or re-sign on delivery.** A host-side signer the sandbox never touches is the stronger design, but it rewrites commit IDs, and the agent-git-commits cycle explicitly ruled out rewriting on delivery. It is a separate pitch.
 - **Don't rely on the forge for expiry.** SSH signing keys have no expiry the forges enforce. Shotgun's date is a promise about when Shotgun stops handing the key out, not about when signatures stop verifying. Revocation happens on the forge and is the user's job. Don't build a forge API integration to automate it.
-- **Don't bind-mount a key file.** A key file under the user's home directory would need a new allowance in the path checks. The secret store gets the key in without widening what the sandbox can see on the host.
+- **Don't widen the sandbox's view of the host to deliver the key.** Exposing a key file from the user's home directory would need a new allowance in the path checks. The key has to get in without the sandbox seeing anything new on the host.
 - **Don't do per-repo keys yet.** Per-repo keys would shrink the blast radius, but they multiply the create, register and rotate chores. Wait until one key proves to be the bottleneck.
 
 ## No Gos

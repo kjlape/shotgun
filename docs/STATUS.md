@@ -86,7 +86,7 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- [agent-commit-signing](pitches/agent-commit-signing.md): agent commits signed with a dedicated, Shotgun-managed SSH key delivered as a podman secret (git mode only, no passphrase, no host sockets)
+- [agent-commit-signing](pitches/agent-commit-signing.md): agent commits signed with a dedicated, Shotgun-managed SSH key (git mode only, no passphrase, no host paths or sockets)
 
 ---
 
