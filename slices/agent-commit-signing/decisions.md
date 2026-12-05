@@ -46,3 +46,13 @@ Pitch: pitches/agent-commit-signing.md (SSH signing key, as pitched; no GPG). Pi
 | D23 | Fingerprint shown short (`SHA256:Qm4v…9xT`) in the launch summary and `create` output; full in `signing status`, session records and events. (Slices 01, 03, 07) |
 | D24 | The `create` email-match warning compares against the GLOBAL git config only (`git config --global user.email`). (Slice 01) |
 | D25 | Keep the optional D15 record: deliver writes `"signatures" => {"agent","unsigned","other"}` into the session record. (Slice 05) |
+
+## Review-fix decisions (2026-12-05, after the adversarial review)
+
+| # | Decision |
+|---|---|
+| D26 | Re-check the key just before handing it over (after approval/claim). Gone → refuse exit 2 with `signing_key_missing`. Fingerprint differs from the planned key → refuse exit 2 with a NEW reason `signing_key_changed`, message says to launch again. Same SigningRefused path (headless JSON line, exit event refusal). |
+| D27 | `signing remove` also removes `shotgun-signing-*` copies whose session is not running, and reports how many. Running sessions keep theirs. |
+| D28 | `signing remove` on a malformed `key.json`: after the same y/N (or --yes), deletes the key files anyway, says the store was malformed (no fingerprint shown). `create` still refuses until removed. |
+
+Fix everything the review cross-validated, except the two disputed findings (deliver's `:unchecked` reason; capping verification) — user's call.
