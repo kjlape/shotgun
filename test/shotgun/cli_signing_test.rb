@@ -161,6 +161,27 @@ module Shotgun
       assert_equal 0, run_cli("remove")[2].exitstatus
     end
 
+    def test_remove_deletes_a_malformed_store_but_create_refuses_until_then
+      create
+      File.write(File.join(@home, ".local/share/shotgun/signing/key.json"), "{nope")
+      assert_equal 2, create[2].exitstatus
+      assert_equal 2, run_cli("status")[2].exitstatus
+      out, err, st = run_cli("remove", "--yes")
+      assert_equal 0, st.exitstatus, err
+      assert_match(/malformed/, out)
+      refute_match(/SHA256/, out)
+      refute File.exist?(File.join(@home, ".local/share/shotgun/signing"))
+      assert_equal 0, create[2].exitstatus
+    end
+
+    def test_remove_still_refuses_a_symlinked_store
+      FileUtils.mkdir_p([File.join(@home, ".local/share/shotgun"), File.join(@home, "elsewhere")])
+      File.write(File.join(@home, "elsewhere/key.json"), "{nope")
+      File.symlink(File.join(@home, "elsewhere"), File.join(@home, ".local/share/shotgun/signing"))
+      assert_equal 2, run_cli("remove", "--yes")[2].exitstatus
+      assert File.file?(File.join(@home, "elsewhere/key.json"))
+    end
+
     def test_unknown_subcommand_is_a_usage_error
       assert_equal 2, run_cli("nope")[2].exitstatus
     end

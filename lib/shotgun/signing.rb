@@ -63,6 +63,10 @@ module Shotgun
       end
     end
 
+    # key.json is unreadable or not a key record. Only remove may delete past
+    # it (D28); everything else keeps refusing.
+    class Malformed < Shotgun::Error; end
+
     # create when a key already exists (D5): rotating is remove, then create.
     class Exists < Shotgun::Error
       attr_reader :key
@@ -82,7 +86,8 @@ module Shotgun
 
     # @param home [String] $HOME
     # @return [Key, nil] nil when key.json or the key file is absent
-    # @raise [Shotgun::Error] on a symlinked store dir or a malformed key.json
+    # @raise [Shotgun::Error] on a symlinked store dir
+    # @raise [Malformed] on a malformed key.json
     def self.load(home: Shotgun::Paths.home)
       refuse_symlinks!(home)
       meta = File.join(dir(home), META)
@@ -90,13 +95,13 @@ module Shotgun
 
       data = JSON.parse(File.read(meta))
       fields = Key.members.map(&:to_s)
-      raise Shotgun::Error, "signing: #{meta} is not a key record" unless data.is_a?(Hash) && fields.all? { |f| data[f].is_a?(String) }
+      raise Malformed, "signing: #{meta} is not a key record" unless data.is_a?(Hash) && fields.all? { |f| data[f].is_a?(String) }
 
       key = Key.new(**fields.to_h { |f| [f.to_sym, data[f]] })
       key.expires_on # a bad date is a malformed record too
       key
     rescue JSON::ParserError, Date::Error
-      raise Shotgun::Error, "signing: #{File.join(dir(home), META)} is malformed"
+      raise Malformed, "signing: #{File.join(dir(home), META)} is malformed"
     end
 
     # @param text [String] "Nd", "Nw" or "YYYY-MM-DD"; no cap, no "never"
@@ -161,13 +166,24 @@ module Shotgun
       end
     end
 
+    # What remove would delete, without raising on a malformed record.
+    # @return [Key, :malformed, nil]
+    # @raise [Shotgun::Error] on a symlinked store dir
+    def self.stored(home: Shotgun::Paths.home)
+      load(home: home)
+    rescue Malformed
+      :malformed
+    end
+
     # Deletes the store's key files, and the dir when nothing else is in it.
-    # key.json goes first, so load sees no key from then on.
+    # key.json goes first, so load sees no key from then on. A malformed
+    # key.json is deleted too (D28); a symlinked store is still refused.
     # @param home [String] $HOME
-    # @return [Key, nil] what was removed; nil when there was no key (D21)
+    # @return [Key, :malformed, nil] what was removed; nil when there was no
+    #   key (D21)
     # @raise [Shotgun::Error] on a symlinked store dir
     def self.remove(home: Shotgun::Paths.home)
-      key = load(home: home)
+      key = stored(home: home)
       return nil unless key
 
       store = dir(home)

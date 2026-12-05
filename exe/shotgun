@@ -569,7 +569,7 @@ module Shotgun
       return usage_error("signing remove takes only --yes") unless argv.empty?
 
       begin
-        key = Shotgun::Signing.load
+        key = Shotgun::Signing.stored
         if key.nil?
           puts "no agent key"
           return 0
@@ -579,13 +579,18 @@ module Shotgun
             warn "shotgun: signing remove: no terminal to confirm on (pass --yes)"
             return 2
           end
-          return 0 unless signing_confirm("Remove agent signing key #{key.fingerprint}?")
+          question = key == :malformed ? "Remove the malformed agent signing key store?" : "Remove agent signing key #{key.fingerprint}?"
+          return 0 unless signing_confirm(question)
         end
         Shotgun::Signing.remove
       rescue Shotgun::Error => e
         return usage_error(e.message)
       end
-      puts "-> removed agent signing key #{key.fingerprint}"
+      if key == :malformed
+        puts "-> removed the malformed agent signing key store (key.json was unreadable)"
+      else
+        puts "-> removed agent signing key #{key.fingerprint}"
+      end
       puts "  remove it from your forge too (Settings > SSH and GPG keys)"
       puts "  running sessions keep their copy until they end"
       0

@@ -129,6 +129,14 @@ module Shotgun
       assert_nil S.load(home: @home)
     end
 
+    def test_remove_deletes_a_malformed_store
+      skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
+      SigningHelper.with_signing_key(@home)
+      File.write(File.join(S.dir(@home), "key.json"), "{nope")
+      assert_equal :malformed, S.remove(home: @home)
+      refute File.exist?(S.dir(@home))
+    end
+
     def test_remove_without_a_key_returns_nil
       assert_nil S.remove(home: @home)
     end
