@@ -13,7 +13,8 @@ module Shotgun
   # from <shim>/volumes/<name>, `ps` prints <shim>/running, `network exists`
   # checks <shim>/networks/<name>, `network ls` lists <shim>/orphans (whose
   # `network inspect` says old and unattached), `images` prints
-  # <shim>/images. `volume rm` fails the run with exit 99 unless a test opts
+  # <shim>/images, `secret ls` lists <shim>/secrets and `secret rm` deletes
+  # from it. `volume rm` fails the run with exit 99 unless a test opts
   # in via an executable <shim>/rm-allowed — listing mode must never delete.
   # With rm allowed, a <shim>/rm-exit file makes rm exit with its code
   # instead (125 also drops the volume, as if a concurrent clean took it).
@@ -51,6 +52,12 @@ module Shotgun
           esac ;;
         logs|rm) exit 0 ;;
         images) cat "$d/images" 2>/dev/null; exit 0 ;;
+        secret)
+          case "$2" in
+            ls) ls "$d/secrets" 2>/dev/null; exit 0 ;;
+            rm) [ -f "$d/secrets/$3" ] || { echo "Error: no secret with name or id \"$3\": no such secret" >&2; exit 125; }
+              rm -f "$d/secrets/$3"; exit 0 ;;
+          esac ;;
         untag) [ "$#" = 3 ] && [ "$2" = "$3" ] || { echo "shim: untag must name the tag twice" >&2; exit 99; }
           echo "$2" >>"$d/untagged"; exit 0 ;;
       esac
@@ -63,7 +70,7 @@ module Shotgun
       @repo = File.join(@tmp, "repo")
       @shim = File.join(@tmp, "bin")
       FileUtils.mkdir_p([@home, @repo, File.join(@shim, "volumes"), File.join(@shim, "networks"),
-                         File.join(@shim, "orphans")])
+                         File.join(@shim, "orphans"), File.join(@shim, "secrets")])
       File.write(File.join(@shim, "podman"), SHIM)
       File.chmod(0o755, File.join(@shim, "podman"))
       @dir = Shotgun::Session.dir(@repo, home: @home)
@@ -223,6 +230,28 @@ module Shotgun
       assert_equal "nothing", JSON.parse(out)["outcome"], "only the undelivered volume is left, and it is kept"
     end
 
+    def test_an_ended_sessions_signing_key_copy_is_listed_and_removed
+      session("20260928-080000-kkkk", delivered: true)
+      session("20260928-090000-rrrr")
+      File.write(File.join(@shim, "running"), "20260928-090000-rrrr\n")
+      %w[20260928-080000-kkkk 20260928-090000-rrrr].each { |id| File.write(File.join(@shim, "secrets", "shotgun-signing-#{id}"), "") }
+
+      out, err, status = clean(@repo, "--dry-run", "--json")
+      assert_equal 0, status.exitstatus, err
+      secrets = JSON.parse(out)["actions"].select { |a| a["kind"] == "signing_secret" }
+      assert_equal [{"kind" => "signing_secret", "target" => "shotgun-signing-20260928-080000-kkkk",
+                     "session_id" => "20260928-080000-kkkk", "repo" => @repo, "reason" => "ended"}], secrets,
+                   "never a running session's"
+      out, = clean(@repo, "--dry-run")
+      assert_match(/^signing key copies to remove: 20260928-080000-kkkk$/, out)
+      assert_match(/^dry run: would remove 1 volume, 1 signing key copy, 1 session record$/, out)
+
+      allow_shim_rm
+      _out, err, status = clean(@repo, "--yes")
+      assert_equal 0, status.exitstatus, err
+      assert_equal ["shotgun-signing-20260928-090000-rrrr"], Dir.children(File.join(@shim, "secrets"))
+    end
+
     def test_json_without_consent_is_refused
       session("20260928-080000-kkkk", delivered: true)
       out, err, status = clean(@repo, "--json")
@@ -335,6 +364,8 @@ module Shotgun
       FileUtils.mkdir_p(index)
       File.symlink("../shotgun-gone-000000/ghost.json", File.join(index, "ghost"))
       File.write(File.join(@shim, "orphans", "shotgun-egress-deadbeef"), "")
+      File.write(File.join(@shim, "secrets", "shotgun-signing-20260101-000000-yyyy"), "")
+      File.write(File.join(@shim, "secrets", "unrelated-secret"), "")
       # the repo still builds from a containerfile: its tag stays; two tags
       # of unknown repos on one image: one stays, one goes
       File.write(File.join(@repo, ".pi-sandbox"), "containerfile = \"Containerfile\"\n")
@@ -359,6 +390,8 @@ module Shotgun
       assert_includes planned, ["state_dir", orphan, "orphan"]
       assert_includes planned, ["index", File.join(index, "ghost"), "dangling"]
       assert_includes planned, ["egress", "shotgun-egress-deadbeef", "orphan"]
+      assert_includes planned, ["signing_secret", "shotgun-signing-20260101-000000-yyyy", "orphan"]
+      refute(planned.any? { |_k, target, _r| target == "unrelated-secret" })
       tags = report["actions"].select { |a| a["kind"] == "image_tag" }.map { |a| [a["target"], a["reason"]] }
       assert_equal [["localhost/shotgun-repo-222222:repo", "duplicate"]], tags
       assert_includes report["kept"].map { |k| [k["target"], k["reason"]] }, [mine, "current"]
@@ -369,6 +402,7 @@ module Shotgun
       refute File.exist?(orphan)
       refute File.symlink?(File.join(index, "ghost"))
       refute File.exist?(File.join(@shim, "orphans", "shotgun-egress-deadbeef"))
+      assert_equal ["unrelated-secret"], Dir.children(File.join(@shim, "secrets"))
     end
 
     def test_defaults_to_the_current_directory

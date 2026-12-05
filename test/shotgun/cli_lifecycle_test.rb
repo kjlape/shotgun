@@ -237,6 +237,7 @@ module Shotgun
         assert_includes log, signal
         assert_includes log, "rm -f --time 0 #{network}"
         assert_includes log, "network rm -f #{network}"
+        assert_includes log, "secret rm shotgun-signing-#{id}", "its signing key copy, if it had one"
         exit = Shotgun::Lifecycle.read_exit(dir, id)
         assert_equal(mode == "kill" ? "killed" : "stopped", exit["reason"])
         assert_nil exit["exit_code"]
@@ -271,6 +272,7 @@ module Shotgun
       assert_equal "stop requested: session #{id} was signalled; its launcher has not recorded the end yet\n", out
       assert_includes log, "stop --time 5 c0ffee00c0ffee00"
       refute(log.any? { |l| l.include?(network) }, "the live launcher removes its own egress")
+      refute(log.any? { |l| l.start_with?("secret") }, "and its own signing key copy")
       assert_nil Shotgun::Lifecycle.read_exit(dir, id), "the launcher writes the real exit record"
     ensure
       if launcher

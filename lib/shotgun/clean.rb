@@ -2,6 +2,7 @@ require_relative "error"
 require_relative "paths"
 require_relative "session"
 require_relative "egress"
+require_relative "key_transport"
 require "fileutils"
 require "json"
 require "open3"
@@ -12,8 +13,8 @@ require "time"
 # archive/session-volume-cleanup.md): git mode's session volumes, once their
 # work is delivered (or no agent ever ran in them), the session records with
 # their exit/stop files and global id index links, a SIGKILLed launcher's
-# egress network and proxy and agent-state dir, and, across all repos,
-# orphans of those plus redundant per-repo image tags.
+# egress network and proxy, agent-state dir and signing key copy, and,
+# across all repos, orphans of those plus redundant per-repo image tags.
 #
 # Planning is pure: the caller hands in each session's record, exit record
 # and Lifecycle.state, and probes (volume exists?, network exists?), and gets
@@ -23,12 +24,15 @@ require "time"
 # only with --all, which the CLI confirms on a terminal every time.
 # Everything removed is named by a session record, or is a leftover of
 # shotgun's own naming (egress networks by label and prefix, agent-state dirs
-# under Paths::STATE_ROOT, `localhost/shotgun-*:repo` tags) — never a
+# under Paths::STATE_ROOT, `localhost/shotgun-*:repo` tags, the key
+# transport's shotgun-signing-<id> copies) — never a
 # pattern match over podman's volumes.
 class Shotgun::Clean
-  # kind: "volume", "egress", "state_dir", "record", "index", "image_tag"
+  # kind: "volume", "egress", "state_dir", "signing_secret", "record",
+  #   "index", "image_tag"
   #   (and "session" in a kept entry: the whole session is left alone)
-  # target: the volume/network/tag name, or the path
+  # target: the volume/network/tag name, the key copy's handle
+  #   (KeyTransport list), or the path
   # reason: why (an action: "delivered", "never_started", "undelivered",
   #   "ended", "dry_run", "orphan", "dangling", "stale", "duplicate"; a kept
   #   entry: "running", "starting", "unknown", "undelivered", "current",
@@ -58,8 +62,9 @@ class Shotgun::Clean
   REPO_TAG = %r{\Alocalhost/shotgun-[a-z0-9]*-[0-9a-f]{6}:repo\z}
   # execution order: a session's volume first (its record goes only once the
   # volume is gone), its record after its leftovers
-  ORDER = %w[volume egress state_dir record index image_tag].freeze
-  NOUNS = {"volume" => "volume", "egress" => "egress network", "state_dir" => "agent-state dir",
+  ORDER = %w[volume egress signing_secret state_dir record index image_tag].freeze
+  NOUNS = {"volume" => "volume", "egress" => "egress network", "signing_secret" => "signing key copy",
+           "state_dir" => "agent-state dir",
            "record" => "session record", "index" => "index link", "image_tag" => "image tag"}.freeze
   EMPTY = Plan.new(actions: [], kept: []).freeze
 
@@ -77,6 +82,7 @@ class Shotgun::Clean
   #   git volume       → removed when delivered or never started, or under
   #                      all (reason "undelivered"); otherwise kept
   #   egress network   → removed when it still exists (a SIGKILLed launcher's)
+  #   signing key copy → removed when the key transport still has one
   #   agent-state dir  → removed when it exists (state_dir non-nil)
   #   record           → pruned (with its .exit/.stop and index link) once
   #                      nothing of the session is kept: a workspace session,
@@ -86,8 +92,10 @@ class Shotgun::Clean
   # @param volume_exists [#call] volume name → Boolean
   # @param network_exists [#call] network name → Boolean
   # @param state_dir [String, nil] the session's agent-state dir when it exists
+  # @param secret_exists [#call] session id → the key copy's handle, or nil
   # @return [Plan]
-  def self.session_plan(entry, all:, volume_exists:, network_exists:, state_dir: nil)
+  def self.session_plan(entry, all:, volume_exists:, network_exists:, state_dir: nil,
+                        secret_exists: ->(_id) { nil })
     record = entry.record
     id = record["id"]
     act = lambda do |kind, target, reason|
@@ -109,6 +117,8 @@ class Shotgun::Clean
     end
     network = record["egress"].is_a?(Hash) ? record["egress"]["network"] : nil
     actions << act.call("egress", network, "ended") if network.is_a?(String) && network_exists.call(network)
+    secret = secret_exists.call(id)
+    actions << act.call("signing_secret", secret, "ended") if secret
     actions << act.call("state_dir", state_dir, "ended") if state_dir
     if kept.empty?
       reason = entry.exit.is_a?(Hash) && entry.exit["reason"] == "dry_run" ? "dry_run" : "ended"
@@ -119,11 +129,13 @@ class Shotgun::Clean
 
   # @param entries [Array<Entry>]  @param state_dir [#call] id → existing
   #   agent-state dir or nil
+  # @param secret_exists [#call] id → the key copy's handle, or nil
   # @return [Plan] every session's plan, in entries' order
-  def self.plan(entries, all:, volume_exists:, network_exists:, state_dir: ->(_id) { nil })
+  def self.plan(entries, all:, volume_exists:, network_exists:, state_dir: ->(_id) { nil },
+                secret_exists: ->(_id) { nil })
     entries.map do |entry|
       session_plan(entry, all: all, volume_exists: volume_exists, network_exists: network_exists,
-                          state_dir: state_dir.call(entry.record["id"]))
+                          state_dir: state_dir.call(entry.record["id"]), secret_exists: secret_exists)
     end.reduce(EMPTY, :+)
   end
 
@@ -142,6 +154,17 @@ class Shotgun::Clean
       next unless File.symlink?(path) || File.directory?(path)
 
       Action.new(kind: "state_dir", target: path, session_id: name, reason: "orphan")
+    end
+  end
+
+  # Signing key copies no session record names (left by a launcher that was
+  # killed, or whose record was removed by hand).
+  # @param handles [Hash{String => String}] KeyTransport list: id → handle
+  # @param known [Set<String>] every session id with a record
+  # @return [Array<Action>]
+  def self.orphan_secrets(handles, known)
+    handles.sort.filter_map do |id, handle|
+      Action.new(kind: "signing_secret", target: handle, session_id: id, reason: "orphan") unless known.include?(id)
     end
   end
 
@@ -253,6 +276,7 @@ class Shotgun::Clean
     when "egress"
       Shotgun::Egress.stop(Shotgun::Egress::Proxy.new(network: action.target, container: action.target),
                            podman: podman)
+    when "signing_secret" then Shotgun::KeyTransport::DEFAULT.remove(action.target, podman: podman)
     when "state_dir" then remove_state_dir(action.target)
     when "record" then remove_record(action.target)
     when "index" then FileUtils.rm_f(action.target) if File.symlink?(action.target)
@@ -348,6 +372,7 @@ class Shotgun::Clean
       lines << "" << "session records to prune: #{records.size}#{" (#{dry} from dry runs)" if dry.positive?}"
     end
     {"state_dir" => "agent-state dirs to remove", "egress" => "egress leftovers to remove",
+     "signing_secret" => "signing key copies to remove",
      "index" => "dangling index links to remove"}.each do |kind, heading|
       found = plan.actions.select { |a| a.kind == kind }
       next if found.empty?
