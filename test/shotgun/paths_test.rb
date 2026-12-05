@@ -238,4 +238,53 @@ class Shotgun::PathsTest < Minitest::Test
     File.symlink(File.join(@home, "gone"), File.join(@home, ".cache"))
     refused("~/.cache", /dangling symlink/)
   end
+
+  # --- agent-state dirs (StateBroker)
+
+  def test_state_dir_is_a_fresh_private_dir_per_session
+    dir = Shotgun::Paths.state_dir("run-1")
+    assert_equal File.join(@home, ".local", "state", "shotgun", "agent-state", "run-1"), dir
+    assert_equal dir, Shotgun::Paths.state_dir_path("run-1")
+    assert_equal 0o700, File.stat(dir).mode & 0o777
+    File.write(File.join(dir, "leftover"), "x")
+    assert_empty Dir.children(Shotgun::Paths.state_dir("run-1")), "a killed launcher's leftovers go"
+  end
+
+  def test_state_dir_refuses_ids_that_could_leave_its_root
+    ["../x", "a/b", ".hidden", "", "x" * 65, "a b"].each do |id|
+      assert_raises(Shotgun::Error, id) { Shotgun::Paths.state_dir_path(id) }
+    end
+  end
+
+  def test_state_dir_refuses_a_symlink_on_its_path
+    elsewhere = File.join(@tmp, "elsewhere")
+    FileUtils.mkdir_p([elsewhere, File.join(@home, ".local")])
+    File.symlink(elsewhere, File.join(@home, ".local", "state"))
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.state_dir("run-1") }
+    assert_match(/symlink/, error.message)
+    assert_empty Dir.children(elsewhere)
+  end
+
+  def test_state_dir_refuses_a_symlinked_session_dir
+    root = File.dirname(Shotgun::Paths.state_dir_path("run-1"))
+    FileUtils.mkdir_p(root)
+    File.symlink(File.join(@home, ".ssh"), File.join(root, "run-1"))
+    assert_raises(Shotgun::Error) { Shotgun::Paths.state_dir("run-1") }
+  end
+
+  # herdr's control socket can type into any pane: never mount a dir holding it
+  def test_state_dir_refuses_a_dir_holding_the_herdr_socket
+    socket = File.join(Shotgun::Paths.state_dir_path("run-1"), "herdr.sock")
+    error = assert_raises(Shotgun::Error) do
+      Shotgun::Paths.state_dir("run-1", env: {"HERDR_SOCKET_PATH" => socket})
+    end
+    assert_match(/herdr's control socket/, error.message)
+    refute File.exist?(File.dirname(socket))
+    assert Shotgun::Paths.state_dir("run-1", env: {"HERDR_SOCKET_PATH" => File.join(@home, ".config/herdr/herdr.sock")})
+  end
+
+  def test_no_whitelist_reaches_the_agent_state_root
+    refused("~/.local/state/shotgun", /protected/)
+    refused("~/.local/state/shotgun/agent-state/run-1", /protected/)
+  end
 end

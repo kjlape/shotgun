@@ -98,7 +98,7 @@ module Shotgun
 
       begin
         plan = Shotgun::Plan.for(repo_dir, args, egress: opts[:egress], agent: opts[:agent],
-                                                 session_id: opts[:session_id])
+                                                 session_id: opts[:session_id], state: events.enabled?)
       rescue Shotgun::Error => e
         return refused.call(e.message)
       end
@@ -242,6 +242,7 @@ module Shotgun
       id = record["id"]
       return Shotgun::Lifecycle.exit_record(code: run_with_topology_review(plan, argv), reason: "dry_run") if ENV["SHOTGUN_NO_LAUNCH"]
 
+      broker = open_state(plan, id, events)
       read_cid = -> { (File.read(cidfile).strip if File.size?(cidfile)) }
       started = false
       emit_started = lambda do |cid|
@@ -260,6 +261,7 @@ module Shotgun
       ensure
         done = true
         watcher&.join
+        broker&.close
       end
       cid = read_cid.call
       emit_started.call(cid) if cid && !started && events.enabled?
@@ -269,6 +271,19 @@ module Shotgun
                                      agent_status: (status unless reason == "launch_failed"),
                                      message: ("podman run exited #{status}" if reason == "launch_failed"),
                                      container_id: cid)
+    end
+
+    # Opens the session's agent-state channel (StateBroker) when the plan has
+    # it on: creates and vets its dir (Paths.state_dir), and sends each state
+    # the agent reports to the --events stream as a "state" event. Closed
+    # (pending state delivered, dir removed) once the container has ended,
+    # before the "exit" event.
+    # @return [StateBroker, nil]
+    def self.open_state(plan, id, events)
+      return nil unless plan.state
+
+      sinks = [->(state) { events.emit("state", "session_id" => id, "state" => state, "source" => "agent") }]
+      Shotgun::StateBroker.open(Shotgun::Paths.state_dir(id), sinks)
     end
 
     # Runs the block with the egress proxy up and its address pinned into
@@ -651,8 +666,15 @@ module Shotgun
     end
 
     # What a launcher's exit removes, for when the launcher is gone: the
-    # egress proxy and network (the container ran with --rm).
+    # egress proxy and network (the container ran with --rm) and the
+    # agent-state dir.
     def self.cleanup_session(record)
+      # a SIGKILLed launcher leaves its agent-state dir behind
+      begin
+        FileUtils.rm_rf(Shotgun::Paths.state_dir_path(record["id"]))
+      rescue Shotgun::Error
+        nil
+      end
       network = record.dig("egress", "network")
       return unless network
 

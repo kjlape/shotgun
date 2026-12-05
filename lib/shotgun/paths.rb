@@ -63,14 +63,80 @@ class Shotgun::Paths
   # host podman storage (which also shadows the nested engine's), and
   # shotgun's own approvals (Approval::STORE), which the sandbox must not forge,
   # and herdr's config/state dirs, which hold its control sockets (a holder can
-  # type into any host pane).
+  # type into any host pane), and the agent-state channels (STATE_ROOT): a
+  # session sees only its own, through state_dir, never another's.
   PROTECTED_DIRS = %w[
     .ssh .gnupg .aws .azure .kube .docker .password-store .netrc .git-credentials
     .config/gh .config/containers .local/share/keyrings
     .pi .claude .claude.json .codex .local/share/containers
     .config/shotgun
     .config/herdr .local/state/herdr
+    .local/state/shotgun
   ].freeze
+
+  # Where each session's agent-state channel lives (StateBroker), one
+  # directory per session id. Protected (.local/state/shotgun): only
+  # state_dir hands one out. Under ~/.local/state, which no whitelist can
+  # name anyway (it holds herdr's state), so protecting it narrows nothing.
+  STATE_ROOT = File.join(".local", "state", "shotgun", "agent-state")
+  # what a state dir's name may be (Session ids, validated before this)
+  STATE_ID = /\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/
+
+  # @param id [String] the session id  @return [String] its state dir's
+  #   path (nothing is created; the dry run and argv use this)
+  # @raise [Shotgun::Error] on an id that could leave STATE_ROOT
+  def self.state_dir_path(id)
+    raise Shotgun::Error, "agent state: bad session id #{id.inspect}" unless id.is_a?(String) && id.match?(STATE_ID)
+
+    File.join(home, STATE_ROOT, id)
+  end
+
+  # Creates and vets a session's agent-state dir, the one host path the
+  # agent-state channel mounts into the sandbox (read-only). It is held to
+  # mask_source's rules and more: exactly <home>/STATE_ROOT/<id> with no
+  # symlink anywhere on the way (a planted link could aim the mount at
+  # another dir), never $HOME or an ancestor, a fresh 0700 dir this user owns
+  # (a leftover of a SIGKILLed launcher is removed first: ids are never
+  # reused), and never a dir holding herdr's control socket
+  # ($HERDR_SOCKET_PATH): that socket must never reach a sandbox.
+  # @param id [String]  @return [String] the dir
+  # @raise [Shotgun::Error] when it can't be made or fails a check
+  def self.state_dir(id, env: ENV)
+    dir = state_dir_path(id)
+    root = File.dirname(dir)
+    home = self.home
+    raise Shotgun::Error, "agent state: refusing #{root}: a symlink is on its path" unless resolve(root) == root
+
+    FileUtils.mkdir_p(root, mode: 0o700)
+    raise Shotgun::Error, "agent state: refusing #{root}: a symlink is on its path" unless File.realpath(root) == root
+    raise Shotgun::Error, "agent state: #{dir} is a symlink; remove it" if File.symlink?(dir)
+
+    FileUtils.rm_rf(dir)
+    Dir.mkdir(dir, 0o700)
+    stat = File.lstat(dir)
+    unless stat.directory? && stat.owned? && File.realpath(dir) == dir
+      raise Shotgun::Error, "agent state: #{dir} must be a directory you own"
+    end
+
+    reason = home_exposure(dir, home)
+    raise Shotgun::Error, "agent state: refusing #{dir}: it is #{reason}" if reason
+    refuse_herdr_socket(dir, env)
+    dir
+  rescue SystemCallError => e
+    raise Shotgun::Error, "agent state: can't prepare #{dir}: #{e.message}"
+  end
+
+  def self.refuse_herdr_socket(dir, env)
+    socket = env["HERDR_SOCKET_PATH"].to_s
+    return if socket.empty?
+
+    real = resolve(File.expand_path(socket))
+    return unless real == dir || inside?(real, dir) || inside?(dir, real)
+
+    FileUtils.rm_rf(dir)
+    raise Shotgun::Error, "agent state: refusing #{dir}: herdr's control socket (#{socket}) would reach the sandbox"
+  end
+  private_class_method :refuse_herdr_socket
 
   # The one host file Mask binds read-only over every masked secret file,
   # under $HOME but outside every protected path.

@@ -2,6 +2,7 @@ require_relative "error"
 require_relative "mask"
 require_relative "egress"
 require_relative "agent"
+require_relative "state_broker"
 
 # extra_mounts: [[host_path, container_path(, options)], ...] from Paths.mounts
 #   and GitDir; options default to "z"
@@ -16,8 +17,10 @@ require_relative "agent"
 #   network and gets the proxy variables (Egress.args)
 # agent: the Agent::Spec being launched; its session-only home and
 #   environment (Agent.args) go into the base argv. nil: none (pi's are empty)
+# state: the session's agent-state dir (Paths.state_dir_path) when the
+#   agent-state channel is on, mounted read-only (StateBroker.args); nil: off
 RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts,
-                        :workspace_volume, :labels, :masks, :mask_source, :egress, :agent,
+                        :workspace_volume, :labels, :masks, :mask_source, :egress, :agent, :state,
                         keyword_init: true)
 
 class Shotgun::Launch
@@ -69,6 +72,7 @@ class Shotgun::Launch
                                               source: launch.mask_source),
       *Shotgun::Egress.args(launch.egress),
       *Shotgun::Agent.args(launch.agent),
+      *Shotgun::StateBroker.args(launch.state),
       "-w", "/workspace",
       image
     ]

@@ -640,7 +640,7 @@ profile under it, shotgun asks again. With no terminal to ask on, it refuses to
 launch. `shotgun --yolo <repo>` (or `shotgun run --yolo <repo>`) approves
 without asking and saves nothing. The approval store is a protected path: no
 whitelist or repo may reach `~/.config/shotgun`. The same goes for
-`~/.config/herdr` and `~/.local/state/herdr`. Other tools' state (a
+`~/.config/herdr`, `~/.local/state/herdr` and `~/.local/state/shotgun`. Other tools' state (a
 supervisor's keys, sockets or run state under `~/.config` or
 `~/.local/state`) is not refused by name, but it is never mounted unless a
 `.pi-sandbox` path asks for it and you approve, and a headless launch never
@@ -684,6 +684,24 @@ sessions and `shotgun stop|kill <id>` ends one. These only observe or end a
 session: none of them widens what a sandbox can reach, and the sandbox has no
 way to call them (no Shotgun store, no podman socket). See the README's
 Supervising Sessions for the event fields and exit statuses.
+
+### Agent state reports
+
+When someone listens (`--events`), the sandbox gets one more thing: a
+write-only channel for saying what the agent is doing. It is this session's
+own directory, `~/.local/state/shotgun/agent-state/<id>/`, mounted
+read-only at `/opt/shotgun/state`, holding a FIFO (`report`) and a reporter
+(`sh /opt/shotgun/state/shotgun-state working|blocked|idle`, also named by
+`$SHOTGUN_STATE`). What crosses it is one word per line, and only three
+words: `working`, `blocked` (waiting for the user) and `idle`. The launcher
+on the host drops anything else, drops lines over 16 bytes, and forwards at
+most one change every 0.2 s (a burst collapses to its latest state), as
+`state` events. The channel has no read path and no addressing: nothing
+flows back into the sandbox, it can't name another session, and it can't
+create, replace or remove anything in that directory. Other sessions'
+directories are a protected path (`~/.local/state/shotgun`), so no
+`.pi-sandbox` entry reaches them. Without a listener there is no mount and
+no reader. The directory is removed when the session ends.
 
 ### Detected profile changes
 

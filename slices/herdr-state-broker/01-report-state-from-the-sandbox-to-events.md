@@ -24,7 +24,7 @@ commits: ~
 
 ### State dir check — `lib/shotgun/paths.rb`
 
-`Paths.state_dir(id)` creates and vets `~/.cache/shotgun/state/<id>/` (0700, owned, no symlink anywhere on its path, not $HOME/ancestor, never holding `$HERDR_SOCKET_PATH`); `.cache/shotgun/state` joins `PROTECTED_DIRS` so `.pi-sandbox` cannot reach other sessions' channels.
+`Paths.state_dir(id)` creates and vets `~/.local/state/shotgun/agent-state/<id>/` (0700, owned, no symlink anywhere on its path, not $HOME/ancestor, never holding `$HERDR_SOCKET_PATH`); `.local/state/shotgun` joins `PROTECTED_DIRS` so `.pi-sandbox` cannot reach other sessions' channels.
 
 ### Broker — `lib/shotgun/state_broker.rb`
 
@@ -47,7 +47,7 @@ What the sandbox can reach: one write-only FIFO for its own session's state.
 ## Tests
 
 - `state_broker_test.rb`: parse accepts the three states only, drops >16-byte and partial lines; limiter coalesces a flood to the latest; reader over a real FIFO emits events and survives garbage.
-- `paths_test.rb`: state_dir refuses a symlinked root, a dir containing the herdr socket, and `.pi-sandbox` `~/.cache/shotgun/state`.
+- `paths_test.rb`: state_dir refuses a symlinked root, a dir containing the herdr socket, and `.pi-sandbox` `~/.local/state/shotgun`.
 - `cli_state_test.rb`: dry run with `--events` shows the mount and env; without it, none.
 - `state_broker_integration_test.rb`: real launch reports `working`/`idle`; garbage/oversize/flood dropped; dir removed.
 

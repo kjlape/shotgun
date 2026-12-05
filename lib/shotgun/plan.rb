@@ -24,9 +24,11 @@ require_relative "error"
 # mounts: what argv mounts, as Lifecycle.mounts reports it
 # session_id_given: the id came from --session-id (a clash refuses instead
 #   of redrawing)
+# state: the agent-state channel is on (StateBroker): argv mounts the
+#   session's state dir, which the CLI creates right before launch
 Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image, :containerfile,
                   :repo_dir, :profile_change, :egress, :agent, :masked, :mounts, :session_id_given,
-                  keyword_init: true)
+                  :state, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
@@ -89,7 +91,12 @@ class Shotgun::Plan
   # is how `shotgun sessions` and `shotgun stop` find it.
   # @param egress [Boolean] --egress was passed
   # @param agent [String, nil] --agent's value; nil: the default
+  # With state = true (someone listens: --events, or a herdr pane) the
+  # session's agent-state dir is mounted read-only at
+  # StateBroker::SANDBOX_DIR; planning only names it (Paths.state_dir_path),
+  # the CLI creates it after the record is claimed.
   # @param session_id [String, nil] --session-id's value; nil: generated
+  # @param state [Boolean] turn the agent-state channel on
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
   # @return [Plan]
@@ -97,7 +104,7 @@ class Shotgun::Plan
   #   redirect GitTopology.verify! refuses, or a
   #   Containerfile that escapes the repo, can't be read, or breaks the image
   #   contract, or a --session-id that is malformed or taken
-  def self.for(repo_dir, args, egress: false, agent: nil, session_id: nil,
+  def self.for(repo_dir, args, egress: false, agent: nil, session_id: nil, state: false,
                running: -> { Shotgun::Session.running_ids })
     Shotgun::Agent.fetch(agent) if agent # a bad flag fails before anything is read
     if session_id
@@ -165,7 +172,8 @@ class Shotgun::Plan
       masks: masks.masked,
       mask_source: mask_source,
       egress: policy,
-      agent: spec
+      agent: spec,
+      state: (Shotgun::Paths.state_dir_path(id) if state)
     )
 
     argv, extra_summary =
@@ -212,6 +220,7 @@ class Shotgun::Plan
       *forward.summary_lines,
       *(["agent home: #{spec.home} (writable, this session only)"] if spec.home),
       *Shotgun::Egress.summary_lines(policy),
+      *(["agent status reports: on (write-only: working, blocked or idle, this session only)"] if state),
       "agent state: #{launch.state_volume}",
       "approvals: off",
       "launching agent…"
@@ -224,7 +233,7 @@ class Shotgun::Plan
              masked: masks.masked.map { |e| e.dir ? "#{e.rel}/" : e.rel },
              mounts: Shotgun::Lifecycle.mounts(argv, image: image || Shotgun::Launch::DEFAULT_IMAGE,
                                                      source: mask_source),
-             session_id_given: !session_id.nil?)
+             session_id_given: !session_id.nil?, state: state)
   end
 
   # A hint only: launch never delivers or prompts because of it.
