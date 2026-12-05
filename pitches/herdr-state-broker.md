@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: in_progress
 pitched: 2026-11-02
-started: ~
+started: 2026-12-05
 completed: ~
 audited: ~
-slices: ~
+slices: slices/herdr-state-broker/
 ---
 
 # In-band agent state for herdr — pitch

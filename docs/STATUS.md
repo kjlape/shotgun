@@ -56,7 +56,7 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 - Phase 3: D3 done ([network-egress-policy.md](enhancements/network-egress-policy.md)): an opt-in egress allowlist (`--egress`, or `.pi-sandbox` `[egress]`). The sandbox runs on an internal podman network with no route out; a proxy container beside it allows listed hosts on 443/80, and direct connections and DNS fail, nested compose containers included. Off by default; README Known Limitations says egress is unbounded unless enabled.
 - Phase 4: D1 done ([pitch](pitches/byo-cli-coding-agent.md), [slices](slices/byo-cli-coding-agent/)): `--agent claude|codex` or an approval-gated `.pi-sandbox` `agent` runs Claude Code or Codex instead of pi, with only that agent's named credential/config files forwarded read-only into a session-only home; both are pinned in the default image, and their hosts are allowed under `--egress`.
 - Phase 5a: D4's lifecycle half done ([machine-readable-session-lifecycle.md](enhancements/archive/machine-readable-session-lifecycle.md)): every launch is a session with an id (`--session-id`, or generated) in its record, label, and git mode's volume and branch; `--events <path>` writes `launch`/`started`/`exit` JSON lines; exit statuses are the agent's own or 2 refused / 3 launch failed / 75 approval required, told apart by the exit `reason`; `shotgun sessions [--json]` lists states and `shotgun stop|kill <id>` ends a session from any shotgun process, cleaning up its egress proxy and network.
-- Next: D4's broker half ([herdr-state-broker](pitches/herdr-state-broker.md)), then D7–D10.
+- Phase 5b (in progress): D4's broker half ([pitch](pitches/herdr-state-broker.md), [slices](slices/herdr-state-broker/)), then D7–D10.
 
 ---
 
@@ -70,7 +70,7 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- [herdr-state-broker](pitches/herdr-state-broker.md): in-band agent state for herdr via a one-way, per-pane reporting channel (never the raw socket); outcome of the herdr interface spike
+- None. ([herdr-state-broker](pitches/herdr-state-broker.md) is in progress on `cycle/unattended-app-readiness`.)
 
 ---
 
