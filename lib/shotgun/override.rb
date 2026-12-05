@@ -8,6 +8,9 @@ require "toml-rb"
 class Shotgun::Override
   # git: the granted git capability (slice agent-git-commits): the host repo is
   #   bound read-only and the agent commits in a private per-session clone
+  # signing: the granted agent-signing-key capability (slice agent-commit-signing):
+  #   hands the session the agent key so its commits are signed; needs git = true
+  #   (Override.resolve); granted by the approval prompt
   # image: a named container image to run instead of the default; not gated
   #   behind an approval prompt (the Containerfile key is the gated one)
   # containerfile: a repo-relative Containerfile to build the image from
@@ -24,10 +27,10 @@ class Shotgun::Override
   #   when absent; it can only lower the default limits (Limits.resolve caps
   #   a higher value), so no approval
   Override = Struct.new(:profile, :paths, :git, :image, :containerfile, :mask, :unmask, :egress, :agent,
-                        :limits, keyword_init: true)
+                        :limits, :signing, keyword_init: true)
 
   FILENAME = ".pi-sandbox"
-  ALLOWED_KEYS = %w[profile paths git image containerfile mask unmask egress agent limits].freeze
+  ALLOWED_KEYS = %w[profile paths git image containerfile mask unmask egress agent limits signing].freeze
   VALID_PROFILES = Shotgun::PROFILES
 
   # Parses ./.pi-sandbox. Missing file → Override.new(profile: nil, paths: [], git: false), no error.
@@ -37,7 +40,7 @@ class Shotgun::Override
   # @return [Shotgun::Override::Override]
   def self.load(repo_dir)
     path = File.join(repo_dir, FILENAME)
-    return Override.new(profile: nil, paths: [], git: false, image: nil, containerfile: nil, mask: [], unmask: [], egress: nil, agent: nil, limits: nil) unless File.file?(path)
+    return Override.new(profile: nil, paths: [], git: false, image: nil, containerfile: nil, mask: [], unmask: [], egress: nil, agent: nil, limits: nil, signing: false) unless File.file?(path)
 
     begin
       parsed = TomlRB.load_file(path, symbolize_keys: true)
@@ -65,6 +68,9 @@ class Shotgun::Override
     git = parsed.fetch(:git, false)
     raise Shotgun::Error, "#{FILENAME}: git must be true or false" unless [true, false].include?(git)
 
+    signing = parsed.fetch(:signing, false)
+    raise Shotgun::Error, "#{FILENAME}: signing must be true or false" unless [true, false].include?(signing)
+
     image = string_key(parsed, :image)
     containerfile = string_key(parsed, :containerfile)
     if image && containerfile
@@ -82,7 +88,7 @@ class Shotgun::Override
     limits = parsed.key?(:limits) ? Shotgun::Limits.validate!(parsed[:limits]) : nil
 
     Override.new(profile: profile, paths: paths, git: git, image: image, containerfile: containerfile,
-                 mask: mask, unmask: unmask, egress: egress, agent: agent, limits: limits)
+                 mask: mask, unmask: unmask, egress: egress, agent: agent, limits: limits, signing: signing)
   end
 
   # image/containerfile are strings; an empty string is treated as absent so
@@ -110,6 +116,10 @@ class Shotgun::Override
     profile = override.profile || detected
     if override.git && profile != "repo"
       raise Shotgun::Error, "#{FILENAME}: git = true needs the repo profile (resolved: #{profile})"
+    end
+
+    if override.signing && !override.git
+      raise Shotgun::Error, "#{FILENAME}: signing = true needs git = true"
     end
 
     [profile, override.paths || []]

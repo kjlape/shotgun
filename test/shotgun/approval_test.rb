@@ -98,6 +98,29 @@ class Shotgun::ApprovalTest < Minitest::Test
     refute request.to_record.key?("unmask")
   end
 
+  def signing_request(signing: true)
+    Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], git: true, signing: signing)
+  end
+
+  def test_signing_is_recorded_only_when_set
+    assert_equal({"profile" => "repo", "paths" => [], "git" => true, "signing" => true}, signing_request.to_record)
+    refute signing_request(signing: false).to_record.key?("signing")
+  end
+
+  def test_signing_line_follows_the_git_line
+    lines = signing_request.lines
+    assert_equal Shotgun::Approval::GIT_LINE, lines[lines.index(Shotgun::Approval::SIGNING_LINE) - 1]
+    assert_equal "signing: hands the agent signing key to the session (readable inside it); " \
+                 "commits signed as the agent identity", Shotgun::Approval::SIGNING_LINE
+    refute_includes signing_request(signing: false).lines, Shotgun::Approval::SIGNING_LINE
+  end
+
+  def test_an_approval_saved_without_signing_still_matches_and_signing_asks_again
+    Shotgun::Approval.save(signing_request(signing: false), @store)
+    assert Shotgun::Approval.approved?(signing_request(signing: false), @store)
+    refute Shotgun::Approval.approved?(signing_request, @store)
+  end
+
   def test_nothing_to_approve_passes_silently
     assert_equal "", check(nil, input: StringIO.new)
   end

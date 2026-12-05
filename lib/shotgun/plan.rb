@@ -27,12 +27,13 @@ require_relative "error"
 # state: the agent-state channel is on (StateBroker): argv mounts the
 #   session's state dir, which the CLI creates right before launch
 # limits: the Limits::Set the container runs under
+# signing: the Signing::Key handed to the session; nil without signing = true
 # allowed_profiles: --allow-profiles' set (Profile.allowed), nil when the
 #   caller gave none; the resolved profile is in it (Plan.for refuses
 #   otherwise)
 Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image, :containerfile,
                   :repo_dir, :profile_change, :egress, :agent, :masked, :mounts, :session_id_given,
-                  :state, :allowed_profiles, :limits, keyword_init: true)
+                  :state, :allowed_profiles, :limits, :signing, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
@@ -139,6 +140,9 @@ class Shotgun::Plan
     Shotgun::Profile.restrict!(profile, allow_profiles, why: profile_origin(profile, detected, override, facts))
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
     abs = File.expand_path(repo_dir)
+    # before Approval.request: no approval can create a key, so headless exits 2, not 75
+    today = Date.today
+    signing_key = signing_key!(abs, today: today) if override.signing
     Shotgun::GitTopology.verify!(abs)
     containerfile = override.containerfile && Shotgun::Images.snapshot(abs, override.containerfile)
     # secrets in the mounted tree (the working tree, or /host in git mode)
@@ -154,7 +158,8 @@ class Shotgun::Plan
                                                   hosts: extra_paths, git: override.git,
                                                   containerfile: containerfile,
                                                   unmask: override.unmask || [], exposed: masks.exposed,
-                                                  egress: policy.grants, agent: agent_grant)
+                                                  egress: policy.grants, agent: agent_grant,
+                                                  signing: override.signing)
     profile_change = Shotgun::Approval.profile_change(repo_dir, profile: profile, facts: facts)
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     forward = Shotgun::Harness.forwarding(spec.name)
@@ -236,7 +241,8 @@ class Shotgun::Plan
       *extra_summary,
       *(if session
           ["read-only: #{abs} → /host",
-           "private clone: session #{session["id"]} → /workspace (branch #{session["branch"]})"]
+           "private clone: session #{session["id"]} → /workspace (branch #{session["branch"]})",
+           *signing_lines(signing_key, policy, today)]
         else
           ["session: #{id}", "mounting: #{abs} → /workspace"]
         end),
@@ -262,8 +268,37 @@ class Shotgun::Plan
              masked: masks.masked.map { |e| e.dir ? "#{e.rel}/" : e.rel },
              mounts: Shotgun::Lifecycle.mounts(argv, image: image || Shotgun::Launch::DEFAULT_IMAGE,
                                                      source: mask_source),
-             session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles, limits: resources)
+             session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles, limits: resources, signing: signing_key)
   end
+
+  # The agent key a signing launch hands the session.
+  # @return [Shotgun::Signing::Key]
+  # @raise [Shotgun::SigningRefused] with no key or an expired one
+  def self.signing_key!(repo, today:)
+    key = Shotgun::Signing.load
+    unless key
+      raise Shotgun::SigningRefused.new("#{Shotgun::Override::FILENAME} sets signing = true but there is no agent " \
+                                        "signing key (create one: shotgun signing create --name NAME --email EMAIL)",
+                                        reason: "signing_key_missing", repo: repo)
+    end
+    if key.expired?(today)
+      raise Shotgun::SigningRefused.new("#{Shotgun::Override::FILENAME} sets signing = true but the agent signing " \
+                                        "key expired on #{key.expires} (run shotgun signing remove, then " \
+                                        "shotgun signing create --name NAME --email EMAIL)",
+                                        reason: "signing_key_expired", repo: repo, expires: key.expires)
+    end
+    key
+  end
+  private_class_method :signing_key!
+
+  # @return [Array<String>] the summary's signing lines; none without a key
+  def self.signing_lines(key, policy, today)
+    return [] unless key
+
+    ["signing: #{key.summary(today)}",
+     *("signing: egress is open, so the key can be copied out of this session; --egress or .pi-sandbox [egress] narrows that" unless policy.enabled)]
+  end
+  private_class_method :signing_lines
 
   # Where a resolved profile came from, for a refusal message.
   # @return [String] ".pi-sandbox pins it", "detected from compose.yml", ...

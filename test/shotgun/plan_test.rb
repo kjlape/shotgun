@@ -1,6 +1,7 @@
 require_relative "../test_helper"
 require "fileutils"
 require "tmpdir"
+require_relative "../signing_helper"
 
 class Shotgun::PlanTest < Minitest::Test
   FIXTURES = File.expand_path("../fixtures", __dir__)
@@ -614,6 +615,83 @@ class Shotgun::PlanTest < Minitest::Test
       at = plan.argv.index("--memory")
       assert_equal ["--memory", "16g", "--memory-swap", "16g", "--cpus", "2", "--pids-limit", "256"], plan.argv[at, 8]
       assert_includes plan.summary.join("\n"), ".pi-sandbox memory 64g capped to the default (raise it with --memory)"
+    end
+  end
+
+  def signing_repo(tmp, extra = "")
+    repo = git_fixture(tmp)
+    File.write(File.join(repo, ".pi-sandbox"), "git = true\nsigning = true\n#{extra}")
+    repo
+  end
+
+  def test_signing_summary_follows_the_clone_line_and_notes_open_egress
+    skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      FileUtils.mkdir_p(home)
+      key = SigningHelper.with_signing_key(home)
+      repo = signing_repo(tmp)
+      with_env("HOME" => home) do
+        plan = Shotgun::Plan.for(repo, [])
+        at = plan.summary.index { |l| l.start_with?("private clone:") }
+        assert_equal "signing: #{key.summary(Date.today)}", plan.summary[at + 1]
+        assert_equal "signing: egress is open, so the key can be copied out of this session; " \
+                     "--egress or .pi-sandbox [egress] narrows that", plan.summary[at + 2]
+        assert_equal key.fingerprint, plan.signing.fingerprint
+        assert plan.request.signing
+
+        narrowed = Shotgun::Plan.for(repo, [], egress: true)
+        refute(narrowed.summary.any? { |l| l.include?("egress is open") })
+        assert(narrowed.summary.any? { |l| l.start_with?("signing: agent key") })
+      end
+    end
+  end
+
+  def test_near_expiry_adds_the_days_suffix
+    skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      FileUtils.mkdir_p(home)
+      SigningHelper.with_signing_key(home, expires: (Date.today + 3).iso8601)
+      with_env("HOME" => home) do
+        plan = Shotgun::Plan.for(signing_repo(tmp), [])
+        assert(plan.summary.any? { |l| l.start_with?("signing: agent key") && l.end_with?(", in 3 days") })
+      end
+    end
+  end
+
+  def test_no_signing_without_the_key_setting
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      with_env("HOME" => File.join(tmp, "home")) do
+        plan = Shotgun::Plan.for(git_fixture(tmp), [])
+        assert_nil plan.signing
+        refute(plan.summary.any? { |l| l.start_with?("signing:") })
+      end
+    end
+  end
+
+  def test_missing_and_expired_keys_refuse_before_any_approval
+    skip "no ssh-keygen" unless SigningHelper.ssh_keygen?
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home = File.join(tmp, "home")
+      FileUtils.mkdir_p(home)
+      repo = signing_repo(tmp)
+      with_env("HOME" => home) do
+        missing = assert_raises(Shotgun::SigningRefused) { Shotgun::Plan.for(repo, []) }
+        assert_equal "signing_key_missing", missing.reason
+        assert_match(/shotgun signing create/, missing.message)
+        SigningHelper.with_signing_key(home)
+        SigningHelper.write_expired_key(home)
+        expired = assert_raises(Shotgun::SigningRefused) { Shotgun::Plan.for(repo, []) }
+        assert_equal "signing_key_expired", expired.reason
+        assert_equal (Date.today - 1).iso8601, expired.expires
+        assert_match(/shotgun signing remove/, expired.message)
+        refute File.exist?(Shotgun::Approval.store_path), "refused before any approval store write"
+      end
     end
   end
 
