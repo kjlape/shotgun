@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-12-05 (agent commit signing cycle closed; master's supervisor narrowing flags merged in)
+**Last updated:** 2026-12-05 (backend seam cycle sliced and in progress on `cycle/backend-seam`)
 
 ---
 
@@ -92,9 +92,15 @@ Fixed bugs are in `bugs/archive/`.
 
 ---
 
+## In progress
+
+- [backend-seam](pitches/backend-seam.md) (`status: in_progress`, started 2026-12-05, branch `cycle/backend-seam`): Podman becomes one backend behind a boundary (no behaviour change), chosen on the host with `--backend`/`--allow-backends`, each backend declaring its guarantees and refusing what it can't keep. Seven slices in three waves: [slices/backend-seam/](slices/backend-seam/00-overview.md). Binding decisions D1–D21: [decisions.md](slices/backend-seam/decisions.md). Spike findings: `spikes/bubblewrap-backend/`. Nine open questions for the user are listed in the overview.
+
+---
+
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- [backend-seam](pitches/backend-seam.md): Podman becomes one backend behind a boundary (no behaviour change), chosen on the host with `--backend`/`--allow-backends`, each backend declaring its guarantees and refusing what it can't keep; bet alongside `spikes/bubblewrap-backend/`
+- none
 
 ---
 
