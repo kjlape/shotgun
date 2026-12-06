@@ -93,7 +93,7 @@ module Shotgun
       assert_equal 0, status.exitstatus, err
       lines = out.lines.map(&:chomp)
       assert_equal "detected profile: repo", lines[0]
-      assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", lines[1]
+      assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", lines[2]
 
       Shotgun::Session.all(dir).each { |r| Shotgun::Session.write(dir, r.merge("delivered" => true)) }
       out, err, status = Open3.capture3(shim, exe, "--yolo", @repo)

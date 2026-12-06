@@ -533,18 +533,18 @@ class Shotgun::PlanTest < Minitest::Test
 
         write.call("one")
         assert_equal "1 completed session awaiting delivery — run `shotgun deliver`",
-                     Shotgun::Plan.for(repo, [], running: -> { [] }).summary[1]
+                     Shotgun::Plan.for(repo, [], running: -> { [] }).summary[2]
 
         write.call("two")
         summary = Shotgun::Plan.for(repo, [], running: -> { [] }).summary
         assert_equal "detected profile: repo", summary[0]
-        assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", summary[1]
+        assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", summary[2]
 
         # a session deliver held back is worded apart and promises no delivery
         Shotgun::Session.write(dir, Shotgun::Session.mark_held(Shotgun::Session.new_record(repo, id: "three", base: "a" * 40)))
         summary = Shotgun::Plan.for(repo, [], running: -> { [] }).summary
-        assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", summary[1]
-        assert_match(/\A1 session held back by `shotgun deliver` .*resolve/, summary[2])
+        assert_equal "2 completed sessions awaiting delivery — run `shotgun deliver`", summary[2]
+        assert_match(/\A1 session held back by `shotgun deliver` .*resolve/, summary[3])
 
         # still running → not awaiting delivery
         refute(Shotgun::Plan.for(repo, [], running: -> { %w[one two] }).summary.any? { |l| l.match?(notice) })
@@ -577,7 +577,7 @@ class Shotgun::PlanTest < Minitest::Test
       assert_includes plan.argv, tag
       assert_equal ["echo", "hi"], plan.argv.last(2)
       assert_equal "detected profile: repo", plan.summary.first
-      assert_equal "image: #{tag} (built from sandbox/Containerfile)", plan.summary[1]
+      assert_equal "image: #{tag} (built from sandbox/Containerfile)", plan.summary[2]
       # no build seam and no podman: planning only resolves, hashes and
       # contract-checks, and the request carries the exact approved bytes
       assert_equal plan.containerfile, plan.request.containerfile
