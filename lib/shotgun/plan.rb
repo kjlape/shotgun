@@ -36,10 +36,12 @@ require_relative "error"
 #   "detected"
 # git_source: who turned git mode on: "--git" (it wins when both ask) or
 #   ".pi-sandbox"; nil outside git mode
+# backend: the Backend module the launch runs on (--backend, the host's
+#   choice); the summary names it
 Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image, :containerfile,
                   :repo_dir, :profile_change, :egress, :agent, :masked, :mounts, :session_id_given,
                   :state, :allowed_profiles, :limits, :signing, :detected_profile, :profile_source, :git_source,
-                  keyword_init: true)
+                  :backend, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
@@ -101,7 +103,7 @@ class Shotgun::Plan
   # the agent key (Signing.load) must exist and be unexpired, checked before
   # Approval.request so a headless launch gets exit 2, never 75. The clone
   # commits as the key's identity, not the host's (author and committer), and
-  # signs with the key at KeyTransport::DEFAULT.key_path(id); argv gains the
+  # signs with the key at backend.key_transport.key_path(id); argv gains the
   # transport's run flags (RepoLaunch#key_args). Planning only names them:
   # the CLI creates the session's copy of the key after approval and claim
   # (KeyTransport.with_session) and removes it when the session ends.
@@ -142,6 +144,9 @@ class Shotgun::Plan
   #   this machine (Limits.host)
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
+  # @param backend [Module] the Backend to plan for (Backend.fetch!; the CLI
+  #   has already checked it is available); its key transport carries a
+  #   signing key
   # @return [Plan]
   # @raise [Shotgun::Error] on any validation failure — including a git dir
   #   redirect GitTopology.verify! refuses, or a
@@ -154,7 +159,8 @@ class Shotgun::Plan
   #   asked for off the repo profile
   def self.for(repo_dir, args, egress: false, agent: nil, session_id: nil, state: false,
                allow_profiles: nil, limits: {}, host: nil, profile_flag: nil, git_flag: false,
-               running: -> { Shotgun::Session.running_ids })
+               running: -> { Shotgun::Session.running_ids },
+               backend: Shotgun::Backend.fetch!(Shotgun::Backend::DEFAULT))
     Shotgun::Agent.fetch(agent) if agent # a bad flag fails before anything is read
     if session_id
       Shotgun::Session.validate_id!(session_id)
@@ -182,7 +188,7 @@ class Shotgun::Plan
     # before Approval.request: no approval can create a key, so headless exits 2, not 75
     today = Date.today
     signing_key = signing_key!(abs, today: today) if override.signing
-    transport = Shotgun::KeyTransport::DEFAULT
+    transport = backend.key_transport
     Shotgun::GitTopology.verify!(abs)
     containerfile = override.containerfile && Shotgun::Images.snapshot(abs, override.containerfile)
     # secrets in the mounted tree (the working tree, or /host in git mode)
@@ -279,6 +285,7 @@ class Shotgun::Plan
     pending, held_back = Shotgun::Session.pending_counts(Shotgun::Session.dir(abs), running: running)
     summary = [
       (profile_flag ? "profile: #{profile} (#{Shotgun::Profile::FLAG}; detected: #{detected})" : "detected profile: #{profile}"),
+      "backend: #{backend.label}",
       *(["allowed profiles: #{allow_profiles.join(", ")} (--allow-profiles)"] if allow_profiles),
       *([image_line] if image_line),
       *(["agent: #{spec.name} (#{agent_source})"] if agent_source),
@@ -316,7 +323,8 @@ class Shotgun::Plan
              mounts: Shotgun::Lifecycle.mounts(argv, image: image || Shotgun::Launch::DEFAULT_IMAGE,
                                                      source: mask_source),
              session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles, limits: resources,
-             signing: signing_key, detected_profile: detected, profile_source: profile_source, git_source: git_source)
+             signing: signing_key, detected_profile: detected, profile_source: profile_source, git_source: git_source,
+             backend: backend)
   end
 
   # The agent key a signing launch hands the session.

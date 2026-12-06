@@ -49,6 +49,7 @@ class Shotgun::PlanTest < Minitest::Test
         plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), [], session_id: "s1")
         assert_equal [
           "detected profile: repo",
+          "backend: podman (rootless)",
           "session: s1",
           "mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace",
           Shotgun::Egress.summary_lines(nil).first,
@@ -108,7 +109,7 @@ class Shotgun::PlanTest < Minitest::Test
       assert_includes plan.argv, "quay.io/me/rust-dev:latest"
       assert_equal ["echo", "hi"], plan.argv.last(2)
       assert_equal "detected profile: repo", plan.summary.first
-      assert_equal "image: quay.io/me/rust-dev:latest", plan.summary[1]
+      assert_equal "image: quay.io/me/rust-dev:latest", plan.summary[2]
       # no command args: the named image is the argv tail
       bare = Shotgun::Plan.for(repo, [], running: -> { [] })
       assert_equal "quay.io/me/rust-dev:latest", bare.argv.last
