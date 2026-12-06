@@ -275,8 +275,8 @@ module Shotgun
     def self.launch_plan(plan, events = Shotgun::Lifecycle::Events.new(nil), headless: false)
       id = plan.record["id"]
       begin
-        argv = resolve_image(plan)
-        container = Shotgun::Runner.container_name
+        argv = plan.backend.prepare_image(plan)
+        container = plan.backend.sandbox_name
         dir = Shotgun::Session.dir(plan.repo_dir)
         record = plan.record.merge(Shotgun::Lifecycle.launch_fields(plan, container: container))
         # claim creates the record exclusively; a clashing generated id is
@@ -318,17 +318,15 @@ module Shotgun
       id = record["id"]
       outcome = nil
       Dir.mktmpdir("shotgun-cid") do |tmp|
-        with_signing_key(plan, id) do
-          with_egress(plan, argv) do |argv|
-            if (mode = Shotgun::Lifecycle.stop_request(dir, id))
-              outcome = Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::STOP_CODES.fetch(mode),
-                                                       reason: mode == "kill" ? "killed" : "stopped")
-              next
-            end
-
-            outcome = attended_run(plan, argv, record, dir, events, File.join(tmp, "cid"))
-            Shotgun::Lifecycle.write_exit(dir, id, outcome)
+        plan.backend.with_session_resources(plan, id, argv) do |argv|
+          if (mode = Shotgun::Lifecycle.stop_request(dir, id))
+            outcome = Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::STOP_CODES.fetch(mode),
+                                                     reason: mode == "kill" ? "killed" : "stopped")
+            next
           end
+
+          outcome = attended_run(plan, argv, record, dir, events, File.join(tmp, "cid"))
+          Shotgun::Lifecycle.write_exit(dir, id, outcome)
         end
       end
       outcome
@@ -369,11 +367,11 @@ module Shotgun
       end
       cid = read_cid.call
       emit_started.call(cid) if cid && !started && events.enabled?
-      reason, code = Shotgun::Lifecycle.classify(status, stop: Shotgun::Lifecycle.stop_request(dir, id),
-                                                         interrupted: info[:interrupted])
+      reason, code = plan.backend.classify(status, stop: Shotgun::Lifecycle.stop_request(dir, id),
+                                                   interrupted: info[:interrupted])
       Shotgun::Lifecycle.exit_record(code: code, reason: reason,
                                      agent_status: (status unless reason == "launch_failed"),
-                                     message: ("podman run exited #{status}" if reason == "launch_failed"),
+                                     message: (plan.backend.launch_failed_message(status) if reason == "launch_failed"),
                                      container_id: cid)
     end
 
@@ -401,71 +399,6 @@ module Shotgun
       Shotgun::StateBroker::Herdr.detect(ENV)
     end
 
-    # Runs the block with the session's copy of the agent signing key in
-    # place (KeyTransport.with_session: created from Shotgun's store once it
-    # still holds the planned key, removed in an ensure that also runs after
-    # Runner's HUP/TERM teardown). Without signing, or in a dry run, it just
-    # yields: SHOTGUN_NO_LAUNCH creates nothing.
-    # @param id [String] the claimed session id
-    # @raise [Shotgun::SigningRefused] the key was removed or rotated since
-    #   planning
-    def self.with_signing_key(plan, id, &block)
-      return yield unless plan.signing && !ENV["SHOTGUN_NO_LAUNCH"]
-
-      Shotgun::KeyTransport.with_session(Shotgun::KeyTransport::DEFAULT, id, plan.signing,
-                                         repo: plan.repo_dir, &block)
-    end
-
-    # Runs the block with the egress proxy up and its address pinned into
-    # argv, then removes the proxy and its network whatever happens: the
-    # ensure also runs after Runner's HUP/TERM teardown. What the proxy
-    # refused is printed afterwards so the allowlist can be tuned. With the
-    # policy off, or in a dry run, the block gets argv unchanged (the dry run
-    # shows the address placeholder).
-    # The proxy runs shotgun's own image, never the repo's: a .pi-sandbox
-    # image or containerfile picks only the sandbox's userland.
-    # @yieldparam argv [Array<String>]  @return the block's value
-    def self.with_egress(plan, argv)
-      return yield(argv) unless plan.egress&.enabled && !ENV["SHOTGUN_NO_LAUNCH"]
-
-      proxy = Shotgun::Egress.start(plan.egress, image: Shotgun::Launch::DEFAULT_IMAGE)
-      begin
-        yield Shotgun::Egress.pin(argv, proxy.address)
-      ensure
-        Shotgun::Egress.stop(proxy).each { |line| warn line }
-      end
-    end
-
-    # Builds the plan's per-repo image from the approved Containerfile snapshot
-    # — a named image is pulled instead, and a built tag is never pulled (the
-    # build just made it; ensure_pulled on it could only fail). Runs after
-    # approval and before anything else writes state, so a failed or declined
-    # build never follows an unapproved prompt or leaves a session record
-    # behind; Images.build rechecks the exact approved bytes immediately
-    # before podman runs and feeds podman a private copy of them, so bytes
-    # approved are bytes built.
-    # A built image is verified against the contract inside Images.build, and
-    # the launch runs the verified image ID in the tag's argv slot — not the
-    # mutable per-repo tag, which another build of the same repo could move
-    # between the verification and podman run. The tag still names the image
-    # in the summary (and in the dry run, which builds nothing).
-    # @return [Array<String>] the launch argv (the plan's, with the image ID
-    #   pinned after a build)
-    def self.resolve_image(plan)
-      argv = plan.argv
-      return argv if ENV["SHOTGUN_NO_LAUNCH"]
-
-      if plan.containerfile
-        id = Shotgun::Images.build(plan.repo_dir, plan.containerfile[:path],
-                                   approved: {path: plan.containerfile[:path],
-                                              digest: plan.containerfile[:digest]})
-        pin_image(argv, plan.image, id)
-      else
-        Shotgun::Images.ensure_pulled(plan.image)
-        argv
-      end
-    end
-
     # The repo is writable from the sandbox (outside git mode), and a git
     # dir planted at a path that didn't exist yet can't be pinned with a
     # mount, so look on the host instead: snapshot the workspace's git
@@ -475,25 +408,13 @@ module Shotgun
     def self.run_with_topology_review(plan, argv, **runner)
       before = Shotgun::GitTopology.snapshot(plan.repo_dir) unless plan.session || ENV["SHOTGUN_NO_LAUNCH"]
       begin
-        Shotgun::Runner.run(argv, **runner)
+        plan.backend.run(argv, **runner)
       ensure
         if before
           Shotgun::GitTopology.warning_lines(Shotgun::GitTopology.review(plan.repo_dir, before))
                               .each { |line| warn line }
         end
       end
-    end
-
-    # Swaps the image slot of a profile argv for the verified image ID. The
-    # image is the first argv element equal to the tag (every profile puts
-    # mounts and flags before it, none of them a bare image name, and the
-    # command after it), as ComposeLaunch and GUILaunch locate it too.
-    # @param argv [Array<String>]  @param tag [String]  @param id [String]
-    # @return [Array<String>] a copy with the image slot replaced
-    # @raise [Shotgun::Error] when the argv does not contain the tag
-    def self.pin_image(argv, tag, id)
-      at = argv.index(tag) or raise Shotgun::Error, "internal: built image #{tag} not in the launch command"
-      argv.dup.tap { |pinned| pinned[at] = id }
     end
 
     # scaffold [--file <path>]: writes Shotgun::Scaffold's starting
