@@ -104,18 +104,25 @@ class Shotgun::Override
     value.empty? ? nil : value
   end
 
-  # Single precedence function: override wins over detection; both compose+gui extra
-  # paths and an override compose pin compose.
+  # Single precedence function: the host's --profile (already checked to
+  # narrow, Profile.narrowing!) wins over a .pi-sandbox pin, which wins over
+  # detection; both compose+gui extra paths and an override compose pin compose.
   # @param detected [String]  @param override [Shotgun::Override::Override]
-  # git = true is only offered on the repo profile: the compose and gui layers
-  # add their own reach, and git mode's read-only /host layout is untested
-  # there, so the combination is refused rather than silently half-applied.
+  # @param profile_flag [String, nil] --profile's value
+  # @param git_flag [Boolean] --git: git mode from the host
+  # git mode (git = true, or --git) is only offered on the repo profile: the
+  # compose and gui layers add their own reach, and git mode's read-only
+  # /host layout is untested there, so the combination is refused rather
+  # than silently half-applied.
   # @return [Array<String, Array<String>>] [resolved_profile, extra_paths]
-  # @raise [Shotgun::Error] when override.git and the resolved profile isn't "repo"
-  def self.resolve(detected, override)
-    profile = override.profile || detected
-    if override.git && profile != "repo"
-      raise Shotgun::Error, "#{FILENAME}: git = true needs the repo profile (resolved: #{profile})"
+  # @raise [Shotgun::Refused] "git_needs_repo_profile" when git mode is asked
+  #   for and the resolved profile isn't "repo"
+  def self.resolve(detected, override, profile_flag: nil, git_flag: false)
+    profile = profile_flag || override.profile || detected
+    if (git_flag || override.git) && profile != "repo"
+      asked = git_flag ? "--git" : "#{FILENAME}: git = true"
+      raise Shotgun::Refused.new("#{asked} needs the repo profile (resolved: #{profile})",
+                                 refusal: "git_needs_repo_profile", details: {"profile" => profile})
     end
 
     if override.signing && !override.git

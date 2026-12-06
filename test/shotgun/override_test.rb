@@ -237,6 +237,28 @@ module Shotgun
       assert_equal ["repo", []], Override.resolve("repo", granted)
     end
 
+    def test_git_refusal_carries_a_reason
+      error = assert_raises(Refused) { Override.resolve("compose", Override::Override.new(git: true)) }
+      assert_equal({"refusal" => "git_needs_repo_profile", "profile" => "compose"}, error.fields)
+    end
+
+    # --git asks for git mode from the host: same constraint, its own wording
+    def test_git_flag_needs_the_repo_profile_too
+      plain = Override::Override.new(profile: nil, paths: [], git: false)
+      assert_equal ["repo", []], Override.resolve("repo", plain, git_flag: true)
+      error = assert_raises(Refused) { Override.resolve("compose", plain, git_flag: true) }
+      assert_equal "--git needs the repo profile (resolved: compose)", error.message
+      assert_equal "git_needs_repo_profile", error.refusal
+    end
+
+    # --profile wins over a .pi-sandbox pin (Plan checks that it narrows)
+    def test_profile_flag_wins_over_a_pin
+      pinned = Override::Override.new(profile: "compose", paths: [], git: true)
+      assert_equal ["repo", []], Override.resolve("compose", pinned, profile_flag: "repo")
+      assert_equal ["repo", []], Override.resolve("compose", Override::Override.new(paths: []), profile_flag: "repo",
+                                                                                              git_flag: true)
+    end
+
     private
 
     def in_tmp_repo(profile: nil, paths: nil, image: nil, containerfile: nil)

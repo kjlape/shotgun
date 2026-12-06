@@ -42,14 +42,43 @@ module Shotgun
     # A supervisor's --allow-profiles: the launch is refused (exit 2) when the
     # resolved profile (detected, or pinned by .pi-sandbox) is not in the
     # set. Only ever restricts; nothing here can widen a launch.
-    class NotAllowed < Shotgun::Error
+    class NotAllowed < Shotgun::Refused
       attr_reader :profile, :allowed
 
       def initialize(message, profile:, allowed:)
-        super(message)
+        super(message, refusal: "profile_not_allowed",
+                       details: {"profile" => profile, "allowed_profiles" => allowed})
         @profile = profile
         @allowed = allowed
       end
+    end
+
+    FLAG = "--profile"
+
+    # A supervisor's --profile: pins the profile from the host, which needs
+    # no approval as long as it only narrows. "Narrower" is GRANTS: the
+    # requested profile may not gain a grant the detected one lacks, so the
+    # order is repo < compose, gui < gui-compose (compose and gui are not
+    # comparable). Detection is the baseline, not a .pi-sandbox pin: a pin
+    # wider than detection is a grant only an approval gives, so the flag
+    # can never reach it; widening stays .pi-sandbox plus approval.
+    # @param requested [String] the flag's value
+    # @param detected [String] Profile.detect's result
+    # @return [String] requested
+    # @raise [Shotgun::Error] on an unknown or empty profile name
+    # @raise [Shotgun::Refused] "profile_widening" when requested gains a grant
+    def self.narrowing!(requested, detected)
+      unless PROFILES.include?(requested)
+        raise Shotgun::Error, "#{FLAG}: #{requested.to_s.empty? ? "needs a profile" : "unknown profile #{requested.inspect}"} " \
+                              "(expected one of: #{PROFILES.join(", ")})"
+      end
+      return requested unless wider?(detected, requested)
+
+      raise Shotgun::Refused.new("#{FLAG} #{requested} is wider than the detected profile #{detected} " \
+                                 "(it would add #{gained(detected, requested).join(", ")}); #{FLAG} only narrows, " \
+                                 "pin a wider profile in .pi-sandbox and approve it; not launching",
+                                 refusal: "profile_widening",
+                                 details: {"profile" => requested, "detected_profile" => detected})
     end
 
     # Parses --allow-profiles values: each a comma-separated list of PROFILES.
