@@ -1,6 +1,6 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 120
 axis: workflow step
