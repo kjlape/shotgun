@@ -96,6 +96,29 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/\*\*The forwarded credential is readable by everything in the sandbox\.\*\*/, doc)
   end
 
+  # The signing part must say what the key is, where it sits, that the
+  # session can read it, that the allowlist doesn't stop it leaving, how a
+  # headless refusal exits, and what a signature does and does not mean.
+  def test_signed_agent_commits_section_states_the_key_guarantees
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    section = doc[/^#### Signed agent commits$.*?(?=^## )/m]
+    refute_nil section, "a Signed agent commits part under repo with git = true"
+    assert_includes section, "`/run/secrets/shotgun-signing-<session id>`"
+    assert_match(/\*\*readable inside\*\*\s+the session/, section)
+    assert_match(/no\s+host path, no host socket/, section)
+    assert_match(/even\s+allowlisted hosts can carry the key out/, section)
+    assert_includes section, "secretsdata.json"
+    assert_match(/\*\*It does mean\*\* the commit was made by something holding the agent key: a\s+Shotgun session, unless the key has leaked\./, section)
+    assert_match(/\*\*It does not mean\*\* a human reviewed the commit, or that the commit was\s+made inside the sandbox\./, section)
+    assert_match(/\*\*The real controls\*\* are a distinct identity, a short expiry, and easy\s+removal\. A passphrase is not one of them/, section)
+
+    headless = doc[/^### Headless launches$.*?(?=^### )/m]
+    assert_match(/`signing = true` whose agent key is missing or expired is\s+refused \(exit 2\)/, headless)
+    assert_match(/signing_key_missing.*signing_key_expired/, headless)
+    assert_match(/It is never 75/, headless)
+    assert_match(/exits 127/, doc[/^### The image contract$.*?(?=^## )/m][/Signing needs `ssh-keygen`.*?\n\n/m])
+  end
+
   # The supervisor flags must say they only narrow, need no approval, and
   # where widening still goes.
   def test_headless_section_documents_the_narrowing_flags

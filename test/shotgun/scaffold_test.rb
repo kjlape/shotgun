@@ -16,6 +16,11 @@ class Shotgun::ScaffoldTest < Minitest::Test
     assert_equal "[\"#{Shotgun::Images::ENTRYPOINT}\"]", report[:entrypoint]
   end
 
+  def test_template_installs_openssh_keygen_like_the_default_image
+    assert_match(/apk add --no-cache.*?\bopenssh-keygen\b/m, Shotgun::Scaffold::TEMPLATE)
+    assert_match(/apk add --no-cache.*?\bopenssh-keygen\b/m, File.read(File.join(CONTAINER, "Containerfile")))
+  end
+
   def test_template_is_frozen_and_reproducible
     assert_predicate Shotgun::Scaffold::TEMPLATE, :frozen?
     assert_equal Shotgun::Scaffold::TEMPLATE, Shotgun::Scaffold::TEMPLATE.dup

@@ -23,6 +23,28 @@ class Shotgun::LaunchTest < Minitest::Test
     ], args
   end
 
+  def test_key_args_follow_the_agent_flags_before_the_workdir
+    l = launch
+    l.agent = Shotgun::Agent.fetch("claude")
+    l.state = "/state/s1"
+    l.key_args = Shotgun::KeyTransport::PodmanSecret.args("s1")
+    args = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(l) }
+    agent = Shotgun::Agent.args(l.agent)
+    state = Shotgun::StateBroker.args(l.state)
+    at = args.index("--secret")
+    assert_equal agent, args[at - agent.size, agent.size], "right after the agent's flags"
+    assert_equal l.key_args, args[at, 2]
+    assert_equal state, args[at + 2, state.size]
+    assert_operator at, :<, args.index("-w")
+  end
+
+  def test_nil_key_args_change_nothing
+    l = launch
+    l.key_args = nil
+    assert_equal Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(launch) },
+                 Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(l) }
+  end
+
   def test_extra_mounts_are_shared_label_binds_before_the_image
     l = launch
     l.extra_mounts = [["/home/kjlape/.bundle", "/home/dev/.bundle"]]

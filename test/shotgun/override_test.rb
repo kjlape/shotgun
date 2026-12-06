@@ -216,6 +216,33 @@ module Shotgun
       assert_equal ["repo", ["tmp/"]], Override.resolve("repo", granted)
     end
 
+    def test_signing_parses_as_a_boolean
+      in_tmp_repo do |dir|
+        assert_equal false, Override.load(dir).signing
+        File.write File.join(dir, ".pi-sandbox"), "git = true\nsigning = true\n"
+        assert_equal true, Override.load(dir).signing
+        ['signing = "yes"', "signing = 1"].each do |bad|
+          File.write File.join(dir, ".pi-sandbox"), "git = true\n#{bad}\n"
+          assert_match(/signing must be true or false/, assert_raises(Error) { Override.load(dir) }.message)
+        end
+      end
+    end
+
+    def test_signing_needs_git
+      error = assert_raises(Error) do
+        Override.resolve("repo", Override::Override.new(profile: nil, paths: [], git: false, signing: true))
+      end
+      assert_equal ".pi-sandbox: signing = true needs git mode (git = true or --git)", error.message
+      granted = Override::Override.new(profile: nil, paths: [], git: true, signing: true)
+      assert_equal ["repo", []], Override.resolve("repo", granted)
+    end
+
+    # D29: --git is the other source of git mode for signing
+    def test_signing_takes_git_mode_from_the_git_flag
+      asks = Override::Override.new(profile: nil, paths: [], git: false, signing: true)
+      assert_equal ["repo", []], Override.resolve("repo", asks, git_flag: true)
+    end
+
     def test_git_refusal_carries_a_reason
       error = assert_raises(Refused) { Override.resolve("compose", Override::Override.new(git: true)) }
       assert_equal({"refusal" => "git_needs_repo_profile", "profile" => "compose"}, error.fields)

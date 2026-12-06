@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-05 (agent commit signing cycle closed; master's supervisor narrowing flags merged in)
 
 ---
 
@@ -29,6 +29,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [bring your own CLI coding agent](pitches/byo-cli-coding-agent.md) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that cycle) | [slices/byo-cli-coding-agent/](slices/byo-cli-coding-agent/) |
 | [herdr state broker](pitches/herdr-state-broker.md) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that cycle) | [slices/herdr-state-broker/](slices/herdr-state-broker/) |
 | [unattended app readiness](enhancements/unattended-app-readiness-roadmap.md) (roadmap cycle) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that branch) | pitches [byo-cli-coding-agent](pitches/byo-cli-coding-agent.md) and [herdr-state-broker](pitches/herdr-state-broker.md); enhancements [workspace-secret-masking](enhancements/archive/workspace-secret-masking.md), [network-egress-policy](enhancements/archive/network-egress-policy.md), [machine-readable-session-lifecycle](enhancements/archive/machine-readable-session-lifecycle.md), [unattended-profile-restriction](enhancements/archive/unattended-profile-restriction.md), [resource-limits](enhancements/archive/resource-limits.md), [session-volume-cleanup](enhancements/archive/session-volume-cleanup.md); [docs/services.md](docs/services.md); acceptance test `test/shotgun/unattended_acceptance_integration_test.rb` |
+| [agent commit signing](pitches/agent-commit-signing.md) | ✅ completed 2026-12-05 on `cycle/agent-commit-signing` (lands with that branch) | [slices/agent-commit-signing/](slices/agent-commit-signing/) |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
@@ -57,6 +58,8 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 - Memory, CPU and pids limits on every sandbox by default; host flags set any value, `.pi-sandbox` `[limits]` only lowers
 - `shotgun clean` and `shotgun deliver --clean` remove ended sessions' volumes, records and leftovers
 - `shotgun scaffold` hints an app stack (a Rails app's Ruby base, native-gem deps, Chromium, Postgres and Redis) and the other agents; [docs/services.md](docs/services.md) covers running an app's services in the image versus with compose
+- `shotgun signing create|status|remove` manages a dedicated agent signing key in a protected store (`~/.local/share/shotgun/signing/`); `--expires` sets its lifetime and `remove` also sweeps ended sessions' leftover key copies
+- `.pi-sandbox` `signing = true` (git mode from `git = true` or `--git`, approval-gated even with `--git`, refused with exit 2 without a usable key) hands the session the agent key as a per-session Podman secret and SSH-signs agent commits as the agent identity; `shotgun deliver` reports each branch's signatures (all signed by the agent key, unsigned, or by another key) without running the host's gpg
 
 ---
 
@@ -79,7 +82,11 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 
 ## Open bugs (tracked in `bugs/`)
 
-- None.
+- [signing-key-expiry-not-rechecked-at-handover](bugs/signing-key-expiry-not-rechecked-at-handover.md) (low): a key that expires while the approval prompt waits is still handed to the session.
+- [signing-key-malformed-at-handover-exits-3](bugs/signing-key-malformed-at-handover-exits-3.md) (low): a malformed `key.json` at handover is a launch failure (exit 3), not a signing refusal (exit 2).
+- [signing-remove-without-key-skips-secret-sweep](bugs/signing-remove-without-key-skips-secret-sweep.md) (low): `signing remove` with no key leaves orphaned `shotgun-signing-*` copies until `clean --everywhere`.
+- [deliver-signatures-not-checked-hides-reason](bugs/deliver-signatures-not-checked-hides-reason.md) (low): `signatures not checked` doesn't say why. Left unfixed by choice this cycle.
+- [deliver-signature-check-has-no-cap-or-timeout](bugs/deliver-signature-check-has-no-cap-or-timeout.md) (low): signature verification has no cap or timeout. Left unfixed by choice this cycle.
 
 Fixed bugs are in `bugs/archive/`.
 
@@ -87,7 +94,6 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- [agent-commit-signing](pitches/agent-commit-signing.md): agent commits signed with a dedicated, Shotgun-managed SSH key (git mode only, no passphrase, no host paths or sockets)
 - [backend-seam](pitches/backend-seam.md): Podman becomes one backend behind a boundary (no behaviour change), chosen on the host with `--backend`/`--allow-backends`, each backend declaring its guarantees and refusing what it can't keep; bet alongside `spikes/bubblewrap-backend/`
 
 ---

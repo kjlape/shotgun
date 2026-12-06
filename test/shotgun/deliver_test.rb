@@ -5,6 +5,7 @@ require "fileutils"
 require "json"
 require "open3"
 require "tmpdir"
+require_relative "../signing_helper"
 
 # Real git repos in a tmpdir. A "session volume" is a plain directory holding
 # the agent's clone, reached through an injected mountpoint lookup, and read
@@ -553,10 +554,107 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal "evil ?]0;title? subject", items.first.subject
   end
 
+  def test_signature_label_wordings
+    label = ->(n, a, u, o) { Shotgun::Deliver.signature_label(n, {agent: a, unsigned: u, other: o}) }
+    assert_equal "3 commits, all signed by agent key", label.(3, 3, 0, 0)
+    assert_equal "1 commit, signed by agent key", label.(1, 1, 0, 0)
+    assert_equal "2 commits, 1 unsigned", label.(2, 1, 1, 0)
+    assert_equal "2 commits, none signed", label.(2, 0, 2, 0)
+    assert_equal "4 commits, 1 unsigned, 1 not signed by agent key", label.(4, 2, 1, 1)
+    assert_equal "1 commit, unsigned", label.(1, 0, 1, 0)
+    assert_equal "1 commit, not signed by agent key", label.(1, 0, 0, 1)
+    assert_equal "3 commits, none signed by agent key", label.(3, 0, 0, 3)
+    assert_equal "3 commits, 2 not signed by agent key", label.(3, 1, 0, 2)
+    assert_equal "1 commit", Shotgun::Deliver.signature_label(1, nil)
+    assert_equal "2 commits, signatures not checked", Shotgun::Deliver.signature_label(2, :unchecked)
+  end
+
+  def test_signatures_classify_against_the_records_key
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    home = File.join(@tmp, "home1")
+    other_home = File.join(@tmp, "home2")
+    key = SigningHelper.with_signing_key(home)
+    SigningHelper.with_signing_key(other_home)
+    signed(home, "a1")
+    signed(home, "a2")
+    commit(@host, "plain")
+    signed(other_home, "stranger")
+    signing = key.to_record
+    want = {agent: 2, unsigned: 1, other: 1}
+
+    assert_equal want, Shotgun::Deliver.signatures(@host, @base, rev(@host, "HEAD"), signing)
+    # the key has since been removed from the store: the record still decides
+    FileUtils.rm_rf(Shotgun::Signing.dir(home))
+    assert_equal want, Shotgun::Deliver.signatures(@host, @base, rev(@host, "HEAD"), signing)
+    # host config naming another allowed-signers file can't sway it
+    File.write(File.join(@tmp, "other-signers"), "")
+    gitconfig = File.join(@tmp, "gitconfig")
+    File.write(gitconfig, "[gpg \"ssh\"]\n\tallowedSignersFile = #{File.join(@tmp, "other-signers")}\n")
+    ENV["GIT_CONFIG_GLOBAL"], old = gitconfig, ENV["GIT_CONFIG_GLOBAL"]
+    begin
+      assert_equal want, Shotgun::Deliver.signatures(@host, @base, rev(@host, "HEAD"), signing)
+    ensure
+      ENV["GIT_CONFIG_GLOBAL"] = old
+    end
+  end
+
+  def test_pgp_armored_signatures_count_as_other_and_never_run_host_gpg
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    key = SigningHelper.with_signing_key(File.join(@tmp, "home1"))
+    marker = File.join(@tmp, "gpg-ran")
+    fake = File.join(@tmp, "fake-gpg")
+    File.write(fake, "#!/bin/sh\ntouch #{marker}\nexit 0\n")
+    File.chmod(0o755, fake)
+    gitconfig = File.join(@tmp, "gitconfig")
+    File.write(gitconfig, "[gpg]\n\tprogram = #{fake}\n[gpg \"x509\"]\n\tprogram = #{fake}\n")
+    armor = "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCAAdFiEEfake\n=abcd\n-----END PGP SIGNATURE-----"
+    tree = rev(@host, "HEAD^{tree}")
+    parent = rev(@host, "HEAD")
+    raw = "tree #{tree}\nparent #{parent}\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n" \
+          "gpgsig #{armor.lines.map(&:chomp).join("\n ")}\n\nforged\n"
+    sha = IO.popen(["git", "-C", @host, "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], "r+") { |io| io.write(raw); io.close_write; io.read.strip }
+    ENV["GIT_CONFIG_GLOBAL"], old = gitconfig, ENV["GIT_CONFIG_GLOBAL"]
+    begin
+      assert_equal({agent: 0, unsigned: 0, other: 1}, Shotgun::Deliver.signatures(@host, @base, sha, key.to_record))
+    ensure
+      ENV["GIT_CONFIG_GLOBAL"] = old
+    end
+    refute File.exist?(marker), "host gpg ran on an agent-written signature"
+  end
+
+  def test_signatures_are_unchecked_when_the_host_cannot_verify
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    key = SigningHelper.with_signing_key(File.join(@tmp, "home1"))
+    commit(@host, "plain")
+    assert_equal :unchecked, Shotgun::Deliver.signatures(@host, @base, rev(@host, "HEAD"), key.to_record, keygen: "/nonexistent")
+    assert_equal :unchecked, Shotgun::Deliver.signatures(@host, @base, "0" * 40, key.to_record)
+    assert_equal :unchecked, Shotgun::Deliver.signatures(@host, @base, rev(@host, "HEAD"), key.to_record.merge("public_key" => "x\ny"))
+  end
+
+  def test_prepare_and_delivered_record_carry_the_verdict
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    key = SigningHelper.with_signing_key(File.join(@tmp, "home1"))
+    s = session("20260927-110000-aaaa", commits: 1)
+    plain = session("20260927-100000-bbbb", commits: 1)
+    s[:record]["signing"] = key.to_record
+    items, = prepare([s[:record], plain[:record]])
+    signed_item, plain_item = items
+    assert_equal({agent: 0, unsigned: 1, other: 0}, signed_item.signatures)
+    assert_nil plain_item.signatures
+    assert_equal "    #{signed_item.branch}  1 commit, unsigned  \"agent 1\"", Shotgun::Deliver.line(signed_item, Shotgun::Deliver.width([signed_item]))
+    assert_equal({"agent" => 0, "unsigned" => 1, "other" => 0}, Shotgun::Deliver.delivered_record(signed_item)["signatures"])
+    refute Shotgun::Deliver.delivered_record(plain_item).key?("signatures")
+  end
+
   private
 
   # A clone of the host on shotgun/<id> at base with `commits` agent commits,
   # plus the host-side record that points at it.
+  def signed(home, message)
+    system(*GIT, "-C", @host, "-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(home)}",
+           "commit", "-q", "--allow-empty", "-S", "-m", message, exception: true)
+  end
+
   def session(id, commits:)
     clone = File.join(@tmp, "vol-#{id}")
     system("git", "clone", "-q", "--no-hardlinks", @host, clone, exception: true)

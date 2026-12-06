@@ -3,6 +3,33 @@ require "json"
 module Shotgun
   class Error < StandardError; end
 
+  # A signing launch with no usable agent key. Its own class so the CLI prints
+  # no usage line, tags the exit event, and gives headless callers a JSON reason
+  # (exit 2, never 75: no approval can create a key).
+  #   reason   "signing_key_missing" | "signing_key_expired" (at planning, or
+  #            missing again at the key handover) | "signing_key_changed"
+  #            (the store holds another key than the one planned; D26)
+  #   repo     real path of the repo
+  #   expires  the key's expiry date (ISO) when expired, else nil
+  class SigningRefused < Error
+    EXIT_CODE = 2
+
+    attr_reader :reason, :repo, :expires
+
+    def initialize(message, reason:, repo:, expires: nil)
+      super(message)
+      @reason = reason
+      @repo = repo
+      @expires = expires
+    end
+
+    # @return [String] one JSON object on one line, for a supervisor to parse
+    def to_json_line
+      JSON.generate({"headless" => "refused", "reason" => reason, "repo" => repo,
+                     **(expires ? {"expires" => expires} : {}), "exit_code" => EXIT_CODE})
+    end
+  end
+
   # A refusal a supervisor can tell from any other: exit 2 like every
   # refusal, plus a stable token (and its details) on the --events exit
   # record, so a runner can react without parsing the message.

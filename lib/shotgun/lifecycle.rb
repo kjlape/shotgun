@@ -109,7 +109,7 @@ class Shotgun::Lifecycle
   # @return [Hash]
   def self.launch_fields(plan, container:, pid: Process.pid)
     egress = plan.egress
-    {
+    fields = {
       "profile" => plan.profile,
       "detected_profile" => plan.detected_profile,
       "profile_source" => plan.profile_source,
@@ -131,6 +131,7 @@ class Shotgun::Lifecycle
       "masked_paths" => plan.masked,
       "mounts" => plan.mounts
     }
+    plan.signing ? fields.merge("signing" => plan.signing.to_record) : fields
   end
 
   # The bind mounts and volumes an argv gives the sandbox (every -v before

@@ -3,6 +3,8 @@ require_relative "session"
 require_relative "workspace_status"
 require "open3"
 require "shellwords"
+require "tempfile"
+require "tmpdir"
 
 # `shotgun deliver`: lands each ended git-mode session's commits in the host
 # repo as a new shotgun/<id> branch.
@@ -12,8 +14,8 @@ require "shellwords"
 # redirect host git to some other repo on the host: WorkspaceStatus reads it
 # through a disposable trusted git dir to hold back a session with
 # uncommitted work, and `git fetch <clone>/.git` copies its HEAD into a temporary ref.
-# Every later step (counting, subject, branch creation) reads only objects
-# already in the host repo.
+# Every later step (counting, subject, signature check, branch creation) reads
+# only objects already in the host repo.
 #
 # Rootless podman keeps volumes under volumes/<name>/, a 0700 dir owned by a
 # subordinate uid, so the host user can't even stat the clone. Only the
@@ -26,7 +28,9 @@ class Shotgun::Deliver
 
   # clone: the volume's mountpoint; sha: the fetched clone HEAD;
   # commits: base..sha count; subject: tip subject (control chars replaced)
-  Item = Struct.new(:record, :clone, :tmp_ref, :sha, :commits, :subject, keyword_init: true) do
+  # signatures: {agent:, unsigned:, other:} for a session that ran with
+  # signing, :unchecked when the host couldn't verify, nil otherwise
+  Item = Struct.new(:record, :clone, :tmp_ref, :sha, :commits, :subject, :signatures, keyword_init: true) do
     def branch = Shotgun::Session.branch(record["id"])
   end
 
@@ -167,6 +171,7 @@ class Shotgun::Deliver
         if existing && existing != sha
           raise Shotgun::Error, "#{item.branch} already exists at #{existing[0, 12]}; not moving it"
         end
+        item.signatures = signatures(repo_dir, record["base"], sha, record["signing"]) if record["signing"].is_a?(Hash)
         items << item
       rescue StandardError => e
         # not only Shotgun::Error: Integer() on odd git output or an Errno from
@@ -350,12 +355,12 @@ class Shotgun::Deliver
   # @param item [Item]  @param width [Integer] commit-label column width, so rows line up
   # @return [String] '    shotgun/<id>  3 commits  "subject"'
   def self.line(item, width = 0)
-    "    #{item.branch}  #{commit_label(item.commits).ljust(width)}  #{item.subject.inspect}"
+    "    #{item.branch}  #{signature_label(item.commits, item.signatures).ljust(width)}  #{item.subject.inspect}"
   end
 
   # @param items [Array<Item>]  @return [Integer] the width line should pad to
   def self.width(items)
-    items.map { |i| commit_label(i.commits).length }.max || 0
+    items.map { |i| signature_label(i.commits, i.signatures).length }.max || 0
   end
 
   # @param count [Integer] branches created  @param repo [String]  @return [String]
@@ -364,6 +369,93 @@ class Shotgun::Deliver
   end
 
   def self.commit_label(n) = "#{n} commit#{"s" unless n == 1}"
+
+  # Absolute path to a program that exits non-zero without output, for pinning
+  # git's gpg verifiers; no PATH lookup. A path that doesn't exist also fails.
+  def self.noop_program
+    %w[/usr/bin/false /bin/false].find { |p| File.file?(p) && File.executable?(p) } || "/nonexistent/shotgun-false"
+  end
+
+  # With the verifiers pinned to a no-op, a PGP or X.509 signature reads as
+  # "N" like an unsigned commit; the gpgsig header tells them apart.
+  def self.carries_signature?(repo_dir, hash)
+    raw, _err, status = Open3.capture3("git", "-C", repo_dir, "cat-file", "commit", hash)
+    status.success? && raw.split("\n\n", 2).first.to_s.match?(/^gpgsig(-sha256)? /)
+  end
+
+  # Verifies base..sha on the host, against the session record's own public
+  # key (so a later rotation or removal doesn't change the verdict). Reads
+  # only objects already in the host repo; never raises: a host that can't
+  # verify yields :unchecked and the delivery goes ahead.
+  # @param signing [Hash] the record's "signing"
+  # @return [Hash{Symbol=>Integer}, Symbol] {agent:, unsigned:, other:}, or :unchecked
+  def self.signatures(repo_dir, base, sha, signing, keygen: "ssh-keygen")
+    key = signing["public_key"]
+    fingerprint = signing["fingerprint"]
+    return :unchecked unless key.is_a?(String) && fingerprint.is_a?(String)
+    return :unchecked unless executable?(keygen)
+    return :unchecked if key.empty? || key.match?(/[[:cntrl:]]/) || fingerprint.match?(/[[:cntrl:]]/)
+
+    Tempfile.create("shotgun-signers", Dir.tmpdir) do |f|
+      f.chmod(0o600)
+      f.write("* #{key}\n")
+      f.flush
+      out, _err, status = Open3.capture3(
+        "git", "-C", repo_dir, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile=#{f.path}",
+        # git picks the verifier from the signature's armor, so an agent-written PGP or X.509 gpgsig would
+        # otherwise run the host's gpg/gpgsm on attacker bytes. Pin both to a no-op.
+        "-c", "gpg.program=#{noop_program}", "-c", "gpg.x509.program=#{noop_program}",
+        "-c", "gpg.ssh.program=#{keygen}", "log", "--no-show-signature", "--format=%H%x09%G?%x09%GF", "#{base}..#{sha}"
+      )
+      return :unchecked unless status.success?
+
+      counts = {agent: 0, unsigned: 0, other: 0}
+      out.each_line do |l|
+        hash, code, fp = l.chomp.split("\t", 3)
+        if code == "N" then counts[hash && carries_signature?(repo_dir, hash) ? :other : :unsigned] += 1
+        elsif code == "G" && fp == fingerprint then counts[:agent] += 1
+        else counts[:other] += 1
+        end
+      end
+      counts
+    end
+  rescue SystemCallError, IOError
+    :unchecked
+  end
+
+  # git reports a commit it can't verify as unsigned-or-bad without failing
+  # when the program is missing, so check for it up front.
+  def self.executable?(program)
+    Shotgun::Signing.runnable?(program)
+  end
+
+  # @param commits [Integer]  @param signatures [Hash, Symbol, nil]
+  # @return [String] "3 commits, all signed by agent key" and the like; nil
+  #   signatures is today's bare commit label
+  def self.signature_label(commits, signatures)
+    return commit_label(commits) if signatures.nil?
+    return "#{commit_label(commits)}, signatures not checked" if signatures == :unchecked
+
+    agent, unsigned, other = signatures.values_at(:agent, :unsigned, :other)
+    one = commits == 1
+    tail =
+      if agent == commits then one ? "signed by agent key" : "all signed by agent key"
+      elsif unsigned == commits then one ? "unsigned" : "none signed"
+      elsif other == commits then one ? "not signed by agent key" : "none signed by agent key"
+      else [("#{unsigned} unsigned" if unsigned.positive?), ("#{other} not signed by agent key" if other.positive?)].compact.join(", ")
+      end
+    "#{commit_label(commits)}, #{tail}"
+  end
+
+  # What deliver writes when a session's branch lands: Session.mark_delivered,
+  # plus the verdict counts when the item has one.
+  # @param item [Item]  @return [Hash]
+  def self.delivered_record(item)
+    record = Shotgun::Session.mark_delivered(item.record)
+    return record unless item.signatures.is_a?(Hash)
+
+    record.merge("signatures" => item.signatures.transform_keys(&:to_s))
+  end
 
   # The subject is agent-written; keep terminal control sequences out of the
   # user's terminal.
@@ -403,5 +495,5 @@ class Shotgun::Deliver
     out
   end
 
-  private_class_method :preflight, :commit_label, :shared_lookup_failure, :normalise_volume, :printable, :fetch, :ref_sha, :delete_ref, :git
+  private_class_method :preflight, :commit_label, :executable?, :shared_lookup_failure, :normalise_volume, :printable, :fetch, :ref_sha, :delete_ref, :git
 end

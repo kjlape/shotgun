@@ -90,6 +90,51 @@ class Shotgun::CleanTest < Minitest::Test
                   ["record", "d", "dry_run"]], summary(plan)[:actions]
   end
 
+  def test_an_ended_sessions_signing_key_copy_goes_before_its_record
+    secrets = {"k" => "shotgun-signing-k", "u" => "shotgun-signing-u"}
+    plan = Shotgun::Clean.plan([entry(record("k", delivered: true)), entry(record("u")), entry(record("x"))],
+                               all: false, volume_exists: ->(_) { true }, network_exists: ->(_) { false },
+                               secret_exists: ->(id) { secrets[id] })
+    assert_equal [["volume", "k", "delivered"], ["signing_secret", "k", "ended"], ["record", "k", "ended"],
+                  ["signing_secret", "u", "ended"]], summary(plan)[:actions]
+    assert_equal "shotgun-signing-k", plan.actions[1].target
+    assert_equal [["volume", "u", "undelivered"], ["volume", "x", "undelivered"]], summary(plan)[:kept],
+                 "the key copy goes even when the volume stays; x had none"
+  end
+
+  def test_a_held_sessions_signing_key_copy_is_kept
+    plan = Shotgun::Clean.plan(%w[running starting unknown].map { |st| entry(record(st), state: st) },
+                               all: true, volume_exists: ->(_) { true }, network_exists: ->(_) { false },
+                               secret_exists: ->(id) { "shotgun-signing-#{id}" })
+    assert_empty plan.actions
+  end
+
+  def test_orphan_secrets_are_the_ones_no_record_names
+    found = Shotgun::Clean.orphan_secrets({"b" => "shotgun-signing-b", "a" => "shotgun-signing-a"}, Set["a"])
+    assert_equal [["signing_secret", "shotgun-signing-b", "b", "orphan"]],
+                 found.map { |a| [a.kind, a.target, a.session_id, a.reason] }
+  end
+
+  def test_signing_key_copies_run_before_records_and_go_through_the_transport
+    assert_operator Shotgun::Clean::ORDER.index("signing_secret"), :<, Shotgun::Clean::ORDER.index("record")
+    assert_equal "1 signing key copy", Shotgun::Clean.describe([Shotgun::Clean::Action.new(kind: "signing_secret")])
+    podman = []
+    action = Shotgun::Clean::Action.new(kind: "signing_secret", target: "shotgun-signing-k", session_id: "k")
+    failed = Shotgun::Clean.execute([action], podman: ->(args) { podman << args; ["", true] },
+                                              runner: ->(_) { flunk }, inspect: ->(_) { flunk })
+    assert_equal 0, failed
+    assert_equal [%w[secret rm shotgun-signing-k]], podman
+    errors = []
+    Shotgun::Clean.execute([action], podman: ->(_) { ["Error: busy", false] }, runner: nil, inspect: nil) { |_a, e| errors << e }
+    assert_match(/podman secret rm shotgun-signing-k failed: Error: busy/, errors.first)
+  end
+
+  def test_listing_names_signing_key_copies
+    plan = Shotgun::Clean::Plan.new(actions: [Shotgun::Clean::Action.new(kind: "signing_secret", target: "shotgun-signing-k",
+                                                                          session_id: "k", reason: "orphan")], kept: [])
+    assert_equal ["", "signing key copies to remove: k"], Shotgun::Clean.listing(plan).drop(1)
+  end
+
   def test_orphan_state_dirs_and_dangling_index_links
     root = File.join(@tmp, "agent-state")
     FileUtils.mkdir_p(File.join(root, "known-1"))

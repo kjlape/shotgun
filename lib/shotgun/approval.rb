@@ -10,6 +10,7 @@ require "json"
 
 class Shotgun::Approval
   GIT_LINE = "git: host repo read-only at /host, agent commits in a private clone at /workspace"
+  SIGNING_LINE = "signing: hands the agent signing key to the session (readable inside it); commits signed as the agent identity"
 
   # What a repo's .pi-sandbox asks for beyond the auto-detected default.
   # .pi-sandbox sits in the writable /workspace, so the agent can edit it;
@@ -21,6 +22,9 @@ class Shotgun::Approval
   #   detected  the auto-detected profile, shown next to a pin
   #   paths     [[entry, host], ...] "~/..." entries and their resolved mounts
   #   git       whether .pi-sandbox grants the git capability (git = true)
+  #   signing   whether .pi-sandbox hands the agent signing key to the
+  #             session (signing = true); the key itself is not part of the
+  #             grant, so rotating it does not ask again
   #   containerfile  the build grant: {path:, digest:, text:} — the path as
   #             written in .pi-sandbox, the SHA-256 of the exact bytes, and
   #             the bytes. nil without a containerfile key. The file lives in
@@ -51,7 +55,7 @@ class Shotgun::Approval
   #             .pi-sandbox asks, so the record is the same with or without
   #             the flag and one approval serves both launches.
   Request = Struct.new(:repo, :profile, :detected, :paths, :git, :containerfile,
-                       :approved_containerfile, :unmask, :exposed, :egress, :agent,
+                       :approved_containerfile, :unmask, :exposed, :egress, :agent, :signing,
                        :profile_flag, :git_flag, keyword_init: true) do
     # "git" and "containerfile" go in only when granted: approved? compares
     # records exactly, so adding a key to every record would expire approvals
@@ -63,6 +67,7 @@ class Shotgun::Approval
     def to_record
       base = {"profile" => profile, "paths" => paths}
       base = base.merge("git" => true) if git
+      base = base.merge("signing" => true) if signing
       base = base.merge("unmask" => unmask) if unmask&.any?
       base = base.merge("egress" => egress) if egress&.any?
       base = base.merge("agent" => agent) if agent
@@ -84,6 +89,7 @@ class Shotgun::Approval
       [*containerfile_lines, "profile: #{pin}",
        *paths.map { |entry, host| "mount read/write: #{entry} → #{host}" },
        *([GIT_LINE] if git && !git_flag),
+       *([SIGNING_LINE] if signing),
        *unmask_lines,
        *(egress || []).map { |host| "egress allow beyond #{Shotgun::Egress::FLAG}: #{host}" },
        *(["agent: #{agent} (forwards read-only: #{Shotgun::Harness.vetted_labels(agent).join(", ")})"] if agent)]
@@ -171,6 +177,8 @@ class Shotgun::Approval
   #   .pi-sandbox adds beyond a host-side --egress
   # @param agent [String, nil] the agent .pi-sandbox picks, when it is not
   #   pi and no --agent flag overrides it
+  # @param signing [Boolean] Override#signing; a grant, so it always asks,
+  #   even when the host's --git supplied git mode (D29)
   # @param profile_flag [Boolean] `profile` is the host's --profile, which
   #   only narrows: it is never a reason to ask
   # @param git_flag [Boolean] the host's --git is on: a .pi-sandbox
@@ -180,16 +188,17 @@ class Shotgun::Approval
   # no approval names yet, launches headless.
   # @return [Request, nil] nil when there is nothing beyond the default
   def self.request(repo_dir, detected:, profile:, raw:, hosts:, git: false, containerfile: nil,
-                   unmask: [], exposed: [], egress: [], agent: nil, profile_flag: false, git_flag: false)
+                   unmask: [], exposed: [], egress: [], agent: nil, signing: false,
+                   profile_flag: false, git_flag: false)
     paths = raw.zip(hosts).select { |entry, _| entry.start_with?("~/") }
     pinned = profile != detected && !profile_flag
     return nil if !pinned && paths.empty? && !(git && !git_flag) && !containerfile && unmask.empty? &&
-                  egress.empty? && agent.nil?
+                  egress.empty? && agent.nil? && !signing
 
     repo = File.realpath(repo_dir)
     Request.new(repo: repo, profile: profile, detected: detected, paths: paths, git: git,
                 containerfile: containerfile, unmask: unmask, exposed: exposed, egress: egress, agent: agent,
-                profile_flag: profile_flag, git_flag: git_flag,
+                signing: signing, profile_flag: profile_flag, git_flag: git_flag,
                 approved_containerfile: containerfile && previous_grant(repo, containerfile[:digest]))
   end
 
