@@ -57,11 +57,13 @@ module Shotgun
     # --allow-profiles <p,q> refuses a launch whose resolved profile is not
     # listed (Profile.allowed). Repeatable: every occurrence is kept and they
     # intersect, so a later flag can only narrow, never widen.
-    LIST_FLAGS = {"--allow-profiles" => :allow_profiles}.freeze
+    # --allow-backends <b,…> does the same for the backend (Backend.allowed,
+    # Backend.restrict!).
+    LIST_FLAGS = {"--allow-profiles" => :allow_profiles, "--allow-backends" => :allow_backends}.freeze
     # backend: nil means Backend::DEFAULT, resolved in launch_command
     FLAG_DEFAULTS = {yolo: false, headless: false, egress: false, git: false, agent: nil, session_id: nil,
                      events: nil, allow_profiles: [], memory: nil, cpus: nil, pids_limit: nil,
-                     profile: nil, backend: nil}.freeze
+                     profile: nil, backend: nil, allow_backends: []}.freeze
 
     # Drops the leading launch flags (BOOLEAN_FLAGS, VALUE_FLAGS,
     # LIST_FLAGS), in any order. Flags go before the repo; everything after
@@ -126,6 +128,8 @@ module Shotgun
       begin
         # an unknown name is refused like --profile bogus (exit 2)
         backend = Shotgun::Backend.fetch!(opts[:backend] || Shotgun::Backend::DEFAULT)
+        # a supervisor's --allow-backends, before the engine is even asked
+        Shotgun::Backend.restrict!(backend, Shotgun::Backend.allowed(opts[:allow_backends]))
         # before planning: a host without the engine fails before any prompt,
         # build or record (D17). A dry run never asks the engine, as before.
         Shotgun::Backend.available!(backend) unless ENV["SHOTGUN_NO_LAUNCH"]
@@ -139,7 +143,8 @@ module Shotgun
                                                           "pids" => opts[:pids_limit]}.compact,
                                                  backend: backend)
       rescue Shotgun::Refused => e
-        # a supervisor's restriction (--allow-profiles), a widening --profile,
+        # a supervisor's restriction (--allow-profiles, --allow-backends), a
+        # guarantee the backend lacks, a widening --profile,
         # git mode off the repo profile: the exit event names it, so the
         # supervisor can tell it from any other refusal
         usage_error(e.message)
@@ -1181,7 +1186,7 @@ module Shotgun
     # never drift apart.
     LAUNCH_FLAGS = "[--yolo|--headless] [--egress] [--git] [--profile <name>] [--agent <name>] [--session-id <id>] " \
                    "[--events <path>] [--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>] " \
-                   "[--backend <name>]"
+                   "[--backend <name>] [--allow-backends <b,…>]"
     USAGE = "shotgun #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
             "shotgun run #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun deliver [<repo>] [--clean] | " \
             "shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | " \
@@ -1204,6 +1209,7 @@ module Shotgun
       puts "  --session-id <id>         name the session (letters, digits, - and _; refused if taken)"
       puts "  --events <path>           append JSON lines about the session (launch, started, state, exit) to path"
       puts "  --allow-profiles <p,…>    refuse the launch unless its profile is one of these (#{Shotgun::PROFILES.join(", ")}); only restricts"
+      puts "  --allow-backends <b,…>    refuse the launch unless its backend is one of these (#{Shotgun::Backend.registry.keys.join(", ")}); only restricts"
       puts "  --backend <name>          the sandbox backend (default: #{Shotgun::Backend::DEFAULT}; available: #{Shotgun::Backend.registry.keys.join(", ")}); the host's choice, never .pi-sandbox's"
       puts "  --memory/--cpus/--pids-limit <v>  the sandbox's resource limits (default: half the host's memory, 3/4 of its CPUs, 4096 pids; max lifts one)"
       puts "  sessions [<repo>] [--json]  list sessions and their state"
