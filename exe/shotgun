@@ -1056,10 +1056,10 @@ module Shotgun
       else
         rows = entries.map do |e|
           ending = e["exit"] && [e["exit"]["reason"], e["exit"]["exit_code"]].compact.join(" ")
-          [e["id"], e["state"], e["git"] == false ? "-" : "git", e["profile"] || "-", e["agent"] || "-",
-           ending || "-", e["started"], e["repo"]]
+          [e["id"], e["state"], e["git"] == false ? "-" : "git", e["profile"] || "-",
+           Shotgun::Backend.name_of(e), e["agent"] || "-", ending || "-", e["started"], e["repo"]]
         end
-        rows.unshift(%w[ID STATE MODE PROFILE AGENT EXIT STARTED REPO])
+        rows.unshift(%w[ID STATE MODE PROFILE BACKEND AGENT EXIT STARTED REPO])
         widths = rows.transpose.map { |col| col.map { |c| c.to_s.size }.max }
         rows.each { |row| puts row.each_with_index.map { |c, i| i == row.size - 1 ? c : c.to_s.ljust(widths[i]) }.join("  ") }
       end
@@ -1079,8 +1079,13 @@ module Shotgun
     # writes the exit record, marked launcher_gone (with the container id it
     # stopped, if any) so clean never takes it for a session no agent ran
     # in. The session volume stays, as after any exit, for deliver.
+    # Everything goes through the backend the session was started on, never
+    # the current default; when that backend can't run here, nothing is
+    # touched (D9): exit 2, or 3 when it's a backend this Shotgun has but
+    # whose engine is missing, as stop gave for a missing podman before (D23).
     # @return [Integer] 0 (stopped, requested, or already ended), 2 unknown or invalid
-    #   id, 3 podman failure
+    #   id or a backend this Shotgun doesn't have, 3 podman failure or engine
+    #   missing
     def self.stop(argv, mode)
       return usage_error("#{mode} takes one session id") unless argv.size == 1
 
@@ -1095,8 +1100,15 @@ module Shotgun
         warn "shotgun: no session #{id}"
         return Shotgun::Lifecycle::EXIT_REFUSED
       end
+      begin
+        backend = Shotgun::Backend.for_session!(record)
+      rescue Shotgun::Backend::Unavailable => e
+        warn "shotgun: #{e.message}"
+        known = Shotgun::Backend.registry.key?(Shotgun::Backend.name_of(record))
+        return known ? Shotgun::Lifecycle::EXIT_LAUNCH_FAILED : Shotgun::Lifecycle::EXIT_REFUSED
+      end
       lc = Shotgun::Lifecycle
-      containers = lc.containers(id)
+      containers = backend.live_handles(id)
       if containers.empty? && lc.read_exit(dir, id)
         puts "session #{id} already ended"
         return 0
@@ -1108,11 +1120,11 @@ module Shotgun
         # a launcher still starting may be about to create the container;
         # an exit record ([], truthy) ends the wait too
         containers = wait_for(lc::LAUNCHER_WAIT) do
-          found = lc.containers(id)
+          found = backend.live_handles(id)
           found unless found.empty? && !lc.read_exit(dir, id)
         end || []
       end
-      lc.signal(id, containers, mode)
+      backend.signal(id, containers, mode)
       ended = wait_for(lc::LAUNCHER_WAIT) { lc.read_exit(dir, id) } if launcher
       # a launcher still alive will clean up and write the real exit record
       # itself (first writer wins), so stop must not do either under it
@@ -1125,7 +1137,7 @@ module Shotgun
         return 0
       end
       unless ended
-        cleanup_session(record)
+        cleanup_session(record, backend)
         lc.write_exit(dir, id, lc.exit_record(code: nil, reason: mode == "kill" ? "killed" : "stopped",
                                               message: "ended by shotgun #{mode}; the launcher was gone",
                                               container_id: containers.first, launcher_gone: true))
@@ -1137,25 +1149,22 @@ module Shotgun
       Shotgun::Lifecycle::EXIT_LAUNCH_FAILED
     end
 
-    # What a launcher's exit removes, for when the launcher is gone: the
-    # signing key copy, the egress proxy and network (the container ran with
-    # --rm) and the agent-state dir. Idempotent: a session that had no key
+    # What a launcher's exit removes, for when the launcher is gone: what
+    # the backend left (on podman the signing key copy, the egress proxy and
+    # network) and the agent-state dir. Idempotent: a session that had no key
     # copy (or no egress) just has nothing to remove.
-    def self.cleanup_session(record)
-      # teardown never raises (KeyTransport's contract); a backend that
-      # breaks that fails loudly here
-      Shotgun::KeyTransport::DEFAULT.teardown(record["id"]).each { |line| warn line }
-      # a SIGKILLed launcher leaves its agent-state dir behind
+    # @param record [Hash]  @param backend [Module] the session's backend
+    def self.cleanup_session(record, backend)
+      # the backend never raises here (KeyTransport's and Egress.stop's
+      # contract); one that breaks that fails loudly
+      backend.cleanup_after_lost_launcher(record).each { |line| warn line }
+      # a SIGKILLed launcher leaves its agent-state dir behind; it's
+      # Shotgun's own host path, not the backend's
       begin
         FileUtils.rm_rf(Shotgun::Paths.state_dir_path(record["id"]))
       rescue Shotgun::Error
         nil
       end
-      network = record.dig("egress", "network")
-      return unless network
-
-      proxy = Shotgun::Egress::Proxy.new(network: network, container: network)
-      Shotgun::Egress.stop(proxy).each { |line| warn line }
     end
 
     # Polls the block every 0.1s for up to seconds.
