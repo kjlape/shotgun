@@ -59,7 +59,7 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 - `shotgun clean` and `shotgun deliver --clean` remove ended sessions' volumes, records and leftovers
 - `shotgun scaffold` hints an app stack (a Rails app's Ruby base, native-gem deps, Chromium, Postgres and Redis) and the other agents; [docs/services.md](docs/services.md) covers running an app's services in the image versus with compose
 - `shotgun signing create|status|remove` manages a dedicated agent signing key in a protected store (`~/.local/share/shotgun/signing/`); `--expires` sets its lifetime and `remove` also sweeps ended sessions' leftover key copies
-- `.pi-sandbox` `signing = true` (git mode, approval-gated, refused with exit 2 without a usable key) hands the session the agent key as a per-session Podman secret and SSH-signs agent commits as the agent identity; `shotgun deliver` reports each branch's signatures (all signed by the agent key, unsigned, or by another key) without running the host's gpg
+- `.pi-sandbox` `signing = true` (git mode from `git = true` or `--git`, approval-gated even with `--git`, refused with exit 2 without a usable key) hands the session the agent key as a per-session Podman secret and SSH-signs agent commits as the agent identity; `shotgun deliver` reports each branch's signatures (all signed by the agent key, unsigned, or by another key) without running the host's gpg
 
 ---
 

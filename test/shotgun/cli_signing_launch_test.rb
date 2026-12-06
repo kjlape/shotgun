@@ -247,7 +247,42 @@ module Shotgun
       pi_sandbox("signing = true\n")
       _, err, st = run_cli("--yolo", @repo, "sh")
       assert_equal 2, st.exitstatus
-      assert_match(/signing = true needs git = true/, err)
+      assert_match(/^shotgun: \.pi-sandbox: signing = true needs git mode \(git = true or --git\)$/, err)
+    end
+
+    # D29: the host's --git supplies the git mode signing needs
+    def test_git_flag_supplies_git_mode_for_signing
+      need_keygen
+      key = SigningHelper.with_signing_key(@home)
+      pi_sandbox("signing = true\n")
+      out, err, st = run_cli("--yolo", "--git", @repo, "sh")
+      assert_equal 0, st.exitstatus, err
+      lines = out.lines.map(&:chomp)
+      assert_includes lines, "git mode: on (--git)"
+      at = lines.index { |l| l.start_with?("private clone:") }
+      refute_nil at, out
+      assert_equal "signing: #{key.summary(Date.today)}", lines[at + 1]
+    end
+
+    # D29: --git grants git mode only; signing still needs its own approval
+    def test_git_flag_headless_with_signing_unapproved_exits_75
+      need_keygen
+      SigningHelper.with_signing_key(@home)
+      pi_sandbox("signing = true\n")
+      _, err, st = run_cli("--git", "--headless", @repo, "sh")
+      assert_equal 75, st.exitstatus, err
+      json = JSON.parse(err.lines.reverse.find { |l| l.start_with?("{") })
+      assert_equal "approval_required", json["headless"]
+      assert(json["requests"].any? { |l| l.include?("signing") }, json["requests"].inspect)
+      refute_includes json["requests"], Approval::GIT_LINE
+    end
+
+    # D29: a missing key is refused before approval, also when --git gives git mode
+    def test_git_flag_headless_missing_key_is_2_not_75
+      pi_sandbox("signing = true\n")
+      _, err, st = run_cli("--git", "--headless", @repo, "sh")
+      assert_equal 2, st.exitstatus, err
+      assert_equal "signing_key_missing", JSON.parse(err.lines.reverse.find { |l| l.start_with?("{") })["reason"]
     end
   end
 end

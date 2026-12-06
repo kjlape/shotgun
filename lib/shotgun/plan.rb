@@ -96,7 +96,8 @@ class Shotgun::Plan
   # what runs: pi keeps the launch's args (or the image's CMD) untouched;
   # another agent's default command, or the args, run behind Agent.command's
   # wrapper (binary check, setup), inside git mode's setup when git = true.
-  # With signing = true (git mode only; Override.resolve refuses the rest)
+  # With signing = true (git mode from git = true or --git; Override.resolve
+  # refuses the rest)
   # the agent key (Signing.load) must exist and be unexpired, checked before
   # Approval.request so a headless launch gets exit 2, never 75. The clone
   # commits as the key's identity, not the host's (author and committer), and

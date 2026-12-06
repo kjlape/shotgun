@@ -232,9 +232,15 @@ module Shotgun
       error = assert_raises(Error) do
         Override.resolve("repo", Override::Override.new(profile: nil, paths: [], git: false, signing: true))
       end
-      assert_equal ".pi-sandbox: signing = true needs git = true", error.message
+      assert_equal ".pi-sandbox: signing = true needs git mode (git = true or --git)", error.message
       granted = Override::Override.new(profile: nil, paths: [], git: true, signing: true)
       assert_equal ["repo", []], Override.resolve("repo", granted)
+    end
+
+    # D29: --git is the other source of git mode for signing
+    def test_signing_takes_git_mode_from_the_git_flag
+      asks = Override::Override.new(profile: nil, paths: [], git: false, signing: true)
+      assert_equal ["repo", []], Override.resolve("repo", asks, git_flag: true)
     end
 
     def test_git_refusal_carries_a_reason

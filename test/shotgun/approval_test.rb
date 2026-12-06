@@ -121,6 +121,15 @@ class Shotgun::ApprovalTest < Minitest::Test
     refute Shotgun::Approval.approved?(signing_request, @store)
   end
 
+  # D29: --git covers git mode, never the signing grant
+  def test_git_flag_does_not_cover_signing
+    asks = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                     git: false, signing: true, git_flag: true)
+    refute_nil asks
+    assert_equal ["profile: repo (detected)", Shotgun::Approval::SIGNING_LINE], asks.lines
+    assert_equal({"profile" => "repo", "paths" => [], "signing" => true}, asks.to_record)
+  end
+
   def test_nothing_to_approve_passes_silently
     assert_equal "", check(nil, input: StringIO.new)
   end

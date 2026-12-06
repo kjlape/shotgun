@@ -9,8 +9,8 @@ class Shotgun::Override
   # git: the granted git capability (slice agent-git-commits): the host repo is
   #   bound read-only and the agent commits in a private per-session clone
   # signing: the granted agent-signing-key capability (slice agent-commit-signing):
-  #   hands the session the agent key so its commits are signed; needs git = true
-  #   (Override.resolve); granted by the approval prompt
+  #   hands the session the agent key so its commits are signed; needs git mode
+  #   (git = true or the host's --git; Override.resolve, D29); granted by the approval prompt
   # image: a named container image to run instead of the default; not gated
   #   behind an approval prompt (the Containerfile key is the gated one)
   # containerfile: a repo-relative Containerfile to build the image from
@@ -125,8 +125,10 @@ class Shotgun::Override
                                  refusal: "git_needs_repo_profile", details: {"profile" => profile})
     end
 
-    if override.signing && !override.git
-      raise Shotgun::Error, "#{FILENAME}: signing = true needs git = true"
+    # signing needs git mode from either source (D29); --git supplies git
+    # mode only, never the signing approval, which Approval.request still asks
+    if override.signing && !override.git && !git_flag
+      raise Shotgun::Error, "#{FILENAME}: signing = true needs git mode (git = true or --git)"
     end
 
     [profile, override.paths || []]

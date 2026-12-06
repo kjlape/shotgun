@@ -204,8 +204,10 @@ Create the key once with `shotgun signing create --name NAME --email EMAIL
 deletes it (remove it from your forge too), including a store whose
 `key.json` is malformed, and also removes the podman copies of ended sessions
 that a killed launcher left behind (sessions still running keep theirs).
-Rotating is `remove`, then `create`. `signing = true` without `git = true` is refused, and it needs
-your one-time approval like any other grant (see [Overrides and
+Rotating is `remove`, then `create`. `signing = true` needs git mode, from
+`git = true` or the host's `--git` flag; with neither it is refused (exit 2).
+`--git` supplies git mode only: signing still needs your one-time approval
+like any other grant (see [Overrides and
 approval](#overrides-and-approval)).
 
 - **What is handed in.** The agent's private key, as a file at
@@ -792,8 +794,9 @@ beyond the built-in list (see [Network egress](#network-egress)), an
 the prompt shows as `signing: hands the agent signing key to the session
 (readable inside it); commits signed as the agent identity`. The approval
 covers handing over the key, not one particular key: rotating it does not
-ask again. `signing = true` needs `git = true`; without it the
-`.pi-sandbox` is refused. Shotgun prints the exact request and asks `[y/N]`. A yes is
+ask again. `signing = true` needs git mode (`git = true` or the host's
+`--git`); without either the `.pi-sandbox` is refused. `--git` never
+approves signing. Shotgun prints the exact request and asks `[y/N]`. A yes is
 saved in `~/.config/shotgun/approvals.json`, keyed by the repo and the exact
 request (resolved profile plus each path and where it resolves), so the next
 launch doesn't ask. If anything in the request changes, including the detected
@@ -875,8 +878,8 @@ if a terminal is attached, and never defaults to yes:
   cover everything the worktree's `.pi-sandbox` asks for (`git = true`, a
   narrowing `profile` pin), the headless launch needs no approval. Anything
   else it asks for (`~/` paths, `unmask`, egress hosts beyond `--egress`, an
-  `agent` without `--agent`, a `containerfile`) still needs an earlier yes
-  for that path, so it exits 75. An approval saved at a wider profile still
+  `agent` without `--agent`, a `containerfile`, `signing = true`)
+  still needs an earlier yes for that path, so it exits 75. An approval saved at a wider profile still
   covers the same request at the narrower profile `--profile` picks. The
   summary shows `profile: repo (--profile; detected: compose)` and `git
   mode: on (--git)`; the session record and the `launch` event carry
