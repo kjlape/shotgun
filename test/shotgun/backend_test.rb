@@ -30,6 +30,12 @@ class Shotgun::BackendTest < Minitest::Test
     assert_equal "x", Backend.name_of({"backend" => {"name" => "x"}})
   end
 
+  def test_name_of_reads_a_malformed_backend_as_podman
+    ["bwrap", ["bwrap"], 1, {"name" => 1}, {"name" => ["bwrap"]}, {}].each do |backend|
+      assert_equal "podman", Backend.name_of({"backend" => backend}), backend.inspect
+    end
+  end
+
   def test_for_session_refuses_a_backend_this_shotgun_does_not_have
     record = {"id" => "s1", "backend" => {"name" => "bwrap"}}
     error = assert_raises(Backend::Unavailable) { Backend.for_session!(record) }
