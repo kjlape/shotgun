@@ -225,6 +225,10 @@ class Shotgun::Session
       # a record from before the index: the id stays taken through it
       FileUtils.rm_f(index)
       false
+    rescue StandardError
+      # no record was written: don't leave the id claimed by a dangling link
+      FileUtils.rm_f(index)
+      raise
     ensure
       FileUtils.rm_f(tmp)
     end
