@@ -228,7 +228,6 @@ class Shotgun::Plan
                                        "#{Shotgun::Session.branch(session_id)} exists in #{abs}"
       end
       git_mount = Shotgun::GitDir.mount(abs, root: "/host")
-      git_mount &&= [*git_mount, "ro,z"]
       git_guards = []
       base = Shotgun::GitDir.head(abs)
       # a signing clone commits as the agent identity, author and committer
@@ -251,37 +250,30 @@ class Shotgun::Plan
 
     mask_source = Shotgun::Paths.mask_source if masks.masked.any? { |entry| !entry.dir }
 
-    launch = RepoLaunch.new(
-      repo_dir: abs,
-      state_volume: Shotgun::Slug.state_volume(abs),
-      image: override.image || built_image,
-      command: command,
-      extra_mounts: [*mounts, *([git_mount] if git_mount), *git_guards, *forward.mounts],
-      workspace_volume: session&.fetch("volume"),
-      labels: {Shotgun::Session::LABEL => id},
+    sandbox = Shotgun::Sandbox::Spec.new(
+      session_id: id,
+      workspace: Shotgun::Sandbox::Workspace.new(repo: abs, git: !session.nil?, handle: session&.fetch("volume")),
+      agent_state_repo: abs,
+      binds: Shotgun::Sandbox.binds(mounts: mounts, git_mount: git_mount, guards: git_guards,
+                                    forward: forward.mounts, git: !session.nil?),
       masks: masks.masked,
       mask_source: mask_source,
       egress: policy,
       agent: spec,
-      state: (Shotgun::Paths.state_dir_path(id) if state),
+      state_dir: (Shotgun::Paths.state_dir_path(id) if state),
       limits: resources,
-      key_args: (transport.args(id) if signing_key)
+      signing: !signing_key.nil?,
+      nested_engine: Shotgun::Profile::GRANTS.fetch(profile).include?(:nested_engine),
+      gui: Shotgun::Profile::GRANTS.fetch(profile).include?(:wayland),
+      command: command,
+      image: override.image || built_image
     )
 
-    argv, extra_summary =
-      case profile
-      when "repo"
-        [Shotgun::Launch.podman_args(launch), []]
-      when "compose"
-        [Shotgun::ComposeLaunch.compose_args(launch), ["nested engine: podman (in-sandbox)"]]
-      when "gui"
-        [Shotgun::GUILaunch.gui_args(GUILaunch.new(repo_launch: launch, wayland_display: nil, xdg_runtime_dir: nil, allow_x11: false)),
-         ["wayland socket: #{ENV.fetch("WAYLAND_DISPLAY", "?")} (gui is weaker by design — see docs)"]]
-      when "gui-compose"
-        [Shotgun::ComposeLaunch.gui_compose_args(GUILaunch.new(repo_launch: launch, wayland_display: nil, xdg_runtime_dir: nil, allow_x11: false)),
-         ["wayland socket: #{ENV.fetch("WAYLAND_DISPLAY", "?")} (gui is weaker by design — see docs)",
-          "nested engine: podman (in-sandbox)"]]
-      end
+    argv = backend.render(sandbox)
+    extra_summary = [
+      *(["wayland socket: #{ENV.fetch("WAYLAND_DISPLAY", "?")} (gui is weaker by design — see docs)"] if sandbox.gui),
+      *backend.engine_summary_lines(sandbox)
+    ]
 
     image_line =
       if override.image
@@ -318,7 +310,7 @@ class Shotgun::Plan
       *Shotgun::Egress.summary_lines(policy),
       *(["agent status reports: on (write-only: working, blocked or idle, this session only)"] if state),
       Shotgun::Limits.summary_line(resources),
-      "agent state: #{launch.state_volume}",
+      backend.state_summary_line(sandbox),
       "approvals: off",
       "launching agent…"
     ]
@@ -328,8 +320,7 @@ class Shotgun::Plan
              image: image, containerfile: containerfile, repo_dir: abs,
              profile_change: profile_change, egress: policy, agent: spec,
              masked: masks.masked.map { |e| e.dir ? "#{e.rel}/" : e.rel },
-             mounts: Shotgun::Lifecycle.mounts(argv, image: image || Shotgun::Launch::DEFAULT_IMAGE,
-                                                     source: mask_source),
+             mounts: backend.mounts_report(sandbox, argv),
              session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles, limits: resources,
              signing: signing_key, detected_profile: detected, profile_source: profile_source, git_source: git_source,
              backend: backend)
