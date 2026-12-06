@@ -89,12 +89,15 @@ class Shotgun::Clean
   #                      a dry run, a git session whose volume is gone or
   #                      removed here
   # @param entry [Entry]  @param all [Boolean] --all
+  # @param workspace [#call] record → its git-mode workspace (a volume
+  #   name) or nil: the session's backend's workspace_handle, so clean
+  #   reaches the workspace only through the backend (D11)
   # @param volume_exists [#call] volume name → Boolean
   # @param network_exists [#call] network name → Boolean
   # @param state_dir [String, nil] the session's agent-state dir when it exists
   # @param secret_exists [#call] session id → the key copy's handle, or nil
   # @return [Plan]
-  def self.session_plan(entry, all:, volume_exists:, network_exists:, state_dir: nil,
+  def self.session_plan(entry, all:, workspace:, volume_exists:, network_exists:, state_dir: nil,
                         secret_exists: ->(_id) { nil })
     record = entry.record
     id = record["id"]
@@ -106,7 +109,7 @@ class Shotgun::Clean
 
     actions = []
     kept = []
-    volume = record["volume"] if record["git"] != false && record["volume"].is_a?(String)
+    volume = workspace.call(record)
     if volume && volume_exists.call(volume)
       reason =
         if record["delivered"] then "delivered"
@@ -130,11 +133,13 @@ class Shotgun::Clean
   # @param entries [Array<Entry>]  @param state_dir [#call] id → existing
   #   agent-state dir or nil
   # @param secret_exists [#call] id → the key copy's handle, or nil
+  # @param workspace [#call] see session_plan
   # @return [Plan] every session's plan, in entries' order
-  def self.plan(entries, all:, volume_exists:, network_exists:, state_dir: ->(_id) { nil },
+  def self.plan(entries, all:, workspace:, volume_exists:, network_exists:, state_dir: ->(_id) { nil },
                 secret_exists: ->(_id) { nil })
     entries.map do |entry|
-      session_plan(entry, all: all, volume_exists: volume_exists, network_exists: network_exists,
+      session_plan(entry, all: all, workspace: workspace, volume_exists: volume_exists,
+                          network_exists: network_exists,
                           state_dir: state_dir.call(entry.record["id"]), secret_exists: secret_exists)
     end.reduce(EMPTY, :+)
   end

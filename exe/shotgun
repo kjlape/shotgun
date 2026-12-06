@@ -925,6 +925,7 @@ module Shotgun
       plan = entries.group_by { |e| backends.fetch(e.record["id"]) }.map do |backend, group|
         Shotgun::Clean.plan(
           group, all: opts[:all],
+                 workspace: backend.method(:workspace_handle),
                  secret_exists: ->(id) { secrets[id] },
                  volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = backend.workspace_exists?(v) } },
                  network_exists: ->(n) { networks.fetch(n) { networks[n] = backend.network_exists?(n) } },
