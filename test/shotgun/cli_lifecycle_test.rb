@@ -214,7 +214,7 @@ module Shotgun
       out, err, status = Open3.capture3(env, exe, "sessions")
       assert_equal 0, status.exitstatus, err
       assert_match(/\AID +STATE +MODE +PROFILE +BACKEND +AGENT +EXIT +STARTED +REPO$/, out)
-      assert_match(/^live +running +- +repo +pi /, out)
+      assert_match(/^live +running +- +repo +podman +pi /, out)
       assert_match(/^done +ended .* agent_exited 0 /, out)
       assert_match(/^elsewhere .*#{Regexp.escape(other)}$/, out)
 

@@ -25,6 +25,11 @@ module Shotgun
       failing = ->(_args) { ["boom", false] }
       error = assert_raises(Shotgun::Error) { Podman.live_handles("s1", podman: failing) }
       assert_match(/podman ps failed: boom/, error.message)
+      refute_kind_of Backend::Unavailable, error
+
+      missing = ->(_args) { ["podman is not installed", false] }
+      error = assert_raises(Backend::Unavailable) { Podman.live_handles("s1", podman: missing) }
+      assert_equal "podman is not installed", error.message
     end
 
     def test_signal_stops_or_kills_the_handles

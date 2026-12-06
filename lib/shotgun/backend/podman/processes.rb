@@ -23,12 +23,23 @@ module Shotgun::Backend::Podman
     raise Shotgun::Error, "podman is not installed"
   end
 
-  # The session's containers, found by their label.
+  # Lifecycle.podman's output when the podman binary isn't there
+  NOT_INSTALLED = "podman is not installed"
+
+  # The session's containers, found by their label. Also how stop learns
+  # podman is missing: no `podman --version` probe first, so the commands
+  # stop runs stay what they were (D14).
   # @param id [String] the session  @param podman [#call] args → [out, ok]
   # @return [Array<String>] container ids
-  # @raise [Shotgun::Error] when podman ps fails
+  # @raise [Shotgun::Backend::Unavailable] when podman isn't installed
+  #   (message: the reason alone)
+  # @raise [Shotgun::Error] when podman ps fails otherwise
   def self.live_handles(id, podman: Shotgun::Lifecycle.method(:podman))
     Shotgun::Lifecycle.containers(id, podman: podman)
+  rescue Shotgun::Error => e
+    raise Shotgun::Backend::Unavailable, NOT_INSTALLED if e.message.end_with?(": #{NOT_INSTALLED}")
+
+    raise
   end
 
   # podman stop (SIGTERM, then SIGKILL after Runner::STOP_TIMEOUT) or podman

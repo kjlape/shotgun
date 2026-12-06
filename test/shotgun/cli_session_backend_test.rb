@@ -145,6 +145,7 @@ module Shotgun
       assert_includes log, "rm -f --time 0 #{network}"
       assert_includes log, "network rm -f #{network}"
       assert_equal true, Lifecycle.read_exit(dir, "pd-1")["launcher_gone"]
+      refute(log.any? { |l| l.include?("--version") }, "stop never probes the engine (D14)")
     end
 
     private

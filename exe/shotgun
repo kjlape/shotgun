@@ -1100,15 +1100,22 @@ module Shotgun
         warn "shotgun: no session #{id}"
         return Shotgun::Lifecycle::EXIT_REFUSED
       end
-      begin
-        backend = Shotgun::Backend.for_session!(record)
-      rescue Shotgun::Backend::Unavailable => e
-        warn "shotgun: #{e.message}"
-        known = Shotgun::Backend.registry.key?(Shotgun::Backend.name_of(record))
-        return known ? Shotgun::Lifecycle::EXIT_LAUNCH_FAILED : Shotgun::Lifecycle::EXIT_REFUSED
+      # by name only: probing the engine first would add a podman call
+      # (D14); a missing engine shows on the first real one, a read
+      name = Shotgun::Backend.name_of(record)
+      unavailable = "session #{id} was started on backend #{name}, which is not available"
+      backend = Shotgun::Backend.registry[name]
+      unless backend
+        warn "shotgun: #{unavailable}: this shotgun has no backend named #{name}"
+        return Shotgun::Lifecycle::EXIT_REFUSED
       end
       lc = Shotgun::Lifecycle
-      containers = backend.live_handles(id)
+      begin
+        containers = backend.live_handles(id)
+      rescue Shotgun::Backend::Unavailable => e
+        warn "shotgun: #{unavailable}: #{e.message}"
+        return Shotgun::Lifecycle::EXIT_LAUNCH_FAILED
+      end
       if containers.empty? && lc.read_exit(dir, id)
         puts "session #{id} already ended"
         return 0
