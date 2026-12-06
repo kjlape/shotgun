@@ -31,6 +31,11 @@ module Shotgun
         define_singleton_method(:guarantees) { kept }
         define_singleton_method(:key_transport) { Backend::Podman.key_transport }
         define_singleton_method(:label) { "stub" }
+        # Plan.for renders and summarizes through the backend; the stub
+        # borrows podman's rendering and keeps only its reduced guarantees.
+        %i[render engine_summary_lines state_summary_line mounts_report].each do |name|
+          define_singleton_method(name) { |*args| Backend::Podman.public_send(name, *args) }
+        end
       end
     end
 
