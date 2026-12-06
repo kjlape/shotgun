@@ -1,0 +1,46 @@
+$ env SHOTGUN_NO_LAUNCH=1 /home/kjlape/.local/worktrees/github.com/kjlape/shotgun/spike-bubblewrap-backend/spikes/bubblewrap-backend/probe/shotgun.sh --yolo --session-id rt2 /var/tmp/bwrap-spike-kjlape/repos/git
+git mode: on (.pi-sandbox)
+read-only: /var/tmp/bwrap-spike-kjlape/repos/git → /host
+private clone: session rt2 → /workspace (branch shotgun/rt2)
+forwarding (read-only): ~/.pi/agent/auth.json
+agent status reports: on (write-only: working, blocked or idle, this session only)
+
+record: volume=shotgun-git-c04184-rt2 branch=shotgun/rt2 base=c1e9ea4b9571
+
+$ fake /home/kjlape/.local/worktrees/github.com/kjlape/shotgun/spike-bubblewrap-backend/spikes/bubblewrap-backend/probe/materialize.sh private /var/tmp/bwrap-spike-kjlape/repos/git rt2 /var/tmp/bwrap-spike-kjlape/sessions/rt2
+reflink: yes (btrfs)
+seeded: reflink clone of every top-level entry (ignored paths included)
+verify: path lists match the parent
+## shotgun/rt2
+tree: /var/tmp/bwrap-spike-kjlape/sessions/rt2/tree
+
+$ bwrap-argv.sh git --workspace /var/tmp/bwrap-spike-kjlape/sessions/rt2/tree --sessiongit /var/tmp/bwrap-spike-kjlape/sessions/rt2/.git -- <agent script>
+in sandbox: dev at /workspace, HOME=/home/dev
+## shotgun/rt2
+node_modules seeded: leftpad
+identity: Spike Probe <spike@example.invalid>
+cannot write /host/README.md
+cannot write /host/.git/config
+cannot write /host/.git/refs/heads/main
+8eb6102 agent: add answer.js
+c1e9ea4 initial commit
+
+$ shotgun deliver /var/tmp/bwrap-spike-kjlape/repos/git   # real CLI path, podman touchpoints swapped (deliver-driver.rb)
+spike: mountpoint(shotgun-git-c04184-rt2) -> /var/tmp/bwrap-spike-kjlape/sessions/rt2
+shotgun: warning: session rt2 has uncommitted changes; held back, not delivered.
+shotgun:   workspace: /var/tmp/bwrap-spike-kjlape/sessions/rt2
+shotgun:   to look at it: podman unshare ls -lAb -- /var/tmp/bwrap-spike-kjlape/sessions/rt2
+shotgun: held-back sessions keep their storage; rerun shotgun deliver after you resolve them.
+exit 2
+
+$ git -C /var/tmp/bwrap-spike-kjlape/repos/git branch -v
+* main        c1e9ea4 initial commit
+  shotgun/rt1 6538916 agent: add answer.js
+
+$ git -C /var/tmp/bwrap-spike-kjlape/repos/git log --oneline -2 shotgun/rt2
+fatal: ambiguous argument 'shotgun/rt2': unknown revision or path not in the working tree.
+Use '--' to separate paths from revisions, like this:
+'git <command> [<revision>...] -- [<file>...]'
+
+$ Deliver.check_clone(/var/tmp/bwrap-spike-kjlape/sessions/rt2/tree)
+/var/tmp/bwrap-spike-kjlape/sessions/rt2/tree/.git is not a directory; refusing to fetch from it

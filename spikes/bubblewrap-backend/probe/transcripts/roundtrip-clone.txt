@@ -1,0 +1,46 @@
+$ env SHOTGUN_NO_LAUNCH=1 /home/kjlape/.local/worktrees/github.com/kjlape/shotgun/spike-bubblewrap-backend/spikes/bubblewrap-backend/probe/shotgun.sh --yolo --session-id rt1 /var/tmp/bwrap-spike-kjlape/repos/git
+shotgun: would run: podman run --rm -i --userns\=keep-id:uid\=65535,gid\=65535 -v /var/tmp/bwrap-spike-kjlape/repos/git:/host:ro,z -v shotgun-git-c04184-rt1:/workspace --label shotgun.session\=rt1 -v shotgun-git-c04184:/home/dev/.pi -v /var/tmp/bwrap-spike-kjlape/home/.pi/agent/auth.json:/home/dev/.pi/agent/auth.json:ro -v /var/tmp/bwrap-spike-kjlape/home/.local/state/shotgun/agent-state/rt1:/opt/shotgun/state:ro,z -e SHOTGUN_STATE\=/opt/shotgun/state/shotgun-state --memory 61g --memory-swap 61g --cpus 24 --pids-limit 4096 -w /workspace localhost/shotgun-agent:latest sh -c set\ -e'
+1 completed session awaiting delivery — run `shotgun deliver`
+git mode: on (.pi-sandbox)
+read-only: /var/tmp/bwrap-spike-kjlape/repos/git → /host
+private clone: session rt1 → /workspace (branch shotgun/rt1)
+forwarding (read-only): ~/.pi/agent/auth.json
+agent status reports: on (write-only: working, blocked or idle, this session only)
+
+record: volume=shotgun-git-c04184-rt1 branch=shotgun/rt1 base=c1e9ea4b9571
+
+$ fake /home/kjlape/.local/worktrees/github.com/kjlape/shotgun/spike-bubblewrap-backend/spikes/bubblewrap-backend/probe/materialize.sh clone /var/tmp/bwrap-spike-kjlape/repos/git rt1 /var/tmp/bwrap-spike-kjlape/sessions/rt1
+reflink: yes (btrfs)
+seeded: reflink clone of every top-level entry (ignored paths included)
+verify: path lists match the parent
+## shotgun/rt1
+tree: /var/tmp/bwrap-spike-kjlape/sessions/rt1
+
+$ bwrap-argv.sh git --workspace /var/tmp/bwrap-spike-kjlape/sessions/rt1  -- <agent script>
+in sandbox: dev at /workspace, HOME=/home/dev
+## shotgun/rt1
+node_modules seeded: leftpad
+identity: Spike Probe <spike@example.invalid>
+cannot write /host/README.md
+cannot write /host/.git/config
+cannot write /host/.git/refs/heads/main
+6538916 agent: add answer.js
+c1e9ea4 initial commit
+
+$ shotgun deliver /var/tmp/bwrap-spike-kjlape/repos/git   # real CLI path, podman touchpoints swapped (deliver-driver.rb)
+spike: mountpoint(shotgun-git-c04184-rt1) -> /var/tmp/bwrap-spike-kjlape/sessions/rt1
+spike: mountpoint(shotgun-git-c04184-probe-git) -> nil (gone)
+→ delivering agent work from 1 completed session:
+    shotgun/rt1  1 commit  "agent: add answer.js"
+  delivered 1 branch to /var/tmp/bwrap-spike-kjlape/repos/git
+exit 0
+
+$ git -C /var/tmp/bwrap-spike-kjlape/repos/git branch -v
+* main        c1e9ea4 initial commit
+  shotgun/rt1 6538916 agent: add answer.js
+
+$ git -C /var/tmp/bwrap-spike-kjlape/repos/git log --oneline -2 shotgun/rt1
+6538916 agent: add answer.js
+c1e9ea4 initial commit
+
+$ git -C /var/tmp/bwrap-spike-kjlape/repos/git status --short

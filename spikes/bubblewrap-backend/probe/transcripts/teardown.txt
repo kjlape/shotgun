@@ -1,0 +1,4 @@
+net=pasta: launcher 4104704, sandboxed sleep: 4104728 
+net=pasta: after SIGKILL of the launcher, sandboxed sleep left: 4104728 
+net=none: launcher 4104991, sandboxed sleep: 4105000 
+net=none: after SIGKILL of the launcher, sandboxed sleep left: none

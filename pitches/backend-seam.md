@@ -67,7 +67,7 @@ shotgun: backend podman is not available: podman is not installed
 
 ### Every backend states its guarantees, and Shotgun refuses what a backend can't keep
 
-Each backend declares which of Shotgun's guarantees it keeps: repo-only write access, read-only host repo in git mode, secret masking, the egress allowlist, resource limits, UID remapping, the sandbox image contract, the nested engine for compose, and the GUI socket. Before anything launches, Shotgun checks that the resolved profile and settings only need guarantees the backend keeps. Otherwise it refuses with exit 2 and names the missing guarantee:
+Each backend declares which of Shotgun's guarantees it keeps: repo-only write access, read-only host repo in git mode, secret masking, the egress allowlist, resource limits, UID remapping, the sandbox image contract, the nested engine for compose, the GUI socket, no host environment (the sandbox starts from an empty environment plus what Shotgun sets), process, network and keyring isolation (no reach into the host's network namespace, kernel keyring or processes), and signing key delivery (the agent's signing key arrives only as a transient read-only copy, never as a host path). The last three are guarantees Podman keeps without saying so; the bubblewrap spike showed a backend can silently miss them (`spikes/bubblewrap-backend/findings.md`). Before anything launches, Shotgun checks that the resolved profile and settings only need guarantees the backend keeps. Otherwise it refuses with exit 2 and names the missing guarantee:
 
 ```
 shotgun: profile compose needs a nested container engine, which backend bwrap does not provide
@@ -82,7 +82,8 @@ $ shotgun backends
 podman   available   rootless 5.4
   keeps: repo-only writes, read-only host repo (git mode), secret masking,
          egress allowlist, resource limits, uid remap, image contract,
-         nested engine (compose), gui socket
+         nested engine (compose), gui socket, no host env,
+         process/network/keyring isolation, signing key delivery
 ```
 
 `docs/profiles.md` restates its guarantees per backend, with one column now (Podman). Adding a backend means filling in its column honestly.

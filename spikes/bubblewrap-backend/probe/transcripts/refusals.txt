@@ -1,0 +1,24 @@
+
+$ .pi-sandbox: paths = ["~/.ssh"]
+shotgun: paths: refusing to whitelist a protected path ("~/.ssh" reaches ~/.ssh)
+exit 2
+
+$ .pi-sandbox: paths = ["~/.config"]
+shotgun: paths: refusing to whitelist a protected path ("~/.config" reaches ~/.config/gh)
+exit 2
+
+$ .pi-sandbox: paths = ["~/.local/state/shotgun"]
+shotgun: paths: refusing to whitelist a protected path ("~/.local/state/shotgun" reaches ~/.local/state/shotgun)
+exit 2
+
+$ .pi-sandbox: paths = ["/run/user/1000"]
+shotgun: paths: "/run/user/1000": absolute paths are not allowed; use a repo-relative path or "~/.<dir>"
+exit 2
+
+$ .pi-sandbox: paths = ["../git"]
+shotgun: paths: "../git" escapes the repo
+exit 2
+
+$ .pi-sandbox: paths = ["~/projects"]
+shotgun: paths: "~/projects" must be under a dot-directory of home (like "~/.bundle")
+exit 2
