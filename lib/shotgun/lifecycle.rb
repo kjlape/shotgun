@@ -129,7 +129,10 @@ class Shotgun::Lifecycle
       "limits" => Shotgun::Limits.to_h(plan.limits),
       "masked" => plan.masked.size,
       "masked_paths" => plan.masked,
-      "mounts" => plan.mounts
+      "mounts" => plan.mounts,
+      # the backend that started it, which stop/deliver/clean go back
+      # through; the podman keys above stay as they are (D7)
+      "backend" => plan.backend.record(sandbox: container, workspace: plan.session&.fetch("volume"))
     }
     plan.signing ? fields.merge("signing" => plan.signing.to_record) : fields
   end
