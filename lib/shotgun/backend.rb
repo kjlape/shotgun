@@ -61,8 +61,8 @@ module Shotgun::Backend
     end
   end
 
-  # Checked before planning, so a host without the engine fails before any
-  # prompt, build or record (D17).
+  # Checked after planning and before approval, so a host without the engine
+  # fails before any prompt, build or record (D17) but after every usage error.
   # @param backend [Module]
   # @return [Module] the backend
   # @raise [Unavailable] when it can't run here
@@ -104,11 +104,15 @@ module Shotgun::Backend
 
   # The backend a session was started on. Records from before backends
   # existed have no "backend" object and ran on podman (D8); they are never
-  # rewritten.
+  # rewritten. Records are agent-adjacent JSON on disk: only a "backend"
+  # object with a string name counts, anything else reads as the default
+  # (like Session.reid's guard) instead of raising.
   # @param record [Hash] a session record
   # @return [String]
   def self.name_of(record)
-    record.dig("backend", "name") || DEFAULT
+    backend = record["backend"]
+    name = backend["name"] if backend.is_a?(Hash)
+    name.is_a?(String) ? name : DEFAULT
   end
 
   # The backend that must stop, deliver or clean a session: the one that

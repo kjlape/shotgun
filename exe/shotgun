@@ -131,9 +131,6 @@ module Shotgun
         backend = Shotgun::Backend.fetch!(opts[:backend] || Shotgun::Backend::DEFAULT)
         # a supervisor's --allow-backends, before the engine is even asked
         Shotgun::Backend.restrict!(backend, Shotgun::Backend.allowed(opts[:allow_backends]))
-        # before planning: a host without the engine fails before any prompt,
-        # build or record (D17). A dry run never asks the engine, as before.
-        Shotgun::Backend.available!(backend) unless ENV["SHOTGUN_NO_LAUNCH"]
         allowed = Shotgun::Profile.allowed(opts[:allow_profiles])
         plan = Shotgun::Plan.for(repo_dir, args, egress: opts[:egress], agent: opts[:agent],
                                                  session_id: opts[:session_id],
@@ -143,6 +140,11 @@ module Shotgun
                                                  limits: {"memory" => opts[:memory], "cpus" => opts[:cpus],
                                                           "pids" => opts[:pids_limit]}.compact,
                                                  backend: backend)
+        # after planning, whose checks never prompt, build or record, so a
+        # usage error still exits 2 as it always did; before approval, so a
+        # host without the engine fails before any prompt, build or record
+        # (D17). A dry run never asks the engine, as before.
+        Shotgun::Backend.available!(backend) unless ENV["SHOTGUN_NO_LAUNCH"]
       rescue Shotgun::Refused => e
         # a supervisor's restriction (--allow-profiles, --allow-backends), a
         # guarantee the backend lacks, a widening --profile,
@@ -923,6 +925,7 @@ module Shotgun
       plan = entries.group_by { |e| backends.fetch(e.record["id"]) }.map do |backend, group|
         Shotgun::Clean.plan(
           group, all: opts[:all],
+                 workspace: backend.method(:workspace_handle),
                  secret_exists: ->(id) { secrets[id] },
                  volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = backend.workspace_exists?(v) } },
                  network_exists: ->(n) { networks.fetch(n) { networks[n] = backend.network_exists?(n) } },

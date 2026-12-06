@@ -21,7 +21,11 @@ module Shotgun::Backend::Podman
   def self.workspace_handle(record)
     return nil if record["git"] == false
 
-    handle = record.dig("backend", "workspace") || record["volume"]
+    # only a "backend" object's string handle counts (like Session.reid's
+    # guard); anything else falls back to the pre-backends volume
+    backend = record["backend"]
+    handle = backend["workspace"] if backend.is_a?(Hash)
+    handle = record["volume"] unless handle.is_a?(String)
     handle.is_a?(String) ? handle : nil
   end
 

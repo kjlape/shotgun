@@ -16,6 +16,14 @@ module Shotgun
       assert_equal "shotgun-old-x", P.workspace_handle(record.merge("backend" => {"name" => "podman", "workspace" => nil}))
     end
 
+    def test_workspace_handle_falls_back_to_the_volume_for_a_malformed_backend
+      record = {"id" => "x", "git" => true, "volume" => "shotgun-old-x"}
+      ["podman", ["podman"], 1, {"workspace" => 1}, {"workspace" => ["v"]}].each do |backend|
+        assert_equal "shotgun-old-x", P.workspace_handle(record.merge("backend" => backend)), backend.inspect
+      end
+      assert_nil P.workspace_handle({"id" => "x", "git" => true, "backend" => "podman"})
+    end
+
     def test_workspace_handle_is_nil_outside_git_mode
       assert_nil P.workspace_handle({"id" => "x", "git" => false})
       assert_nil P.workspace_handle({"id" => "x", "git" => false, "volume" => "shotgun-v",
