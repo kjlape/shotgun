@@ -19,7 +19,11 @@ Override.load            parse ./.pi-sandbox (TOML: profile, paths, git,
                          image, containerfile, mask, unmask, [egress], agent,
                          [limits], signing)
 Profile.detect           RepoFacts → "repo" | "compose" | "gui" | "gui-compose"
-Override.resolve         a pinned profile wins over detection
+Profile.narrowing!       --profile: refuse one that gains a grant over the
+                         detected profile (Refused "profile_widening", exit 2)
+Override.resolve         --profile wins over a pinned profile, which wins
+                         over detection; git mode (git = true or --git) off
+                         the repo profile is refused ("git_needs_repo_profile")
 Profile.restrict!        --allow-profiles: refuse a resolved profile outside
                          the supervisor's set (Profile::NotAllowed, exit 2)
 Paths.expand_and_validate  vet .pi-sandbox paths (repo-relative or ~/.dotdir only)
@@ -36,7 +40,8 @@ Egress.resolve           the egress allowlist (--egress wins over [egress]),
 Limits.resolve           memory/CPU/pids limits: --memory/--cpus/--pids-limit
                          win, .pi-sandbox [limits] only lowers (capped), else
                          host-sized defaults (Limits.host)
-Approval.request         what .pi-sandbox asks for beyond detection (or nil;
+Approval.request         what .pi-sandbox asks for beyond detection and the
+                         host's --git/--profile (or nil;
                          `unmask` patterns and, under --egress, [egress]
                          hosts beyond the built-in list are part of it, and
                          a .pi-sandbox agent other than pi without --agent,
@@ -52,7 +57,7 @@ Agent.command            pi: args untouched; others: default command or args
 Paths.mask_source        the vetted empty file overlays bind (only when a
                          file is masked)
 GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
-  (git = true: GitDir.mount under /host, read-only; no guards;
+  (git = true or --git: GitDir.mount under /host, read-only; no guards;
    Session.new_record, GitDir.head/identity, Session.setup_command;
    with signing the key's name/email replace GitDir.identity and
    setup_command gets signing: {key_path: KeyTransport::DEFAULT.key_path(id)};
@@ -154,11 +159,11 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 
 | File | Responsibility | Edit when… |
 |---|---|---|
-| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver` (and `--clean`), `clean` (scopes, consent, `--json`), `scaffold`, `signing` (`create`/`status`/`remove`), `sessions`, `stop`, `kill`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), `--agent`, `--session-id`, `--events`, `--allow-profiles`, `--memory`/`--cpus`/`--pids-limit`, exit codes (the agent's own, or 2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
+| `exe/shotgun` | CLI dispatch: `detect`, `run`, `deliver` (and `--clean`), `clean` (scopes, consent, `--json`), `scaffold`, `signing` (`create`/`status`/`remove`), `sessions`, `stop`, `kill`, `--help`, default launch, `--yolo`, `--headless`, `--egress` (and the proxy's start/stop around the launch), `--agent`, `--git`, `--profile`, `--session-id`, `--events`, `--allow-profiles`, `--memory`/`--cpus`/`--pids-limit`, exit codes (the agent's own, or 2 usage/refusal/failed delivery, 3 launch failure, 75 headless launch needs approval) | adding flags or subcommands |
 | `lib/shotgun.rb` | require list | adding a module |
 | `lib/shotgun/plan.rb` | pipeline orchestration and summary text | adding a pipeline step or summary line |
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
-| `lib/shotgun/profile.rb` | `PROFILES`, `RepoFacts`, the facts → profile mapping, `GRANTS` (what makes a profile change "wider"), `allowed`/`restrict!` (`--allow-profiles`) | adding a profile |
+| `lib/shotgun/profile.rb` | `PROFILES`, `RepoFacts`, the facts → profile mapping, `GRANTS` (what makes a profile change "wider"), `allowed`/`restrict!` (`--allow-profiles`), `narrowing!` (`--profile`) | adding a profile |
 | `lib/shotgun/override.rb` | `.pi-sandbox` parsing and validation | adding an override key |
 | `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS`, `mask_source` (the empty overlay file's checks), `state_dir` (the agent-state dir's checks, never holding herdr's socket) | changing anything a mount can reach |
 | `lib/shotgun/mask.rb` | secret masking: `DEFAULTS`/`DEFAULT_EXCEPTIONS`, pattern matching, the launch-time walk (`resolve`), overlay argv (`args`: read-only empty-file bind, read-only tmpfs for dirs) and summary lines | changing what counts as a secret or how it is covered |
@@ -220,12 +225,12 @@ Tests pin argv shape, so check flag ordering when you change these.
 - Every path, including forwarded config and symlink targets, is checked with `Paths.home_exposure` and `Paths.protected_hit`.
 - UID 65535 has to match in three places: `Launch::AGENT_UID`, `ComposeLaunch::DEV_UID`, and the Containerfile — derived via `Images::UID`/`Images::GID` (which the scaffold also builds from). The comment block in `compose_launch.rb` explains why.
 - Headless launch (`--headless`) only ever aborts: `Approval.check(headless: true)` raises `ApprovalRequired` (exit 75, JSON reason on stderr) for anything that would prompt, never asks, and rejects `--yolo`.
-- Narrow-only remote control: anything a supervisor can ask of a running sandbox only reduces capability (stop, kill, drop to a less capable profile, turn on the egress allowlist with `--egress`, refuse profiles with `--allow-profiles`). No supported input adds paths, pins a more capable profile, enables git mode, or turns off approvals. Widening stays a local `[y/N]` on the host.
+- Narrow-only remote control: anything a supervisor can ask of a running sandbox only reduces capability (stop, kill, drop to a less capable profile with `--profile`, turn on git mode with `--git`, turn on the egress allowlist with `--egress`, refuse profiles with `--allow-profiles`). No supported input adds paths, pins a more capable profile than detection (`Profile.narrowing!` refuses it), or turns off approvals. Widening stays a local `[y/N]` on the host.
 - `.pi-sandbox` stays request-only: the agent can edit it, never grant. `deliver` stays human-initiated: no headless variant lands work on the host repo.
 - Anything a supervisor ships through the read-only config forward (hooks, extensions, skills) is not agent-editable but still advisory, since it runs inside the jail. Never forward credentials or host sockets this way.
 - The agent signing key enters a session only through `KeyTransport`: a transient per-session copy (today a podman secret on a tmpfs at `/run/secrets/shotgun-signing-<id>`), made after approval and claim, removed however the session ends, by `shotgun stop` when the launcher is gone, and by `shotgun clean`. Never through argv, the environment, a host path the sandbox can see, `/workspace`, `/home/dev` or the `.pi` volume; Shotgun's store (`~/.local/share/shotgun`) is a `PROTECTED_DIRS` entry. No host `ssh-agent`/`gpg-agent` socket and none of the user's keys, ever. A new backend implements the transport contract; it doesn't change `Plan`, the CLI or `Clean`.
 - Agent credentials enter only as `Harness`'s named files, read-only, for the chosen agent only. The agents' host dirs (`~/.pi`, `~/.claude`, `~/.claude.json`, `~/.codex`) are `PROTECTED_DIRS`, so no `.pi-sandbox` path mounts them; no credential goes through the environment or argv. Choosing an agent from `.pi-sandbox` is an approval-gated grant; `--agent` is the host's own choice.
-- Errors are raised as `Shotgun::Error` (`lib/shotgun/error.rb`). The CLI prints them as `shotgun: <msg>`.
+- Errors are raised as `Shotgun::Error` (`lib/shotgun/error.rb`). The CLI prints them as `shotgun: <msg>`. A `Shotgun::Refused` (exit 2) also puts its `refusal` token and details on the `exit` event; a `Shotgun::SigningRefused` (exit 2, never 75) puts its `reason` there and, under `--headless`, a JSON line on stderr.
 
 ## Other docs
 

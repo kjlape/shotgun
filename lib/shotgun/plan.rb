@@ -31,9 +31,15 @@ require_relative "error"
 # allowed_profiles: --allow-profiles' set (Profile.allowed), nil when the
 #   caller gave none; the resolved profile is in it (Plan.for refuses
 #   otherwise)
+# detected_profile: what detection said, before any pin
+# profile_source: who chose `profile`: "--profile", ".pi-sandbox" or
+#   "detected"
+# git_source: who turned git mode on: "--git" (it wins when both ask) or
+#   ".pi-sandbox"; nil outside git mode
 Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image, :containerfile,
                   :repo_dir, :profile_change, :egress, :agent, :masked, :mounts, :session_id_given,
-                  :state, :allowed_profiles, :limits, :signing, keyword_init: true)
+                  :state, :allowed_profiles, :limits, :signing, :detected_profile, :profile_source, :git_source,
+                  keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
@@ -90,7 +96,8 @@ class Shotgun::Plan
   # what runs: pi keeps the launch's args (or the image's CMD) untouched;
   # another agent's default command, or the args, run behind Agent.command's
   # wrapper (binary check, setup), inside git mode's setup when git = true.
-  # With signing = true (git mode only; Override.resolve refuses the rest)
+  # With signing = true (git mode from git = true or --git; Override.resolve
+  # refuses the rest)
   # the agent key (Signing.load) must exist and be unexpired, checked before
   # Approval.request so a headless launch gets exit 2, never 75. The clone
   # commits as the key's identity, not the host's (author and committer), and
@@ -111,9 +118,20 @@ class Shotgun::Plan
   # @param session_id [String, nil] --session-id's value; nil: generated
   # @param state [Boolean] turn the agent-state channel on
   # @param allow_profiles [Array<String>, nil] a supervisor's
-  #   --allow-profiles (Profile.allowed); the resolved profile, detected or
-  #   pinned by .pi-sandbox, must be in it, checked right after resolution so
-  #   nothing is asked, approved or mounted for a refused launch
+  #   --allow-profiles (Profile.allowed); the resolved profile, detected,
+  #   pinned by .pi-sandbox or by --profile, must be in it, checked right
+  #   after resolution so nothing is asked, approved or mounted for a
+  #   refused launch
+  # @param profile_flag [String, nil] a supervisor's --profile: wins over a
+  #   .pi-sandbox pin, refused unless it narrows the detected profile
+  #   (Profile.narrowing!); needs no approval. A narrowing it causes is not
+  #   recorded as the repo's launched profile (an interactive launch later
+  #   isn't asked about widening back), a widening against the recorded one
+  #   still asks.
+  # @param git_flag [Boolean] a supervisor's --git: git mode from the host,
+  #   which only narrows (the checkout read-only, the agent in a private
+  #   clone), so it needs no approval and covers a .pi-sandbox git = true;
+  #   refused off the repo profile like git = true
   # Resource limits (Limits.resolve) are on for every launch: the host's
   # flags win, .pi-sandbox [limits] can only lower the host-sized defaults
   # (a higher value is capped and the summary says so), so they need no
@@ -132,8 +150,11 @@ class Shotgun::Plan
   #   also when the repo still has its shotgun/<id> branch)
   # @raise [Shotgun::Profile::NotAllowed] when the resolved profile is outside
   #   allow_profiles
+  # @raise [Shotgun::Refused] when --profile would widen, or git mode is
+  #   asked for off the repo profile
   def self.for(repo_dir, args, egress: false, agent: nil, session_id: nil, state: false,
-               allow_profiles: nil, limits: {}, host: nil, running: -> { Shotgun::Session.running_ids })
+               allow_profiles: nil, limits: {}, host: nil, profile_flag: nil, git_flag: false,
+               running: -> { Shotgun::Session.running_ids })
     Shotgun::Agent.fetch(agent) if agent # a bad flag fails before anything is read
     if session_id
       Shotgun::Session.validate_id!(session_id)
@@ -144,8 +165,18 @@ class Shotgun::Plan
     Shotgun::Paths.validate_repo(repo_dir)
     override = Shotgun::Override.load(repo_dir)
     detected = Shotgun::Profile.detect(facts)
-    profile, raw_paths = Shotgun::Override.resolve(detected, override)
-    Shotgun::Profile.restrict!(profile, allow_profiles, why: profile_origin(profile, detected, override, facts))
+    Shotgun::Profile.narrowing!(profile_flag, detected) if profile_flag
+    profile, raw_paths = Shotgun::Override.resolve(detected, override, profile_flag: profile_flag, git_flag: git_flag)
+    Shotgun::Profile.restrict!(profile, allow_profiles,
+                               why: profile_origin(profile, detected, override, facts, profile_flag))
+    profile_source = if profile_flag then Shotgun::Profile::FLAG
+                     elsif override.profile then Shotgun::Override::FILENAME
+                     else "detected"
+                     end
+    git = git_flag || override.git
+    git_source = if git_flag then "--git"
+                 elsif override.git then Shotgun::Override::FILENAME
+                 end
     extra_paths = Shotgun::Paths.expand_and_validate(repo_dir, raw_paths)
     abs = File.expand_path(repo_dir)
     # before Approval.request: no approval can create a key, so headless exits 2, not 75
@@ -168,13 +199,16 @@ class Shotgun::Plan
                                                   containerfile: containerfile,
                                                   unmask: override.unmask || [], exposed: masks.exposed,
                                                   egress: policy.grants, agent: agent_grant,
-                                                  signing: override.signing)
+                                                  signing: override.signing,
+                                                  profile_flag: !profile_flag.nil?, git_flag: git_flag)
     profile_change = Shotgun::Approval.profile_change(repo_dir, profile: profile, facts: facts)
+    # a supervisor's narrowing is this launch's, not the repo's new baseline
+    profile_change = nil if profile_flag && profile_change && !profile_change.wider?
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
     forward = Shotgun::Harness.forwarding(spec.name)
     agent_command = Shotgun::Agent.command(spec, args, state: state,
                                                        default_image: override.image.nil? && containerfile.nil?)
-    if override.git
+    if git
       if session_id && Shotgun::Session.branch_taken?(abs, session_id)
         raise Shotgun::Session::Taken, "session id #{session_id} is already in use: branch " \
                                        "#{Shotgun::Session.branch(session_id)} exists in #{abs}"
@@ -244,13 +278,14 @@ class Shotgun::Plan
 
     pending, held_back = Shotgun::Session.pending_counts(Shotgun::Session.dir(abs), running: running)
     summary = [
-      "detected profile: #{profile}",
+      (profile_flag ? "profile: #{profile} (#{Shotgun::Profile::FLAG}; detected: #{detected})" : "detected profile: #{profile}"),
       *(["allowed profiles: #{allow_profiles.join(", ")} (--allow-profiles)"] if allow_profiles),
       *([image_line] if image_line),
       *(["agent: #{spec.name} (#{agent_source})"] if agent_source),
       *([pending_notice(pending)] if pending > 0),
       *([held_notice(held_back)] if held_back > 0),
       *extra_summary,
+      *(["git mode: on (#{git_source})"] if git_source),
       *(if session
           ["read-only: #{abs} → /host",
            "private clone: session #{session["id"]} → /workspace (branch #{session["branch"]})",
@@ -280,7 +315,8 @@ class Shotgun::Plan
              masked: masks.masked.map { |e| e.dir ? "#{e.rel}/" : e.rel },
              mounts: Shotgun::Lifecycle.mounts(argv, image: image || Shotgun::Launch::DEFAULT_IMAGE,
                                                      source: mask_source),
-             session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles, limits: resources, signing: signing_key)
+             session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles, limits: resources,
+             signing: signing_key, detected_profile: detected, profile_source: profile_source, git_source: git_source)
   end
 
   # The agent key a signing launch hands the session.
@@ -314,7 +350,8 @@ class Shotgun::Plan
 
   # Where a resolved profile came from, for a refusal message.
   # @return [String] ".pi-sandbox pins it", "detected from compose.yml", ...
-  def self.profile_origin(profile, detected, override, facts)
+  def self.profile_origin(profile, detected, override, facts, profile_flag = nil)
+    return "#{Shotgun::Profile::FLAG} pins it" if profile_flag
     return "#{Shotgun::Override::FILENAME} pins it" if override.profile && override.profile != detected
 
     markers = [*(Array(facts.compose_markers) if Shotgun::Profile::GRANTS.fetch(profile).include?(:nested_engine)),

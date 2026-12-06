@@ -9,8 +9,8 @@ class Shotgun::Override
   # git: the granted git capability (slice agent-git-commits): the host repo is
   #   bound read-only and the agent commits in a private per-session clone
   # signing: the granted agent-signing-key capability (slice agent-commit-signing):
-  #   hands the session the agent key so its commits are signed; needs git = true
-  #   (Override.resolve); granted by the approval prompt
+  #   hands the session the agent key so its commits are signed; needs git mode
+  #   (git = true or the host's --git; Override.resolve, D29); granted by the approval prompt
   # image: a named container image to run instead of the default; not gated
   #   behind an approval prompt (the Containerfile key is the gated one)
   # containerfile: a repo-relative Containerfile to build the image from
@@ -104,22 +104,31 @@ class Shotgun::Override
     value.empty? ? nil : value
   end
 
-  # Single precedence function: override wins over detection; both compose+gui extra
-  # paths and an override compose pin compose.
+  # Single precedence function: the host's --profile (already checked to
+  # narrow, Profile.narrowing!) wins over a .pi-sandbox pin, which wins over
+  # detection; both compose+gui extra paths and an override compose pin compose.
   # @param detected [String]  @param override [Shotgun::Override::Override]
-  # git = true is only offered on the repo profile: the compose and gui layers
-  # add their own reach, and git mode's read-only /host layout is untested
-  # there, so the combination is refused rather than silently half-applied.
+  # @param profile_flag [String, nil] --profile's value
+  # @param git_flag [Boolean] --git: git mode from the host
+  # git mode (git = true, or --git) is only offered on the repo profile: the
+  # compose and gui layers add their own reach, and git mode's read-only
+  # /host layout is untested there, so the combination is refused rather
+  # than silently half-applied.
   # @return [Array<String, Array<String>>] [resolved_profile, extra_paths]
-  # @raise [Shotgun::Error] when override.git and the resolved profile isn't "repo"
-  def self.resolve(detected, override)
-    profile = override.profile || detected
-    if override.git && profile != "repo"
-      raise Shotgun::Error, "#{FILENAME}: git = true needs the repo profile (resolved: #{profile})"
+  # @raise [Shotgun::Refused] "git_needs_repo_profile" when git mode is asked
+  #   for and the resolved profile isn't "repo"
+  def self.resolve(detected, override, profile_flag: nil, git_flag: false)
+    profile = profile_flag || override.profile || detected
+    if (git_flag || override.git) && profile != "repo"
+      asked = git_flag ? "--git" : "#{FILENAME}: git = true"
+      raise Shotgun::Refused.new("#{asked} needs the repo profile (resolved: #{profile})",
+                                 refusal: "git_needs_repo_profile", details: {"profile" => profile})
     end
 
-    if override.signing && !override.git
-      raise Shotgun::Error, "#{FILENAME}: signing = true needs git = true"
+    # signing needs git mode from either source (D29); --git supplies git
+    # mode only, never the signing approval, which Approval.request still asks
+    if override.signing && !override.git && !git_flag
+      raise Shotgun::Error, "#{FILENAME}: signing = true needs git mode (git = true or --git)"
     end
 
     [profile, override.paths || []]

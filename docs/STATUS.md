@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-12-05 (agent commit signing cycle closed)
+**Last updated:** 2026-12-05 (agent commit signing cycle closed; master's supervisor narrowing flags merged in)
 
 ---
 
@@ -54,11 +54,12 @@ The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/
 - Every launch is a session: `--session-id`, `--events` JSON lines (`launch`, `started`, `state`, `exit`), stable exit codes with a reason, `shotgun sessions [--json]`, `shotgun stop|kill <id>`
 - Agent state (`working`/`blocked`/`idle`) reported through a per-session write-only channel to `state` events and the launching herdr pane; Claude Code, Codex and pi report by themselves
 - `--allow-profiles <p,…>` refuses a launch whose profile is outside the supervisor's set
+- `--git` (git mode) and `--profile <name>` (a profile no wider than the detected one) from the host, without approval: a fresh worktree whose `.pi-sandbox` asks only for those launches headless (branch `supervisor-narrowing-flags`)
 - Memory, CPU and pids limits on every sandbox by default; host flags set any value, `.pi-sandbox` `[limits]` only lowers
 - `shotgun clean` and `shotgun deliver --clean` remove ended sessions' volumes, records and leftovers
 - `shotgun scaffold` hints an app stack (a Rails app's Ruby base, native-gem deps, Chromium, Postgres and Redis) and the other agents; [docs/services.md](docs/services.md) covers running an app's services in the image versus with compose
 - `shotgun signing create|status|remove` manages a dedicated agent signing key in a protected store (`~/.local/share/shotgun/signing/`); `--expires` sets its lifetime and `remove` also sweeps ended sessions' leftover key copies
-- `.pi-sandbox` `signing = true` (git mode, approval-gated, refused with exit 2 without a usable key) hands the session the agent key as a per-session Podman secret and SSH-signs agent commits as the agent identity; `shotgun deliver` reports each branch's signatures (all signed by the agent key, unsigned, or by another key) without running the host's gpg
+- `.pi-sandbox` `signing = true` (git mode from `git = true` or `--git`, approval-gated even with `--git`, refused with exit 2 without a usable key) hands the session the agent key as a per-session Podman secret and SSH-signs agent commits as the agent identity; `shotgun deliver` reports each branch's signatures (all signed by the agent key, unsigned, or by another key) without running the host's gpg
 
 ---
 
@@ -93,7 +94,7 @@ Fixed bugs are in `bugs/archive/`.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- None.
+- [backend-seam](pitches/backend-seam.md): Podman becomes one backend behind a boundary (no behaviour change), chosen on the host with `--backend`/`--allow-backends`, each backend declaring its guarantees and refusing what it can't keep; bet alongside `spikes/bubblewrap-backend/`
 
 ---
 
@@ -105,6 +106,8 @@ Fixed bugs are in `bugs/archive/`.
 ---
 
 ## Open enhancements (tracked in `enhancements/`)
+
+- [containerfile-approval-per-worktree](enhancements/containerfile-approval-per-worktree.md): a repo's `containerfile` approval is per path, so each fresh worktree asks again (headless: exit 75); roadmap D14
 
 - [unattended-app-readiness-roadmap](enhancements/unattended-app-readiness-roadmap.md): index, decisions and priority order for running unattended app work in Shotgun (Shotgun's side complete; the runner's wiring, the app's image and D12 remain outside this repo)
 - [fleetd-integration-roadmap](enhancements/fleetd-integration-roadmap.md): index, premise and priority order for the optional fleetd integration

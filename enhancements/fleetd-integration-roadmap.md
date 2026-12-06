@@ -40,7 +40,7 @@ Within a tier, order is as listed. P1 items are independent of each other except
 
 Record these in `docs/ARCHITECTURE.md` when the first P1 item ships.
 
-- **Narrow-only remote control.** Anything a supervisor can ask of a running sandbox only reduces capability: stop, kill, drop to a less capable profile. No supported input adds paths, pins a more capable profile, enables git mode, or turns off approvals. Widening stays a local `[y/N]` on the host.
+- **Narrow-only remote control.** Anything a supervisor can ask of a running sandbox only reduces capability: stop, kill, drop to a less capable profile. No supported input adds paths, pins a more capable profile, or turns off approvals. Widening stays a local `[y/N]` on the host. (Git mode was listed here as widening until 2026-12-05; it makes the checkout read-only and puts the agent in a private clone, so the host's `--git` now asks for it without approval, and `--profile` pins a profile no wider than the detected one.)
 - **`.pi-sandbox` stays request-only.** The agent can edit it; it can never grant.
 - **`deliver` stays human-initiated.** No headless variant that lands work on the host repo without a person.
 - **Forwarded agent config.** Anything a supervisor ships through the read-only config forward (hooks, extensions, skills) is not agent-editable but is still advisory, since it runs inside the jail. Never forward credentials or host sockets this way.

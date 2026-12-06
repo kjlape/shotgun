@@ -121,6 +121,15 @@ class Shotgun::ApprovalTest < Minitest::Test
     refute Shotgun::Approval.approved?(signing_request, @store)
   end
 
+  # D29: --git covers git mode, never the signing grant
+  def test_git_flag_does_not_cover_signing
+    asks = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [],
+                                     git: false, signing: true, git_flag: true)
+    refute_nil asks
+    assert_equal ["profile: repo (detected)", Shotgun::Approval::SIGNING_LINE], asks.lines
+    assert_equal({"profile" => "repo", "paths" => [], "signing" => true}, asks.to_record)
+  end
+
   def test_nothing_to_approve_passes_silently
     assert_equal "", check(nil, input: StringIO.new)
   end
@@ -512,5 +521,50 @@ class Shotgun::ApprovalTest < Minitest::Test
                                                            store: @store, waiting: waiting)
     end
     assert_equal [true, false], calls.map(&:first), "a declined answer still ends the wait"
+  end
+
+  # The host's --git and --profile cover what .pi-sandbox asks for: a git
+  # grant and a narrowing pin then ask for nothing, so a fresh worktree whose
+  # realpath no approval names launches headless.
+  def test_flags_covering_git_and_a_pin_make_no_request
+    flagged = lambda do |**kw|
+      Shotgun::Approval.request(@repo, detected: "compose", profile: "repo", raw: [], hosts: [], git: true, **kw)
+    end
+    assert_nil flagged.call(profile_flag: true, git_flag: true)
+    refute_nil flagged.call(profile_flag: true), "git = true without --git still asks"
+    refute_nil flagged.call(git_flag: true), "the pin without --profile still asks"
+    assert_nil Shotgun::Approval.check(nil, headless: true)
+  end
+
+  def test_flags_do_not_cover_anything_else
+    hosts = Shotgun::Paths.expand_and_validate(@repo, ["~/.bundle"])
+    req = Shotgun::Approval.request(@repo, detected: "compose", profile: "repo", raw: ["~/.bundle"], hosts: hosts,
+                                           git: true, profile_flag: true, git_flag: true)
+    refute_nil req
+    assert_includes req.lines, "profile: repo (--profile; detected: compose)"
+    refute_includes req.lines, Shotgun::Approval::GIT_LINE, "--git already decided git mode"
+    assert_equal true, req.to_record["git"], "the record is the same as without the flags"
+    error = assert_raises(Shotgun::ApprovalRequired) { Shotgun::Approval.check(req, headless: true, output: StringIO.new, store: @store) }
+    assert_equal "request_not_approved", error.reason
+  end
+
+  # an approval given at the detected (wider) profile covers the same grants
+  # when a supervisor's --profile narrows; never the other way round
+  def test_an_approval_at_a_wider_profile_covers_a_flag_narrowed_request
+    hosts = Shotgun::Paths.expand_and_validate(@repo, ["~/.bundle"])
+    make = lambda do |profile, flag|
+      Shotgun::Approval.request(@repo, detected: "compose", profile: profile, raw: ["~/.bundle"], hosts: hosts,
+                                       profile_flag: flag)
+    end
+    Shotgun::Approval.check(make.call("compose", false), input: tty("y"), output: StringIO.new, store: @store)
+    assert_nil Shotgun::Approval.check(make.call("repo", true), headless: true, store: @store)
+    assert_raises(Shotgun::ApprovalRequired) do
+      Shotgun::Approval.check(make.call("repo", false), headless: true, output: StringIO.new, store: @store)
+    end
+
+    File.write(@store, JSON.generate(@repo => {"profile" => "repo", "paths" => [["~/.bundle", hosts.first]]}))
+    assert_raises(Shotgun::ApprovalRequired, "a narrower approval never covers a wider flag request") do
+      Shotgun::Approval.check(make.call("compose", true), headless: true, output: StringIO.new, store: @store)
+    end
   end
 end

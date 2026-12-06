@@ -25,9 +25,12 @@ need a bwrap section if this lands).
 - **Session state in git mode uses git worktrees**, not named volumes or
   plain dirs — podman's `Session.volume` mechanism is not carried over;
   the spike validates deliver/teardown against a worktree, not alternatives.
-- **Backend selection is `.pi-sandbox` `backend = "bwrap"`** (default
-  podman); spike only confirms the plumbing point in `Override`/`Plan`, not
-  flag/env alternatives.
+- **Backend selection is the host-side `--backend bwrap` flag** (default
+  podman), with `--allow-backends` for supervisors, as in
+  [pitches/backend-seam.md](../../pitches/backend-seam.md). `.pi-sandbox`
+  never selects a backend: it is agent-writable, and bwrap is a weaker
+  boundary. The spike only confirms the plumbing point in the CLI/`Plan`,
+  not `.pi-sandbox`/env alternatives.
 - **Session worktrees are materialized by reflink seeding, not plain
   checkouts** — following the pi-cowboy pattern (see "Session state
   mechanism" below): probe-first, fall back to a plain checkout when the
@@ -152,10 +155,12 @@ Record the exact argv in `findings.md`; it becomes the pitch's evidence.
 
 ### Q4 — Selection & UX
 
-Decided: `.pi-sandbox` `backend = "bwrap"`, podman default. Spike work is
-narrow: confirm `Override.load/resolve` accepts the key, `Plan` threads it
-to the argv builder, unknown backend values are refused, and a backend
-switch triggers the `profile_change` analog (wider-or-equal → prompt).
+Decided: host-side `--backend bwrap` (podman default) and
+`--allow-backends <name,…>` (repeats intersect; a backend outside the set
+is refused with exit 2 before any prompt). Spike work is narrow: confirm
+the CLI can parse the flags and `Plan` can thread the backend to the argv
+builder, that unknown backend values are refused, and that a `.pi-sandbox`
+`backend` key is still rejected as unknown (no repo-side selection).
 One availability probe: `bwrap --version` plus unprivileged-userns
 check (`sysctl kernel.unprivileged_userns_clone` on old hosts) so the
 error message can be concrete.

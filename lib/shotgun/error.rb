@@ -30,6 +30,27 @@ module Shotgun
     end
   end
 
+  # A refusal a supervisor can tell from any other: exit 2 like every
+  # refusal, plus a stable token (and its details) on the --events exit
+  # record, so a runner can react without parsing the message.
+  #   refusal  stable token, e.g. "profile_not_allowed", "profile_widening",
+  #            "git_needs_repo_profile"
+  #   details  extra exit-record fields (String keys)
+  class Refused < Error
+    attr_reader :refusal, :details
+
+    def initialize(message, refusal:, details: {})
+      super(message)
+      @refusal = refusal
+      @details = details
+    end
+
+    # @return [Hash] the fields merged into the exit record
+    def fields
+      {"refusal" => refusal}.merge(details)
+    end
+  end
+
   # A headless launch needs a human's approval (see Approval.check). Its own
   # class so the CLI can give it a dedicated exit code and a machine-readable
   # reason instead of folding it into the generic refusal.
