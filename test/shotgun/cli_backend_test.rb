@@ -58,14 +58,7 @@ module Shotgun
       _out, err, status = Open3.capture3(dry_env, exe, "--headless", repo)
       assert_equal 75, status.exitstatus, err
 
-      bin = File.join(@tmp, "bin")
-      FileUtils.mkdir_p(bin)
-      %w[git sh].each do |tool|
-        path = ENV.fetch("PATH").split(File::PATH_SEPARATOR).map { |d| File.join(d, tool) }
-                  .find { |f| File.executable?(f) }
-        File.symlink(path, File.join(bin, tool)) if path
-      end
-      out, err, status = Open3.capture3(env.merge("PATH" => bin), RbConfig.ruby, exe, "--events", @events, repo,
+      out, err, status = Open3.capture3(env.merge("PATH" => without_podman), RbConfig.ruby, exe, "--events", @events, repo,
                                         stdin_data: "y\n")
       assert_equal 3, status.exitstatus, err
       assert_equal "shotgun: backend podman is not available: podman is not installed\n", err
@@ -75,6 +68,23 @@ module Shotgun
       exit_event = events.find { |e| e["event"] == "exit" }
       assert_equal "launch_failed", exit_event["reason"]
       assert_equal 3, exit_event["exit_code"]
+    end
+
+    # usage errors are found before the engine is asked, so they exit 2 on a
+    # host without podman exactly as on one with it (no exit code changes)
+    def test_a_host_without_podman_still_exits_2_on_a_usage_error
+      cases = {
+        "--allow-profiles bogus" => ["--allow-profiles", "bogus", PLAIN],
+        "missing repo" => [File.join(@tmp, "does-not-exist")],
+        "unknown backend" => ["--backend", "bwrap", PLAIN],
+        "backend not allowed" => ["--allow-backends", "bwrap", PLAIN]
+      }
+      cases.each do |label, args|
+        _out, err, status = Open3.capture3(env.merge("PATH" => without_podman), RbConfig.ruby, exe, *args,
+                                           stdin_data: "y\n")
+        assert_equal 2, status.exitstatus, "#{label}: #{err}"
+        refute_match(/is not available/, err, label)
+      end
     end
 
     def test_pi_sandbox_cannot_choose_a_backend
@@ -88,6 +98,19 @@ module Shotgun
     end
 
     private
+
+    # a PATH with git and sh but no podman
+    def without_podman
+      bin = File.join(@tmp, "bin")
+      FileUtils.mkdir_p(bin)
+      %w[git sh].each do |tool|
+        path = ENV.fetch("PATH").split(File::PATH_SEPARATOR).map { |d| File.join(d, tool) }
+                  .find { |f| File.executable?(f) }
+        link = File.join(bin, tool)
+        File.symlink(path, link) if path && !File.exist?(link)
+      end
+      bin
+    end
 
     def assert_no_record(repo)
       assert_empty Dir.glob(File.join(Session.dir(repo, home: @home), "*.json")), "no session record"

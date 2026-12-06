@@ -61,8 +61,8 @@ module Shotgun::Backend
     end
   end
 
-  # Checked before planning, so a host without the engine fails before any
-  # prompt, build or record (D17).
+  # Checked after planning and before approval, so a host without the engine
+  # fails before any prompt, build or record (D17) but after every usage error.
   # @param backend [Module]
   # @return [Module] the backend
   # @raise [Unavailable] when it can't run here
