@@ -54,7 +54,7 @@ class Shotgun::KeyTransportTest < Minitest::Test
   end
 
   def test_default_is_the_podman_secret_backend
-    assert_equal SECRET, Shotgun::KeyTransport::DEFAULT
+    assert_equal SECRET, Shotgun::Backend::Podman.key_transport
   end
 
   def test_names_paths_and_args_are_exact

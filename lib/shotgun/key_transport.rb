@@ -3,13 +3,14 @@ require_relative "paths"
 require_relative "signing"
 
 # How the agent signing key reaches a session. One implementation per
-# container backend; Plan, the CLI and Clean use only this interface, so a
-# future backend implements its own method without touching them. A
-# transport's copy is transient: Signing's store is the source of truth, and
-# no copy may outlive the session (removed at session end, by `shotgun stop`
-# when the launcher is gone, and by `shotgun clean`). The key never travels
-# through argv, env, a host path the sandbox can see, /workspace, /home/dev
-# or the .pi volume.
+# sandbox backend, named by the backend itself (Backend::Podman.key_transport
+# is PodmanSecret); Plan, the CLI and Clean reach it only through the
+# session's backend and use only this interface, so a future backend
+# implements its own method without touching them. A transport's copy is
+# transient: Signing's store is the source of truth, and no copy may outlive
+# the session (removed at session end, by `shotgun stop` when the launcher is
+# gone, and by `shotgun clean`). The key never travels through argv, env, a
+# host path the sandbox can see, /workspace, /home/dev or the .pi volume.
 #
 # with_session, not the backend, reads the store: it checks the key is still
 # the one the plan committed to (D26) and hands the backend the bytes, so a
@@ -99,8 +100,3 @@ module Shotgun::KeyTransport
 end
 
 require_relative "key_transport/podman_secret"
-
-module Shotgun::KeyTransport
-  # the only backend so far
-  DEFAULT = PodmanSecret
-end

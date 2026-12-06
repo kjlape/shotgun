@@ -842,7 +842,7 @@ class Shotgun::PlanTest < Minitest::Test
       with_env("HOME" => home) do
         plan = Shotgun::Plan.for(signing_repo(tmp), [])
         id = plan.record["id"]
-        transport = Shotgun::KeyTransport::DEFAULT
+        transport = Shotgun::Backend::Podman.key_transport
         assert_equal 1, plan.argv.count("--secret")
         at = plan.argv.index("--secret")
         assert_equal transport.args(id), plan.argv[at, 2]
@@ -891,7 +891,7 @@ class Shotgun::PlanTest < Minitest::Test
         old = plan.record["id"]
         new = "20991231-235959-abcd"
         argv = Shotgun::Session.swap_id(plan.argv, old, new)
-        transport = Shotgun::KeyTransport::DEFAULT
+        transport = Shotgun::Backend::Podman.key_transport
         at = argv.index("--secret")
         assert_equal transport.args(new), argv[at, 2]
         assert_includes argv[argv.index("shotgun-setup") - 1], "git config user.signingkey #{transport.key_path(new)}"
