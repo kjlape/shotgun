@@ -6,8 +6,8 @@ require_relative "error"
 # .pi-sandbox), sessions remember it, and stop/deliver/clean go back through
 # the one that started them.
 #
-# Functional core: only available! and for_session! shell out, through the
-# backend's own availability.
+# Functional core: only available! shells out, through the backend's own
+# availability.
 module Shotgun::Backend
   # what --backend means when it isn't passed, and what a record without a
   # "backend" object was started on (D8)
@@ -73,6 +73,35 @@ module Shotgun::Backend
     raise Unavailable, "backend #{backend::NAME} is not available: #{availability.reason}"
   end
 
+  # `shotgun backends` wraps the keeps: line to a terminal's width
+  LISTING_WIDTH = 80
+
+  # What `shotgun backends` prints for one backend (D18): its name, whether
+  # it runs here (with its mode and engine version, or why not), and the
+  # guarantees it keeps in GUARANTEES order, wrapped. An unavailable backend
+  # still lists what it keeps: the promise is the backend's, not the host's.
+  # @param backend [Module]
+  # @param availability [Availability] from backend.availability
+  # @param width [Integer] the name column's width, so rows line up
+  # @return [Array<String>] lines, no newlines
+  def self.listing(backend, availability, width: backend::NAME.size)
+    status = if availability.ok
+               ["available", [backend::MODE, availability.version].compact.join(" ")]
+             else
+               ["not available", availability.reason]
+             end
+    lines = [[backend::NAME.ljust(width), *status].join("   ")]
+    phrases = backend.guarantees.map { |id| GUARANTEES.fetch(id) }
+    words = phrases.each_with_index.map { |phrase, i| i == phrases.size - 1 ? phrase : "#{phrase}," }
+    prefix = "  keeps: "
+    rows = [[]]
+    words.each do |word|
+      rows << [] if rows.last.any? && prefix.size + [*rows.last, word].join(" ").size > LISTING_WIDTH
+      rows.last << word
+    end
+    lines + rows.each_with_index.map { |row, i| (i.zero? ? prefix : " " * prefix.size) + row.join(" ") }
+  end
+
   # The backend a session was started on. Records from before backends
   # existed have no "backend" object and ran on podman (D8); they are never
   # rewritten.
@@ -83,20 +112,28 @@ module Shotgun::Backend
   end
 
   # The backend that must stop, deliver or clean a session: the one that
-  # started it, and only if it can run here (D9).
+  # started it, by name only (D8, D9). It never asks the engine whether it
+  # runs here: stop, deliver and clean find a missing engine on their first
+  # real podman call, as they always did, so the podman commands they run
+  # stay exactly today's (D14). Those callers refuse the session with
+  # unavailable_session's message then.
   # @param record [Hash] a session record
   # @return [Module] the backend
-  # @raise [Unavailable] when the recorded backend is unknown to this
-  #   Shotgun or can't run on this host
+  # @raise [Unavailable] when the recorded backend is one this Shotgun
+  #   doesn't have, with D9's message
   def self.for_session!(record)
     name = name_of(record)
-    backend = registry[name]
-    reason = if backend.nil? then "this shotgun has no backend named #{name}"
-             else (availability = backend.availability).ok ? nil : availability.reason
-             end
-    return backend unless reason
+    registry.fetch(name) do
+      raise Unavailable, unavailable_session(record, "this shotgun has no backend named #{name}")
+    end
+  end
 
-    raise Unavailable, "session #{record["id"]} was started on backend #{name}, which is not available: #{reason}"
+  # D9's refusal for a session whose backend can't run here.
+  # @param record [Hash] a session record
+  # @param reason [String] why its backend can't run
+  # @return [String]
+  def self.unavailable_session(record, reason)
+    "session #{record["id"]} was started on backend #{name_of(record)}, which is not available: #{reason}"
   end
 
   # Parses --allow-backends values like Profile.allowed parses

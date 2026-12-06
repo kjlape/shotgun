@@ -18,6 +18,7 @@ module Shotgun
       when "scaffold" then scaffold(argv)
       when "signing" then signing(argv)
       when "sessions" then sessions(argv)
+      when "backends" then backends(argv)
       when "stop", "kill" then stop(argv, command)
       when "--help", "-h", "help" then help(argv)
       else
@@ -645,28 +646,6 @@ module Shotgun
       [status, clean_delivered(delivered)].max
     end
 
-    # The backend that delivers or cleans a session: the one it was started
-    # on, by name only (D8, D9). Unlike Backend.for_session! it never asks
-    # the engine whether it runs here: deliver and clean find a missing
-    # engine on their first real podman call, as they always did, so the
-    # podman commands they run stay exactly today's (D14).
-    # @param record [Hash] a session record
-    # @return [Module] the backend
-    # @raise [Shotgun::Backend::Unavailable] for a backend this Shotgun
-    #   doesn't have (8c)
-    def self.session_backend!(record)
-      name = Shotgun::Backend.name_of(record)
-      Shotgun::Backend.registry.fetch(name) do
-        raise Shotgun::Backend::Unavailable, unavailable_session(record, "this shotgun has no backend named #{name}")
-      end
-    end
-
-    # D9's refusal for one session. @param record [Hash] @param reason [String]
-    # @return [String]
-    def self.unavailable_session(record, reason)
-      "session #{record["id"]} was started on backend #{Shotgun::Backend.name_of(record)}, which is not available: #{reason}"
-    end
-
     # --clean: removes the session volume (and any agent-state dir) of each
     # session this deliver run marked delivered, right away, so a supervisor's
     # delivery step leaves nothing behind. Only those: a held-back, failed or
@@ -680,7 +659,7 @@ module Shotgun
       failed = 0
       records.each do |record|
         begin
-          backend = session_backend!(record)
+          backend = Shotgun::Backend.for_session!(record)
           handle = backend.workspace_handle(record)
           FileUtils.rm_rf(Shotgun::Paths.state_dir_path(record["id"]))
           next unless handle && backend.workspace_exists?(handle)
@@ -726,7 +705,7 @@ module Shotgun
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
         backends = {} # session id => the backend that delivers it
         undelivered = undelivered.select do |r|
-          backends[r["id"]] = session_backend!(r)
+          backends[r["id"]] = Shotgun::Backend.for_session!(r)
         rescue Shotgun::Backend::Unavailable => e
           failures << e.message
           false
@@ -740,7 +719,7 @@ module Shotgun
 
             # podman's sessions can't be reached: each is refused (D9)
             podman, undelivered = undelivered.partition { |r| backends[r["id"]] == Shotgun::Backend::Podman }
-            failures.concat(podman.map { |r| unavailable_session(r, "podman is not installed") })
+            failures.concat(podman.map { |r| Shotgun::Backend.unavailable_session(r, "podman is not installed") })
             running = []
           end
           # a starting session (launcher alive, no exit record) may not have
@@ -904,7 +883,7 @@ module Shotgun
       backends = {} # session id => the backend that cleans it
       refused = []
       located = located.select do |record, _dir|
-        backends[record["id"]] = session_backend!(record)
+        backends[record["id"]] = Shotgun::Backend.for_session!(record)
       rescue Shotgun::Backend::Unavailable => e
         warn "shotgun: #{e.message}"
         refused << record
@@ -919,7 +898,7 @@ module Shotgun
         missing << Shotgun::Backend::Podman
         podman, located = located.partition { |record, _dir| backends[record["id"]] == Shotgun::Backend::Podman }
         podman.each do |record, _dir|
-          warn "shotgun: #{unavailable_session(record, "podman is not installed")}"
+          warn "shotgun: #{Shotgun::Backend.unavailable_session(record, "podman is not installed")}"
           refused << record
         end
         running = []
@@ -1107,6 +1086,21 @@ module Shotgun
       0
     end
 
+    # backends: every backend this Shotgun has, whether it runs on this host
+    # (with its engine version, or why not) and the guarantees it keeps
+    # (D18). Read-only: availability asks only `podman --version`. An
+    # unavailable backend is listed, not an error.
+    # @return [Integer] 0, or 2 on a usage error
+    def self.backends(argv)
+      return usage_error("backends takes no arguments") unless argv.empty?
+
+      width = Shotgun::Backend.all.map { |b| b::NAME.size }.max
+      Shotgun::Backend.all.each do |backend|
+        puts Shotgun::Backend.listing(backend, backend.availability, width: width)
+      end
+      0
+    end
+
     # stop <id> / kill <id>: ends a session, whichever shotgun process
     # started it. Narrow-only: nothing but ending the session is reachable.
     # The request is recorded first (<id>.stop), so a launcher that has not
@@ -1143,18 +1137,17 @@ module Shotgun
       end
       # by name only: probing the engine first would add a podman call
       # (D14); a missing engine shows on the first real one, a read
-      name = Shotgun::Backend.name_of(record)
-      unavailable = "session #{id} was started on backend #{name}, which is not available"
-      backend = Shotgun::Backend.registry[name]
-      unless backend
-        warn "shotgun: #{unavailable}: this shotgun has no backend named #{name}"
+      begin
+        backend = Shotgun::Backend.for_session!(record)
+      rescue Shotgun::Backend::Unavailable => e
+        warn "shotgun: #{e.message}"
         return Shotgun::Lifecycle::EXIT_REFUSED
       end
       lc = Shotgun::Lifecycle
       begin
         containers = backend.live_handles(id)
       rescue Shotgun::Backend::Unavailable => e
-        warn "shotgun: #{unavailable}: #{e.message}"
+        warn "shotgun: #{Shotgun::Backend.unavailable_session(record, e.message)}"
         return Shotgun::Lifecycle::EXIT_LAUNCH_FAILED
       end
       if containers.empty? && lc.read_exit(dir, id)
@@ -1244,7 +1237,7 @@ module Shotgun
             "shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | " \
             "shotgun scaffold [--file <path>] | " \
             "shotgun signing create --name <n> --email <e> [--expires <when>] | shotgun signing status | shotgun signing remove [--yes] | " \
-            "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id>"
+            "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id> | shotgun backends"
 
     # --help/-h/help: prints the usage line (every subcommand with its
     # syntax, scaffold included) plus a hint on scaffold. Pure output, exit 0;
@@ -1266,6 +1259,7 @@ module Shotgun
       puts "  --memory/--cpus/--pids-limit <v>  the sandbox's resource limits (default: half the host's memory, 3/4 of its CPUs, 4096 pids; max lifts one)"
       puts "  sessions [<repo>] [--json]  list sessions and their state"
       puts "  stop|kill <id>            end a session started by any shotgun process"
+      puts "  backends                  list this host's sandbox backends and the guarantees each keeps"
       puts "  clean …                   remove ended sessions' leftovers: delivered volumes, records, egress and state leftovers (--everywhere: also image tags)"
       puts "  deliver --clean           remove the volumes of the sessions just delivered"
       puts "  exit status: the agent's own; 2 refused, 3 launch failed, 75 headless approval needed (--events tells them apart)"

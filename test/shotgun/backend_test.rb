@@ -37,20 +37,31 @@ class Shotgun::BackendTest < Minitest::Test
                  "this shotgun has no backend named bwrap", error.message
   end
 
-  def test_for_session_refuses_an_unavailable_backend_with_its_reason
-    down = Backend::Availability.new(ok: false, reason: "podman is not installed")
-    Podman.stub(:availability, down) do
-      error = assert_raises(Backend::Unavailable) { Backend.for_session!({"id" => "s2"}) }
-      assert_equal "session s2 was started on backend podman, which is not available: podman is not installed",
-                   error.message
+  def test_for_session_resolves_by_name_without_asking_the_engine
+    # stop, deliver and clean must run exactly today's podman commands (D14)
+    probe = ->(*) { flunk "for_session! must not run podman --version" }
+    Podman.stub(:availability, probe) do
+      assert_same Podman, Backend.for_session!({"id" => "s2"})
+      assert_same Podman, Backend.for_session!({"id" => "s3", "backend" => {"name" => "podman"}})
     end
   end
 
-  def test_for_session_returns_an_available_backend
-    up = Backend::Availability.new(ok: true, version: "6.1")
-    Podman.stub(:availability, up) do
-      assert_same Podman, Backend.for_session!({"id" => "s3", "backend" => {"name" => "podman"}})
-    end
+  def test_unavailable_session_words_d9s_refusal
+    assert_equal "session s4 was started on backend podman, which is not available: podman is not installed",
+                 Backend.unavailable_session({"id" => "s4"}, "podman is not installed")
+    assert_equal "session s5 was started on backend bwrap, which is not available: gone",
+                 Backend.unavailable_session({"id" => "s5", "backend" => {"name" => "bwrap"}}, "gone")
+  end
+
+  def test_listing_names_availability_and_every_guarantee_wrapped
+    up = Backend.listing(Podman, Backend::Availability.new(ok: true, version: "6.1"), width: 8)
+    assert_equal "podman     available   rootless 6.1", up.first
+    assert_equal "  keeps: repo-only writes, read-only host repo (git mode), secret masking,", up[1]
+    assert(up.all? { |line| line.size <= Backend::LISTING_WIDTH })
+    assert_equal Backend::GUARANTEES.values.join(", "), up.drop(1).map { |l| l.sub(/\A  keeps:/, "").strip }.join(" ")
+    down = Backend.listing(Podman, Backend::Availability.new(ok: false, reason: "podman is not installed"))
+    assert_equal "podman   not available   podman is not installed", down.first
+    assert_equal up.drop(1), down.drop(1), "what it keeps is listed either way"
   end
 
   def test_available_passes_or_raises_the_launch_message

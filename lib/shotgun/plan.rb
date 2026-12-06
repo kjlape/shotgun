@@ -45,9 +45,9 @@ Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
-  # → Paths.expand_and_validate → Mask.resolve → Egress.resolve → Approval.request → Approval.profile_change → Paths.mounts → GitDir.mount → GitDir.guards → dispatch to Launch.podman_args /
-  # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
-  # → builds summary lines in pitch order.
+  # → Paths.expand_and_validate → Mask.resolve → Egress.resolve → Approval.request → Approval.profile_change → Paths.mounts → GitDir.mount → GitDir.guards → Sandbox (what the
+  # sandbox may reach, in guarantees) → backend.render(sandbox) (the backend
+  # turns it into argv for the profile) → builds summary lines in pitch order.
   # @param repo_dir [String]  @param args [Array<String>] argv to run inside
   # Plan.for only reports the request and the profile change against the
   # profile the repo last launched with; the caller approves them
@@ -63,20 +63,22 @@ class Shotgun::Plan
   # nothing it pins is writable. The session record is returned, not written,
   # so nothing lands on disk before approval.
   # A .pi-sandbox `image` key names the image every profile argv runs instead
-  # of the default (Launch/ComposeLaunch/GUILaunch slot launch.image in); it is
+  # of the default (Sandbox#image, which backend.render puts in argv); it is
   # shown as an `image: <name>` summary line right after the profile line and
-  # returned on the Plan for the CLI's pre-launch pull (Images.ensure_pulled).
+  # returned on the Plan for the backend's pre-launch pull
+  # (backend.prepare_image → Images.ensure_pulled).
   # It is not approval-gated.
   # A .pi-sandbox `containerfile` key instead builds a per-repo image from a
   # Containerfile in the repo. Planning stays podman-free: the Containerfile
   # is resolved inside the repo, its exact bytes hashed and contract-checked
   # (Images.snapshot — a broken file fails here, before any prompt), and the
-  # deterministic per-repo tag (Images.repo_image) slots into argv and the
+  # deterministic per-repo tag (Images.repo_image) goes into argv and the
   # `image: <tag> (built from <key>)` summary line exactly like a named image.
   # Nothing is built: the snapshot rides on the request and the Plan, and the
   # ordering is request → approve → build → launch — the CLI approves the
-  # request (Approval.check) and only then builds, rechecking the bytes
-  # against the snapshot immediately before podman runs (Images.build).
+  # request (Approval.check) and only then the backend builds
+  # (backend.prepare_image → Images.build), rechecking the bytes against the
+  # snapshot immediately before podman runs.
   # Secret files in the mounted tree (Mask.resolve: .env and friends, plus
   # .pi-sandbox `mask` patterns) are covered with empty read-only overlays in
   # every profile and in git mode (under /host there); each one is listed in
@@ -90,9 +92,9 @@ class Shotgun::Plan
   # The egress allowlist (Egress.resolve: .pi-sandbox [egress], or the
   # host-side --egress flag, which wins) puts the sandbox on a per-launch
   # internal network whose only way out is the proxy; planning only names the
-  # network and lists the policy in the summary, and the CLI creates both
-  # after approval. Hosts .pi-sandbox adds beyond --egress ride on the
-  # approval request (Egress::Policy#grants).
+  # network and lists the policy in the summary, and the backend creates both
+  # after approval (backend.with_session_resources). Hosts .pi-sandbox adds
+  # beyond --egress ride on the approval request (Egress::Policy#grants).
   # The agent (Agent: pi by default, or Claude Code / Codex from --agent)
   # decides what is forwarded (Harness, only that agent's vetted list) and
   # what runs: pi keeps the launch's args (or the image's CMD) untouched;
@@ -104,9 +106,11 @@ class Shotgun::Plan
   # Approval.request so a headless launch gets exit 2, never 75. The clone
   # commits as the key's identity, not the host's (author and committer), and
   # signs with the key at backend.key_transport.key_path(id); argv gains the
-  # transport's run flags (RepoLaunch#key_args). Planning only names them:
-  # the CLI creates the session's copy of the key after approval and claim
-  # (KeyTransport.with_session) and removes it when the session ends.
+  # transport's run flags (Sandbox#signing, which backend.render turns into
+  # key_transport.args(id)). Planning only names them:
+  # the backend creates the session's copy of the key after approval and
+  # claim (backend.with_session_resources → KeyTransport.with_session) and
+  # removes it when the session ends.
   # Every launch is a session (Session): its id is --session-id's, checked
   # for its charset and refused when any session already has it, or a fresh
   # Session.id; the container carries it as the Session::LABEL label, which
