@@ -200,6 +200,14 @@ class Shotgun::Plan
     agent_grant = spec.name if agent.nil? && spec.name != Shotgun::Agent::DEFAULT
     policy = Shotgun::Egress.resolve(override.egress, flag: egress, agent: spec)
     resources = Shotgun::Limits.resolve(config: override.limits, flags: limits, host: host || Shotgun::Limits.host)
+    # before Approval.request: a launch the backend can't keep is refused,
+    # never approved and never quietly weakened (D4-D6)
+    Shotgun::Backend::Guarantees.check!(backend, Shotgun::Backend::Guarantees.required(
+      profile: profile, git: git, masked: masks.masked.any?, egress: policy.enabled,
+      limits_set: !limits.empty? || !override.limits.nil?,
+      image_key: (override.image && "image") || (override.containerfile && "containerfile"),
+      signing: override.signing
+    ))
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
                                                   hosts: extra_paths, git: override.git,
                                                   containerfile: containerfile,

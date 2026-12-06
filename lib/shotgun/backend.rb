@@ -98,6 +98,54 @@ module Shotgun::Backend
 
     raise Unavailable, "session #{record["id"]} was started on backend #{name}, which is not available: #{reason}"
   end
+
+  # Parses --allow-backends values like Profile.allowed parses
+  # --allow-profiles: each a comma-separated list of backend names, several
+  # flags intersect (a wrapper adding its own restriction can never undo the
+  # caller's). An unknown name is a usage error, as for --allow-profiles.
+  # @param values [Array<String>] one entry per --allow-backends flag
+  # @return [Array<String>, nil] the allowed backends in registry order; nil
+  #   when no flag was given (no restriction)
+  # @raise [Shotgun::Error] on an unknown or empty name, or when the
+  #   intersection is empty
+  def self.allowed(values)
+    return nil if values.nil? || values.empty?
+
+    known = registry.keys
+    sets = values.map do |value|
+      names = value.to_s.split(",", -1).map(&:strip)
+      if names.empty? || names.any?(&:empty?)
+        raise Shotgun::Error, "--allow-backends needs a comma-separated list of: #{known.join(", ")}"
+      end
+      unknown = names - known
+      unless unknown.empty?
+        raise Shotgun::Error, "--allow-backends: unknown backend #{unknown.first.inspect} " \
+                              "(expected one of: #{known.join(", ")})"
+      end
+      names
+    end
+    allowed = known.select { |name| sets.all? { |set| set.include?(name) } }
+    raise Shotgun::Error, "--allow-backends: the flags given allow no backend at all" if allowed.empty?
+
+    allowed
+  end
+
+  # Refuses a backend outside a supervisor's --allow-backends set, before
+  # any prompt (D16), so unattended work can insist on a backend.
+  # @param backend [Module] the chosen backend
+  # @param allowed [Array<String>, nil] from allowed; nil: anything goes
+  # @return [nil]
+  # @raise [Shotgun::Refused] refusal "backend_not_allowed" with backend and
+  #   allowed_backends
+  def self.restrict!(backend, allowed)
+    return nil if allowed.nil? || allowed.include?(backend::NAME)
+
+    raise Shotgun::Refused.new("backend #{backend::NAME} is not allowed by --allow-backends #{allowed.join(",")}; " \
+                               "not launching",
+                               refusal: "backend_not_allowed",
+                               details: {"backend" => backend::NAME, "allowed_backends" => allowed})
+  end
 end
 
 require_relative "backend/podman"
+require_relative "backend/guarantees"
