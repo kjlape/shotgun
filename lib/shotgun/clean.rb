@@ -276,7 +276,9 @@ class Shotgun::Clean
     when "egress"
       Shotgun::Egress.stop(Shotgun::Egress::Proxy.new(network: action.target, container: action.target),
                            podman: podman)
-    when "signing_secret" then Shotgun::KeyTransport::DEFAULT.remove(action.target, podman: podman)
+    # execute is the Podman backend's (Backend::Podman.execute_cleanup), so
+    # a key copy goes through podman's transport (D2)
+    when "signing_secret" then Shotgun::Backend::Podman.key_transport.remove(action.target, podman: podman)
     when "state_dir" then remove_state_dir(action.target)
     when "record" then remove_record(action.target)
     when "index" then FileUtils.rm_f(action.target) if File.symlink?(action.target)

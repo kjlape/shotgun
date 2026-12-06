@@ -642,35 +642,39 @@ module Shotgun
     # Removes shotgun-signing-* podman secrets whose session is not running,
     # e.g. left by a SIGKILLed launcher (D27). A session is kept the way
     # `shotgun clean` keeps it: running, starting or unknown (Clean::HELD);
-    # a copy no record names is an orphan and goes. Best effort: podman
-    # trouble warns and the store removal stands.
+    # a copy no record names is an orphan and goes. Each backend's key
+    # transport is swept (D2). Best effort: podman trouble warns and the
+    # store removal stands.
     # @return [Integer, nil] copies removed; nil when podman couldn't be asked
     def self.signing_sweep_secrets
       unless Shotgun::Signing.runnable?("podman")
         warn "shotgun: signing remove: podman is not available; leftover key copies of ended sessions were not swept (`shotgun clean --everywhere` removes them later)"
         return nil
       end
-      transport = Shotgun::KeyTransport::DEFAULT
-      secrets = transport.list
-      return 0 if secrets.empty?
-
-      running = Shotgun::Session.running_ids
-      records = Shotgun::Session.records_everywhere.to_h { |r| [r["id"], r] }
+      running = records = nil
       removed = 0
-      secrets.sort.each do |id, handle|
-        record = records[id]
-        if record
-          dir = Shotgun::Session.dir(record["repo"])
-          exit = Shotgun::Lifecycle.read_exit(dir, id)
-          next if Shotgun::Clean::HELD.include?(Shotgun::Lifecycle.state(record, exit: exit, running: running))
-        elsif running.include?(id)
-          next
-        end
-        begin
-          transport.remove(handle)
-          removed += 1
-        rescue Shotgun::Error => e
-          warn "shotgun: #{e.message}"
+      Shotgun::Backend.all.each do |backend|
+        transport = backend.key_transport
+        secrets = transport.list
+        next if secrets.empty?
+
+        running ||= Shotgun::Session.running_ids
+        records ||= Shotgun::Session.records_everywhere.to_h { |r| [r["id"], r] }
+        secrets.sort.each do |id, handle|
+          record = records[id]
+          if record
+            dir = Shotgun::Session.dir(record["repo"])
+            exit = Shotgun::Lifecycle.read_exit(dir, id)
+            next if Shotgun::Clean::HELD.include?(Shotgun::Lifecycle.state(record, exit: exit, running: running))
+          elsif running.include?(id)
+            next
+          end
+          begin
+            transport.remove(handle)
+            removed += 1
+          rescue Shotgun::Error => e
+            warn "shotgun: #{e.message}"
+          end
         end
       end
       removed
@@ -715,21 +719,50 @@ module Shotgun
       [status, clean_delivered(delivered)].max
     end
 
+    # The backend that delivers or cleans a session: the one it was started
+    # on, by name only (D8, D9). Unlike Backend.for_session! it never asks
+    # the engine whether it runs here: deliver and clean find a missing
+    # engine on their first real podman call, as they always did, so the
+    # podman commands they run stay exactly today's (D14).
+    # @param record [Hash] a session record
+    # @return [Module] the backend
+    # @raise [Shotgun::Backend::Unavailable] for a backend this Shotgun
+    #   doesn't have (8c)
+    def self.session_backend!(record)
+      name = Shotgun::Backend.name_of(record)
+      Shotgun::Backend.registry.fetch(name) do
+        raise Shotgun::Backend::Unavailable, unavailable_session(record, "this shotgun has no backend named #{name}")
+      end
+    end
+
+    # D9's refusal for one session. @param record [Hash] @param reason [String]
+    # @return [String]
+    def self.unavailable_session(record, reason)
+      "session #{record["id"]} was started on backend #{Shotgun::Backend.name_of(record)}, which is not available: #{reason}"
+    end
+
     # --clean: removes the session volume (and any agent-state dir) of each
     # session this deliver run marked delivered, right away, so a supervisor's
     # delivery step leaves nothing behind. Only those: a held-back, failed or
     # running session keeps everything. Its record stays (delivered) for
-    # `shotgun sessions`; `shotgun clean` prunes it later.
-    # @param records [Array<Hash>]  @return [Integer] 0, or 2 when a removal failed
+    # `shotgun sessions`; `shotgun clean` prunes it later. The workspace is
+    # reached through the session's backend (D11); one whose backend this
+    # Shotgun doesn't have keeps everything (D9).
+    # @param records [Array<Hash>]  @return [Integer] 0, or 2 when a removal
+    #   failed or a session's backend is unavailable
     def self.clean_delivered(records)
       failed = 0
       records.each do |record|
-        volume = record["volume"]
         begin
+          backend = session_backend!(record)
+          handle = backend.workspace_handle(record)
           FileUtils.rm_rf(Shotgun::Paths.state_dir_path(record["id"]))
-          next unless volume && Shotgun::Deliver.mountpoint(volume)
+          next unless handle && backend.workspace_exists?(handle)
 
-          Shotgun::Clean.remove([volume]) { |name| puts "  removed #{name}" }
+          backend.remove_workspaces([handle]) { |name| puts "  removed #{name}" }
+        rescue Shotgun::Backend::Unavailable => e
+          failed += 1
+          warn "shotgun: #{e.message}"
         rescue Shotgun::Error => e
           failed += 1
           warn "shotgun: session #{record["id"]}: #{e.message}; its volume is kept"
@@ -742,6 +775,10 @@ module Shotgun
     # (Lifecycle.state: launcher alive, no exit record) are left pending: a
     # starting session's volume may not exist yet, which prepare would take
     # for an empty session and mark delivered.
+    # Each session is delivered through the backend it was started on (D11).
+    # One whose backend can't run here (unknown to this Shotgun, or podman
+    # found missing on the first podman call) is refused with D9's message
+    # and left pending, untouched; the others go on and the run exits 2.
     # @param delivered [Array<Hash>] collects the records this run marked
     #   delivered
     # @return [Integer] deliver's status
@@ -761,9 +798,25 @@ module Shotgun
         Shotgun::Paths.validate_repo(repo)
         dir = Shotgun::Session.dir(repo)
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
+        backends = {} # session id => the backend that delivers it
+        undelivered = undelivered.select do |r|
+          backends[r["id"]] = session_backend!(r)
+        rescue Shotgun::Backend::Unavailable => e
+          failures << e.message
+          false
+        end
         pending = []
         unless undelivered.empty?
-          running = Shotgun::Session.running_ids
+          begin
+            running = Shotgun::Session.running_ids
+          rescue Shotgun::Error
+            raise unless Shotgun::Backend::Podman.engine_missing?
+
+            # podman's sessions can't be reached: each is refused (D9)
+            podman, undelivered = undelivered.partition { |r| backends[r["id"]] == Shotgun::Backend::Podman }
+            failures.concat(podman.map { |r| unavailable_session(r, "podman is not installed") })
+            running = []
+          end
           # a starting session (launcher alive, no exit record) may not have
           # created its volume yet: prepare would take it for empty and it
           # would be marked delivered before the agent ran
@@ -772,7 +825,16 @@ module Shotgun
           end
           starting.each { |r| warn "shotgun: session #{r["id"]} is still starting; not delivered." }
         end
-        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures, held: held)
+        items = []
+        empty = []
+        # one prepare per backend: with podman alone, one call as before
+        pending.group_by { |r| backends.fetch(r["id"]) }.each do |backend, group|
+          ready, gone = Shotgun::Deliver.prepare(repo, group, mountpoint: backend.method(:workspace_path),
+                                                              wrap: backend.workspace_reader,
+                                                              failures: failures, held: held)
+          items.concat(ready)
+          empty.concat(gone)
+        end
         mark_held(dir, pending, held)
         empty.each do |r|
           Shotgun::Session.write(dir, Shotgun::Session.mark_delivered(r))
@@ -878,14 +940,21 @@ module Shotgun
         return usage_error("clean takes one of: a repo directory, --everywhere, --session <id>")
       end
 
-      plan, scope = clean_plan(rest.first, opts)
-      clean_run(plan, scope, opts)
+      plan, scope, refused = clean_plan(rest.first, opts)
+      status = clean_run(plan, scope, opts)
+      refused.zero? ? status : 2
     rescue Shotgun::Error => e
       usage_error(e.message)
     end
 
-    # What clean would do in its scope.
-    # @return [Array(Clean::Plan, Hash)] the plan, and the scope for --json
+    # What clean would do in its scope. Each session is planned through the
+    # backend it was started on (D11). One whose backend can't run here
+    # (unknown to this Shotgun, or podman found missing on the first podman
+    # call) is refused with D9's message and kept whole (left out of the
+    # plan); an unavailable backend's orphans under --everywhere are not
+    # swept. Either makes clean exit 2 while the rest goes on.
+    # @return [Array(Clean::Plan, Hash, Integer)] the plan, the scope for
+    #   --json, and how many sessions or backends were refused
     # @raise [Shotgun::Error] on a refused repo, an unknown session, or when
     #   podman can't say which sessions are running
     def self.clean_plan(repo_arg, opts)
@@ -906,7 +975,29 @@ module Shotgun
         located = Shotgun::Session.records(dir).map { |r| [r, dir] }
         scope = {"repo" => repo}
       end
-      running = located.empty? ? [] : Shotgun::Session.running_ids
+      backends = {} # session id => the backend that cleans it
+      refused = []
+      located = located.select do |record, _dir|
+        backends[record["id"]] = session_backend!(record)
+      rescue Shotgun::Backend::Unavailable => e
+        warn "shotgun: #{e.message}"
+        refused << record
+        false
+      end
+      missing = [] # backends found missing here
+      begin
+        running = located.empty? ? [] : Shotgun::Session.running_ids
+      rescue Shotgun::Error
+        raise unless Shotgun::Backend::Podman.engine_missing?
+
+        missing << Shotgun::Backend::Podman
+        podman, located = located.partition { |record, _dir| backends[record["id"]] == Shotgun::Backend::Podman }
+        podman.each do |record, _dir|
+          warn "shotgun: #{unavailable_session(record, "podman is not installed")}"
+          refused << record
+        end
+        running = []
+      end
       entries = located.map do |record, dir|
         exit = Shotgun::Lifecycle.read_exit(dir, record["id"])
         Shotgun::Clean::Entry.new(record: record, dir: dir, exit: exit,
@@ -915,46 +1006,68 @@ module Shotgun
       # one probe per volume or network
       volumes = {}
       networks = {}
-      podman = Shotgun::Clean.method(:podman)
-      # one listing for every session's signing key copy
-      secrets = located.empty? && !opts[:everywhere] ? {} : Shotgun::KeyTransport::DEFAULT.list
-      plan = Shotgun::Clean.plan(
-        entries, all: opts[:all],
+      available = located.empty? && !opts[:everywhere] ? [] : Shotgun::Backend.all - missing
+      # one listing per backend for every session's signing key copy
+      secrets = available.map { |b| b.key_transport.list }.reduce({}, :merge)
+      state_dir = lambda do |id|
+        path = (Shotgun::Paths.state_dir_path(id) rescue nil)
+        path if path && (File.symlink?(path) || File.exist?(path))
+      end
+      # one plan per backend, so each session's probes go to its own; with
+      # podman alone, one plan as before
+      plan = entries.group_by { |e| backends.fetch(e.record["id"]) }.map do |backend, group|
+        Shotgun::Clean.plan(
+          group, all: opts[:all],
                  secret_exists: ->(id) { secrets[id] },
-                 volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = !Shotgun::Deliver.mountpoint(v).nil? } },
-                 network_exists: ->(n) { networks.fetch(n) { networks[n] = podman.call(["network", "exists", n])[1] } },
-                 state_dir: lambda { |id|
-                   path = (Shotgun::Paths.state_dir_path(id) rescue nil)
-                   path if path && (File.symlink?(path) || File.exist?(path))
-                 }
-      )
-      plan += clean_everywhere(entries, podman, networks, secrets) if opts[:everywhere]
-      [plan, scope]
+                 volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = backend.workspace_exists?(v) } },
+                 network_exists: ->(n) { networks.fetch(n) { networks[n] = backend.network_exists?(n) } },
+                 state_dir: state_dir
+        )
+      end.reduce(Shotgun::Clean::EMPTY, :+)
+      unswept = []
+      if opts[:everywhere]
+        missing.each { |b| warn "shotgun: backend #{b::NAME} is not available: #{b::NAME} is not installed; its leftovers were not swept" }
+        unswept.concat(missing)
+      end
+      plan += clean_everywhere(entries, refused, available, networks, secrets, unswept) if opts[:everywhere]
+      [plan, scope, refused.size + unswept.size]
     end
 
     # --everywhere's extras: orphan agent-state dirs, dangling index links,
-    # egress networks a killed launch left (Egress.sweepable), signing key
-    # copies no record names, redundant per-repo image tags.
-    # @param secrets [Hash{String => String}] KeyTransport list
+    # egress networks a killed launch left, signing key copies no record
+    # names, redundant per-repo image tags. Networks and tags come from each
+    # backend not found missing; one found missing on its first call is
+    # skipped with a warning (8b). A refused session still counts as known,
+    # so nothing of it is taken for an orphan.
+    # @param refused [Array<Hash>] records whose backend is unavailable
+    # @param available [Array<Module>] the backends not found missing
+    # @param secrets [Hash{String => String}] their key transports' lists
+    # @param unswept [Array<Module>] collects the backends skipped here
     # @return [Clean::Plan]
-    def self.clean_everywhere(entries, podman, networks, secrets)
+    def self.clean_everywhere(entries, refused, available, networks, secrets, unswept)
       home = Shotgun::Paths.home
-      known = entries.map { |e| e.record["id"] }.to_set
+      records = entries.map(&:record) + refused
+      known = records.map { |r| r["id"] }.to_set
       actions = Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::STATE_ROOT), known)
       actions += Shotgun::Clean.dangling_index(File.join(Shotgun::Session.root(home), Shotgun::Session::INDEX))
       actions += Shotgun::Clean.orphan_secrets(secrets, known)
       planned = networks.select { |_n, exists| exists }.keys
-      actions += (Shotgun::Egress.sweepable(podman: podman) - planned).map do |name|
+      orphans = []
+      images = []
+      available.each do |backend|
+        found = backend.orphan_networks
+        images += backend.image_tags
+        orphans += found
+      rescue Shotgun::Error
+        raise unless backend.engine_missing?
+
+        warn "shotgun: backend #{backend::NAME} is not available: #{backend::NAME} is not installed; its leftovers were not swept"
+        unswept << backend
+      end
+      actions += (orphans - planned).map do |name|
         Shotgun::Clean::Action.new(kind: "egress", target: name, reason: "orphan")
       end
-      out, ok = podman.call(["images", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"])
-      raise Shotgun::Error, "podman images failed: #{out.strip}" unless ok
-
-      images = out.lines.filter_map do |line|
-        tag, id = line.split
-        [tag, id] if tag && id && !tag.include?("<none>")
-      end
-      repos = entries.map { |e| e.record["repo"] }
+      repos = records.map { |r| r["repo"] }
       repos += Shotgun::Approval.load_store(Shotgun::Approval.store_path).keys
       Shotgun::Clean::Plan.new(actions: actions, kept: []) +
         Shotgun::Clean.image_plan(images, known: Shotgun::Clean.known_tags(repos))
@@ -1004,7 +1117,9 @@ module Shotgun
       end
 
       results = {}
-      failed = Shotgun::Clean.execute(actions) do |action, error|
+      # every action is podman's this cycle; grouping them by backend comes
+      # with the second backend (the bubblewrap pitch)
+      failed = Shotgun::Backend::Podman.execute_cleanup(actions) do |action, error|
         results[action] = {"done" => error.nil?, **({"error" => error} if error)}
         next if opts[:json]
 
