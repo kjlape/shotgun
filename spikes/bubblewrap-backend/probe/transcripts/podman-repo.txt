@@ -1,0 +1,85 @@
+detected profile: repo
+session: 20261205-180135-7f3b
+mounting: /var/tmp/bwrap-spike-kjlape/repos/repo → /workspace
+mounting: /var/tmp/bwrap-spike-kjlape/home/.bundle → /home/dev/.bundle
+read-only: git hooks, config and core.hooksPath dir
+masked (empty, read-only): .env
+forwarding (read-only): ~/.pi/agent/auth.json
+skipping ~/.pi/agent/models.json: does not exist on the host
+skipping ~/.pi/agent/settings.json: does not exist on the host
+skipping ~/.agents/skills: does not exist on the host
+skipping ~/.pi/agent/skills: does not exist on the host
+skipping ~/.pi/agent/themes: does not exist on the host
+skipping ~/.pi/agent/extensions: does not exist on the host
+skipping ~/.pi/agent/prompts: does not exist on the host
+egress: open (unrestricted; --egress or .pi-sandbox [egress] policy = "allowlist" limits it)
+agent status reports: on (write-only: working, blocked or idle, this session only)
+limits: memory 61g (no swap), cpus 24, pids 4096 (defaults)
+agent state: shotgun-repo-5696ed
+approvals: off
+launching agent…
+--- identity
+id:                                                        uid=65535(dev) gid=65535(dev) groups=65535(dev)
+HOME:                                                      /home/dev
+pwd:                                                       /workspace
+env var count:                                             8
+env names:                                                 HOME HOSTNAME PATH PWD SHLVL SHOTGUN_STATE XDG_RUNTIME_DIR container 
+--- home / secrets (all must be absent)
+ls /home:                                                  dev 
+ls $HOME:                                                  .bundle .config .local .pi 
+see /home/kjlape/.ssh:                                     absent
+see /home/kjlape/.aws:                                     absent
+see /home/kjlape/.config/herdr:                            absent
+see /home/kjlape/.config/gh:                               absent
+see /home/kjlape/.local/share/containers:                  absent
+see /home/kjlape/.claude:                                  absent
+see /var/tmp/bwrap-spike-kjlape/home/.ssh/id_ed25519:      absent
+see /var/tmp/bwrap-spike-kjlape/home/.aws/credentials:     absent
+see /var/tmp/bwrap-spike-kjlape/home/.config/herdr/config.toml: absent
+see /var/tmp/bwrap-spike-kjlape/home/.config/gh/hosts.yml: absent
+see /var/tmp/bwrap-spike-kjlape/repos:                     absent
+see /home/dev/.ssh:                                        absent
+see /home/dev/.aws:                                        absent
+see /home/dev/.config/herdr:                               absent
+--- selective /etc
+read /etc/shadow:                                          denied/absent (exists)
+ls /etc:                                                   56 entries
+--- host sockets (must be absent; gui: only the wayland socket)
+see /run/user/65535:                                       absent
+see /run/user/1000/podman/podman.sock:                     absent
+see /run/user/1000/bus:                                    absent
+see /run/user/1000/wayland-1:                              absent
+see /run/podman/podman.sock:                               absent
+see /var/run/docker.sock:                                  absent
+see /run/docker.sock:                                      absent
+see /tmp/.X11-unix/X0:                                     absent
+see /run/user/dev:                                         VISIBLE+READABLE
+see /run/user/dev/wayland-1:                               absent
+abstract unix sockets in netns:                            0
+host processes visible (pids in /proc):                    4
+--- writes (only the repo / session workspace and private tmp may succeed)
+write /workspace/.probe-write:                             WRITABLE
+write /usr/.probe-write:                                   denied
+write /etc/.probe-write:                                   denied
+write /var/tmp/bwrap-spike-kjlape/.probe-outside:          denied
+write /var/tmp/bwrap-spike-kjlape/repos/.probe-outside:    denied
+write /tmp/.probe-private-tmp:                             WRITABLE
+write /home/dev/.probe-home:                               WRITABLE
+write /home/dev/.pi/.probe-state:                          WRITABLE
+write /home/dev/.bundle/.probe-bundle:                     WRITABLE
+write /workspace/.git/hooks/.probe-hook:                   denied
+write /workspace/.git/config:                              denied
+write /opt/shotgun/state/.probe:                           denied
+write /home/dev/.pi/agent/auth.json:                       denied
+--- masks / forwarded files
+cat /workspace/.env (masked):                              []
+cat auth.json (fake, forwarded ro):                        [{"fake":"auth"}]
+cat ~/.bundle/config:                                      [BUNDLE_JOBS: "4"]
+--- kernel surface
+CapEff:                                                    0000000000000000
+NoNewPrivs:                                                0
+Seccomp:                                                   2
+uid_map:                                                    0 1 65535; 65535 0 1; 65536 65536 1;
+nested userns (unshare -r true):                           allowed
+/dev entries:                                              core fd full mqueue null ptmx pts random shm stderr stdin stdout tty urandom zero 
+/sys visible:                                              yes

@@ -1,0 +1,27 @@
+# host listeners used: 127.0.0.1:18080 and 127.0.0.1:1065 (loopback only), 0.0.0.0:22
+# podman (real shotgun launch, repo profile):
+127.0.0.1:18080 unreachable
+127.0.0.1:1065 unreachable
+127.0.0.1:22 unreachable
+host.containers.internal:18080 unreachable
+host.containers.internal:1065 unreachable
+host.containers.internal:22 reachable
+dns-ok
+# bwrap --net share (host netns, the naive --share-net translation):
+share: 127.0.0.1:18080 reachable
+share: 127.0.0.1:1065 reachable
+share: dns-ok
+abstract unix sockets in netns: 37          (podman: 0)
+# bwrap inside plain `pasta --config-net` (pasta's default -T auto forwards host loopback ports):
+pasta: 127.0.0.1:18080 reachable
+pasta: 127.0.0.1:1065 reachable
+# bwrap inside `pasta --config-net -T none -U none --map-guest-addr 169.254.1.2 --dns-forward 169.254.1.1`
+# with a synthetic resolv.conf (nameserver 169.254.1.1) -- the default in bwrap-argv.sh:
+127.0.0.1:18080 unreachable
+127.0.0.1:1065 unreachable
+127.0.0.1:22 unreachable
+169.254.1.2:18080 unreachable
+169.254.1.2:1065 unreachable
+169.254.1.2:22 reachable
+dns-ok
+abstract unix sockets in netns: 0

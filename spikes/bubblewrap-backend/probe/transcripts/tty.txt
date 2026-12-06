@@ -1,0 +1,4 @@
+[default (--new-session)] int: ready size=24 80 | ^C  (wait status 2)
+[default (--new-session)] eof: hello | hello | cat-saw-EOF  (wait status 0)
+[--no-new-session] int: ready size=24 80 | got-WINCH size=50 132 | ^Cgot-INT  (wait status 0)
+[--no-new-session] eof: hello | hello | cat-saw-EOF  (wait status 0)

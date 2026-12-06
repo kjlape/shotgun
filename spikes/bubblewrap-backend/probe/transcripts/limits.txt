@@ -1,0 +1,7 @@
+$ bwrap-argv.sh repo --limits -- sh -c 'cat /proc/self/cgroup; sleep 4'   (host reads the sandbox's cgroup while it sleeps)
+host: sandbox cgroup /user.slice/user-1000.slice/user@1000.service/app.slice/run-p4121546-i25077423.scope
+  memory.max = 65498251264
+  memory.swap.max = 0
+  cpu.max = 2400000 100000
+  pids.max = 4096
+in sandbox: 0::/

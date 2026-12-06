@@ -1,0 +1,9 @@
+$ materialize.sh clone repos/git fb1 /tmp/claude-1000/s/950192556643/scratchpad/tmpfs-sessions/fb1   # /tmp/claude-1000/s/950192556643/scratchpad/tmpfs-sessions is tmpfs
+reflink: no (tmpfs)
+seeded: fallback checkout of HEAD (tracked files only; ignored paths NOT seeded)
+verify: MISMATCH against the parent:
+9d8
+< node_modules/
+## shotgun/fb1
+tree: /tmp/claude-1000/s/950192556643/scratchpad/tmpfs-sessions/fb1
+ls -A /tmp/claude-1000/s/950192556643/scratchpad/tmpfs-sessions/fb1: .git .gitignore index.js .pi-sandbox README.md 
