@@ -925,9 +925,14 @@ module Shotgun
     def self.clean_everywhere(entries, podman, networks, secrets)
       home = Shotgun::Paths.home
       known = entries.map { |e| e.record["id"] }.to_set
-      actions = Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::STATE_ROOT), known)
+      orphans = Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::STATE_ROOT), known)
+      orphans += Shotgun::Clean.orphan_secrets(secrets, known)
+      # a launch since `entries` was read claimed its record before it made
+      # its state dir or key copy, so records read now (after both listings)
+      # name every live session's leftovers
+      fresh = Shotgun::Session.records_everywhere.map { |r| r["id"] }.to_set
+      actions = orphans.reject { |a| fresh.include?(a.session_id) }
       actions += Shotgun::Clean.dangling_index(File.join(Shotgun::Session.root(home), Shotgun::Session::INDEX))
-      actions += Shotgun::Clean.orphan_secrets(secrets, known)
       planned = networks.select { |_n, exists| exists }.keys
       actions += (Shotgun::Egress.sweepable(podman: podman) - planned).map do |name|
         Shotgun::Clean::Action.new(kind: "egress", target: name, reason: "orphan")
@@ -1088,7 +1093,7 @@ module Shotgun
       end
 
       lc.request_stop(dir, id, mode)
-      launcher = record["pid"].is_a?(Integer) && lc.alive?(record["pid"])
+      launcher = lc.launcher_alive?(record)
       if containers.empty? && launcher
         # a launcher still starting may be about to create the container;
         # an exit record ([], truthy) ends the wait too
@@ -1101,7 +1106,7 @@ module Shotgun
       ended = wait_for(lc::LAUNCHER_WAIT) { lc.read_exit(dir, id) } if launcher
       # a launcher still alive will clean up and write the real exit record
       # itself (first writer wins), so stop must not do either under it
-      if !ended && launcher && lc.alive?(record["pid"])
+      if !ended && launcher && lc.launcher_alive?(record)
         puts(if containers.empty?
                "#{mode} requested: session #{id} is still starting and will not launch"
              else

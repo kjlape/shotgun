@@ -119,6 +119,7 @@ class Shotgun::Lifecycle
       "image" => plan.image || Shotgun::Launch::DEFAULT_IMAGE,
       "container" => container,
       "pid" => pid,
+      "pid_start" => start_time(pid),
       "state_volume" => Shotgun::Slug.state_volume(plan.repo_dir),
       "egress" => {
         "enabled" => egress&.enabled ? true : false,
@@ -227,13 +228,42 @@ class Shotgun::Lifecycle
     return "delivered" if record["git"] != false && record["delivered"]
     return "ended" if exit
     return "unknown" if running.nil?
-    return "starting" if record["pid"].is_a?(Integer) && alive.call(record["pid"])
+    return "starting" if record["pid"].is_a?(Integer) && alive.call(record["pid"]) && same_launcher?(record)
 
     "ended"
   end
 
+  # Whether the record's launcher is still running: its pid exists and, when
+  # the record carries the launcher's start time, the process under that pid
+  # started then (a SIGKILLed launcher's pid may since have been reused, and
+  # an unrelated process must not hold the session "starting" forever).
+  # @param record [Hash]  @return [Boolean]
+  def self.launcher_alive?(record)
+    record["pid"].is_a?(Integer) && alive?(record["pid"]) && same_launcher?(record)
+  end
+
+  # @return [Boolean] false only when the record names the launcher's start
+  #   time and the process under its pid started at another time
+  def self.same_launcher?(record)
+    recorded = record["pid_start"]
+    return true unless recorded.is_a?(Integer)
+
+    current = start_time(record["pid"])
+    current.nil? || current == recorded
+  end
+
+  # The process's start time in clock ticks since boot (/proc/<pid>/stat
+  # field 22); nil where /proc can't say.
+  # @param pid [Integer]  @return [Integer, nil]
+  def self.start_time(pid)
+    stat = File.read("/proc/#{pid}/stat")
+    Integer(stat[(stat.rindex(")") + 2)..].split[19], exception: false)
+  rescue SystemCallError, NoMethodError, TypeError
+    nil
+  end
+
   # Whether a process with this pid exists (a launcher's). A reused pid
-  # reads as alive; the record's exit file still settles "ended".
+  # reads as alive; launcher_alive? tells the launcher from a stranger.
   def self.alive?(pid)
     Process.kill(0, pid)
     true

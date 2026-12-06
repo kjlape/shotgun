@@ -5,9 +5,12 @@ require_relative "paths"
 class Shotgun::GitDir
   WORKSPACE = "/workspace"
   # Sandbox paths shotgun mounts something of its own on: the workspace, git
-  # mode's read-only /host, and the state volume. A common dir may sit next to
-  # them but not on, in or above them.
-  RESERVED = [WORKSPACE, "/host", "#{Shotgun::Paths::SANDBOX_HOME}/.pi"].freeze
+  # mode's read-only /host, the state volume, the agent-state channel and
+  # Codex's forwarded config (/opt/shotgun), the signing key copy
+  # (/run/secrets) and the agents' session-only homes. A common dir may sit
+  # next to them but not on, in or above them.
+  RESERVED = [WORKSPACE, "/host", "#{Shotgun::Paths::SANDBOX_HOME}/.pi", "/opt/shotgun", "/run/secrets",
+              "#{Shotgun::Paths::SANDBOX_HOME}/.claude", "#{Shotgun::Paths::SANDBOX_HOME}/.codex"].freeze
 
   # A linked worktree's (or submodule's) .git is a file pointing at a git dir
   # outside the repo, usually <main checkout>/.git/worktrees/<name>. Git inside
