@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 120
 axis: business rule
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [ef38258]
 ---
 
 # Slice 03 — Opt a repo into signing

@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 195
 axis: none
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [db53a81]
 ---
 
 # Slice 01 — Create and show the agent signing key

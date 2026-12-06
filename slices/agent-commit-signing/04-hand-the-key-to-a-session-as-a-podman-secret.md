@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 180
 axis: workflow step
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [60ad507]
 ---
 
 # Slice 04 — Hand the key to a session as a Podman secret

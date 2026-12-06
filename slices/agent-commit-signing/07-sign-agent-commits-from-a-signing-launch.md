@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 30
 axis: workflow step
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [a27c0c2]
 ---
 
 # Slice 07 — Sign agent commits from a signing launch

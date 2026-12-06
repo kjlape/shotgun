@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 90
 axis: workflow step
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [7dc87d4]
 ---
 
 # Slice 05 — Report signatures on delivery

@@ -1,12 +1,12 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-05
 audited: ~
 est_loc: 30
 axis: workflow step
 analogue: none (team norm not established)
 pr: ~
-commits: ~
+commits: [e804cc0]
 ---
 
 # Slice 06 — Sign commits in the session clone

@@ -1,8 +1,8 @@
 ---
-status: planned
+status: completed
 pitch: pitches/agent-commit-signing.md
 cycle_started: 2026-12-05
-cycle_completed: ~
+cycle_completed: 2026-12-05
 audited: ~
 ---
 
@@ -129,15 +129,15 @@ Every other file has a single owner: `paths.rb` (01); `override.rb`, `approval.r
 
 ### Ship checkpoints
 
-- [ ] After 01: `HOME=$(mktemp -d) exe/shotgun signing create --name "Test agent" --email agent@example.com` prints a fingerprint and an `ssh-ed25519 …` line; `exe/shotgun signing status` exits 0, and exits 1 under an empty `HOME`
-- [ ] After 02: `exe/shotgun signing remove --yes` removes the store files and says to remove the key from the forge
-- [ ] After 03: `SHOTGUN_NO_LAUNCH=1 exe/shotgun --yolo <git+signing repo> sh` prints `signing: agent key SHA256:… as … <…>, expires …`; with no key it exits 2 with no `usage:` line; `--headless` adds `{"headless":"refused","reason":"signing_key_missing",…,"exit_code":2}`
-- [ ] After 04: `SHOTGUN_INTEGRATION=1 bundle exec ruby -Itest test/shotgun/key_transport_integration_test.rb` reads the key at `/run/secrets/shotgun-signing-<id>` and leaves no secret behind
-- [ ] After 05: `bundle exec ruby -Itest test/shotgun/deliver_test.rb -n /signature/` passes for every D15 wording
-- [ ] After 06: the image is rebuilt (`podman build -t localhost/shotgun-agent:latest container/`); `SHOTGUN_INTEGRATION=1 bundle exec ruby -Itest test/shotgun/signing_clone_integration_test.rb` shows an `SSH SIGNATURE` on an agent commit
-- [ ] After 07: `SHOTGUN_INTEGRATION=1 bundle exec rake` passes, including `signing_acceptance_integration_test.rb`
-- [ ] Final: the pitch's outcome, "agent commits should show up as Verified, under an identity that is clearly the agent's and not mine, without giving the sandbox anything of mine": a `signing = true` launch commits as the agent identity, `shotgun deliver` reports `all signed by agent key`, and `podman secret ls` lists no `shotgun-signing-*` afterwards
-- [ ] Size review: fill each slice's `pr`/`commits`; record actual non-test LOC against `est_loc` here and carry the ratios into the next cycle's calibration
+- [x] After 01: `HOME=$(mktemp -d) exe/shotgun signing create --name "Test agent" --email agent@example.com` prints a fingerprint and an `ssh-ed25519 …` line; `exe/shotgun signing status` exits 0, and exits 1 under an empty `HOME`
+- [x] After 02: `exe/shotgun signing remove --yes` removes the store files and says to remove the key from the forge
+- [x] After 03: `SHOTGUN_NO_LAUNCH=1 exe/shotgun --yolo <git+signing repo> sh` prints `signing: agent key SHA256:… as … <…>, expires …`; with no key it exits 2 with no `usage:` line; `--headless` adds `{"headless":"refused","reason":"signing_key_missing",…,"exit_code":2}`
+- [x] After 04: `SHOTGUN_INTEGRATION=1 bundle exec ruby -Itest test/shotgun/key_transport_integration_test.rb` reads the key at `/run/secrets/shotgun-signing-<id>` and leaves no secret behind
+- [x] After 05: `bundle exec ruby -Itest test/shotgun/deliver_test.rb -n /signature/` passes for every D15 wording
+- [x] After 06: the image is rebuilt (`podman build -t localhost/shotgun-agent:latest container/`); `SHOTGUN_INTEGRATION=1 bundle exec ruby -Itest test/shotgun/signing_clone_integration_test.rb` shows an `SSH SIGNATURE` on an agent commit
+- [x] After 07: `SHOTGUN_INTEGRATION=1 bundle exec rake` passes, including `signing_acceptance_integration_test.rb`
+- [x] Final: the pitch's outcome, "agent commits should show up as Verified, under an identity that is clearly the agent's and not mine, without giving the sandbox anything of mine": a `signing = true` launch commits as the agent identity, `shotgun deliver` reports `all signed by agent key`, and `podman secret ls` lists no `shotgun-signing-*` afterwards
+- [x] Size review: fill each slice's `pr`/`commits`; record actual non-test LOC against `est_loc` here and carry the ratios into the next cycle's calibration
 
 ## Architecture Conventions
 
@@ -160,3 +160,27 @@ None of these is covered by D1–D19. Builders must not guess them; each slice t
 3. **D15 wording for cases it doesn't show:** a single commit that is unsigned (`1 commit, unsigned`? `1 commit, none signed`?), a single commit signed by another key (`1 commit, not signed by agent key`?), and several commits all signed by other keys (`2 commits, none signed by agent key`, or the general form `2 commits, 2 not signed by agent key`?). (Affects `05`.)
 4. **Fingerprint display:** the pitch's examples abbreviate it (`SHA256:Qm4v…9xT`). Print the full `SHA256:…` fingerprint everywhere (it is what users compare with the forge), or abbreviate it in the launch summary only? (Affects `01`, `03`.)
 5. **D4's "host git user.email" for the create warning:** compare against the global identity only (`git config --global user.email`), or the identity as resolved from the directory `create` runs in (global plus that repo's local config)? (Affects `01`.)
+
+## Closing notes (2026-12-05)
+
+### What landed
+
+Slices 01-07 on `cycle/agent-commit-signing`, plus the review fixes:
+
+- `shotgun signing create|status|remove`, a protected key store under `~/.local/share/shotgun/signing/`, and `signing = true` in `.pi-sandbox` behind approval, refused (exit 2) without a usable key.
+- The key reaches a session only as a per-session Podman secret (`/run/secrets/shotgun-signing-<id>`), removed however the session ends and swept by `shotgun clean`.
+- Agent commits in the session clone are SSH-signed as the agent identity; `shotgun deliver` reports a signature verdict per branch against the session record's key.
+- Review fixes: git's gpg and x509 verifiers are pinned to a no-op when deliver checks signatures, `signing remove` deletes a malformed store and sweeps ended sessions' key copies, key-store problems print without the usage line, the key is re-checked at handover (removed or rotated since planning refuses with exit 2) and a stale same-named secret is replaced, and the two PATH-lookup helpers are shared.
+
+### Adversarial review
+
+Verdict SHIP-WITH-CAVEATS: 3 of 3 reviewers (auditor, adversary, pragmatist) said ship, 0 critical findings, 4 warnings and 7 info. Seven cross-validated findings were fixed (above). The user chose to leave two disputed findings unfixed this cycle, filed as bugs:
+
+- `deliver-signatures-not-checked-hides-reason`: `signatures not checked` doesn't say why.
+- `deliver-signature-check-has-no-cap-or-timeout`: signature verification runs one `git log` over the agent's whole range with no cap or timeout.
+
+Known gaps found while closing, filed as bugs and left for the human to decide: `signing-key-expiry-not-rechecked-at-handover`, `signing-key-malformed-at-handover-exits-3`, `signing-remove-without-key-skips-secret-sweep`.
+
+### Size actuals vs estimates
+
+Non-test `lib/`, `exe/` and `container/` changes: 981 insertions, 60 deletions across 17 files (`git diff --stat master...cycle/agent-commit-signing -- lib exe container`), against the ~700 LOC estimate: about 1.4x gross insertions (comments and doc comments included; review-fix commits are in the total). Per-slice actuals were not recorded; `exe/shotgun` (271 lines changed) and `lib/shotgun/signing.rb` (234) carried most of it. The 1.5x default inflation factor held.
