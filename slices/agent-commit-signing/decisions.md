@@ -56,3 +56,9 @@ Pitch: pitches/agent-commit-signing.md (SSH signing key, as pitched; no GPG). Pi
 | D28 | `signing remove` on a malformed `key.json`: after the same y/N (or --yes), deletes the key files anyway, says the store was malformed (no fingerprint shown). `create` still refuses until removed. |
 
 Fix everything the review cross-validated, except the two disputed findings (deliver's `:unchecked` reason; capping verification) — user's call.
+
+## Integration decision (2026-12-05, master gained `--git` / `--profile` supervisor flags)
+
+| # | Decision |
+|---|---|
+| D29 | Supersedes D18's source rule: `signing = true` needs git mode from EITHER `.pi-sandbox` `git = true` OR the host `--git` flag. Without git mode from either source, still refused (exit 2). Signing itself still needs the per-repo approval (D8); `--git` grants no signing approval. |
