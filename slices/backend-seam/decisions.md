@@ -44,3 +44,9 @@ Evidence: [spikes/bubblewrap-backend/findings.md](../../spikes/bubblewrap-backen
 - **D19.** The summary gains one line, `backend: podman (rootless)`. `shotgun sessions` gains a BACKEND column.
 - **D20.** `docs/profiles.md` restates the guarantees per backend, in a single Podman column.
 - **D21.** No second backend ships, and none of the bwrap-only work does.
+
+## Confirmed after slicing (2026-12-05)
+- **D22.** The user approved the bet on 2026-12-05 and skipped the stress test.
+- **D23.** D9 is amended to keep today's exit codes. The refusal message stays as D9 words it. `stop`/`kill` exit 3 wherever they do today for a missing engine; every other D9 refusal exits 2. The pitch's No Go on exit codes holds.
+- **D24.** The user confirmed D6 and D13 as written.
+- **D25.** The user accepted every proposed default in 00-overview.md "Open questions for the user", items 2–7, 8b, 8c and 9, as binding. Item 8a is replaced by D23.
