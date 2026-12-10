@@ -19,6 +19,7 @@ module Shotgun
       when "signing" then signing(argv)
       when "sessions" then sessions(argv)
       when "stop", "kill" then stop(argv, command)
+      when "skill" then skill(argv)
       when "--help", "-h", "help" then help(argv)
       else
         # default: shotgun <repo> [args…] — run is implicitly the agent command
@@ -1176,7 +1177,15 @@ module Shotgun
             "shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | " \
             "shotgun scaffold [--file <path>] | " \
             "shotgun signing create --name <n> --email <e> [--expires <when>] | shotgun signing status | shotgun signing remove [--yes] | " \
-            "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id>"
+            "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id> | shotgun skill"
+
+    # skill: prints a SKILL.md teaching an agent to drive shotgun (Shotgun::SKILL).
+    def self.skill(argv)
+      return usage_error("skill takes no arguments") unless argv.empty?
+
+      print Shotgun::SKILL
+      0
+    end
 
     # --help/-h/help: prints the usage line (every subcommand with its
     # syntax, scaffold included) plus a hint on scaffold. Pure output, exit 0;
@@ -1202,6 +1211,7 @@ module Shotgun
       puts "  signing create|status     make the agent signing key (--name, --email, [--expires 30d|4w|YYYY-MM-DD]) or show it; exit 1 from status when it is missing or expired"
       puts "  signing remove [--yes]    delete the agent signing key and ended sessions' leftover key copies (asks y/N on a terminal); remove it from your forge too"
       puts "  scaffold [--file <path>]  write a starting Containerfile into the current repo and set the containerfile key"
+      puts "  skill                     print a SKILL.md that teaches an agent to use shotgun"
       0
     end
 
