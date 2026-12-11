@@ -43,6 +43,40 @@ class Shotgun::ComposeIntegrationTest < Minitest::Test
     end
   end
 
+  # Nothing but container/healthchecks.sh runs nested healthchecks: without it
+  # `up` waits for db to turn healthy forever, and sick never turns unhealthy.
+  def test_nested_healthchecks_run_so_service_healthy_releases
+    Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
+      File.write File.join(dir, "compose.yaml"), <<~YML
+        services:
+          db:
+            image: "docker.io/library/busybox:latest"
+            command: ["sleep", "infinity"]
+            healthcheck: { test: ["CMD", "true"], interval: 2s, timeout: 2s, retries: 3 }
+          app:
+            image: "docker.io/library/busybox:latest"
+            command: ["sh", "-c", "echo APP_STARTED; sleep infinity"]
+            depends_on: { db: { condition: service_healthy } }
+          sick:
+            image: "docker.io/library/busybox:latest"
+            command: ["sleep", "infinity"]
+            healthcheck: { test: ["CMD", "false"], interval: 1s, timeout: 2s, retries: 2 }
+      YML
+
+      # bounds: the image pull plus a check; two checks a second apart
+      script = <<~SH
+        timeout -k 5 90 podman-compose up -d || { echo "up failed or hung"; podman ps -a; exit 1; }
+        podman logs workspace_app_1
+        timeout 20 podman wait --condition=unhealthy workspace_sick_1 || { podman ps -a; exit 1; }
+      SH
+      # its own bound: a session nothing ends would hang the suite
+      out, err, status = Open3.capture3("timeout", "-k", "15", "180", exe, "run", dir, "--", "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/APP_STARTED/, out)
+    end
+  end
+
   def test_host_path_mount_fails_inside_sandbox
     Dir.mktmpdir do |dir|
       sandbox_repo(dir)
