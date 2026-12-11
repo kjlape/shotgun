@@ -146,6 +146,15 @@ What it costs:
 - **More moving parts.** The nested engine's network (slirp4netns) and
   service start-up add latency and failure modes to every run.
 
+Healthchecks work, so `depends_on: condition: service_healthy` does too.
+Podman normally has systemd run them; the sandbox has none, so Shotgun runs
+each container's check itself: first when the container starts, then at its
+`interval`. Compose's `start_interval` is ignored (podman drops it without a
+startup command), so a service with a long `interval` that fails its first
+check waits that long for the next one. An image built from your own recipe
+runs no healthchecks if it was scaffolded before Shotgun did this: replace
+its embedded-files `RUN` with the one a fresh `shotgun scaffold` writes.
+
 What it buys: the services run exactly as the developers' `docker-compose.yml`
 describes them (same images, same versions, same config). There is no second
 recipe to keep in step.

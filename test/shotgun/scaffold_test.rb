@@ -65,6 +65,8 @@ class Shotgun::ScaffoldTest < Minitest::Test
                  written.fetch("/home/dev/.config/containers/containers.conf").b
     assert_equal File.read(File.join(CONTAINER, "entrypoint.sh")).b,
                  written.fetch("/usr/local/bin/shotgun-entrypoint").b
+    assert_equal File.read(File.join(CONTAINER, "healthchecks.sh")).b,
+                 written.fetch("/usr/local/bin/shotgun-healthchecks").b
   end
 
   # --- Scaffold.run ----------------------------------------------------------

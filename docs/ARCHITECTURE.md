@@ -198,7 +198,8 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
 | `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, Claude Code, Codex (pinned), `dev` user uid 65535 | changing the sandbox userland |
 | `container/{storage,containers}.conf` | nested engine: vfs storage, slirp4netns networking | nested engine config |
-| `container/entrypoint.sh` | starts the nested podman API socket when `DOCKER_HOST` is set | — |
+| `container/entrypoint.sh` | starts the nested podman API socket and the healthcheck scheduler when `DOCKER_HOST` is set | — |
+| `container/healthchecks.sh` | runs nested containers' healthchecks on their intervals (podman leaves that to systemd, which the sandbox lacks) | nested healthchecks |
 
 ## How profiles compose
 
