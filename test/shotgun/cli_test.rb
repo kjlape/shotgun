@@ -33,6 +33,29 @@ module Shotgun
       end
     end
 
+    def test_skill_prints_a_skill_md_and_exits_zero
+      out, err, status = Open3.capture3(exe, "skill")
+      assert_equal 0, status.exitstatus, err
+      assert_empty err
+      assert_match(/\A---\nname: shotgun\ndescription: .+\n---\n/, out)
+    end
+
+    # The skill names only flags the CLI documents, so it can't drift from them.
+    def test_skill_flags_all_appear_in_help
+      skill, = Open3.capture3(exe, "skill")
+      help, = Open3.capture3(exe, "--help")
+      flags = skill.scan(/(?<![\w-])--[a-z][a-z-]+/).uniq - ["--help"]
+      refute_empty flags
+      flags.each { |flag| assert_includes help, flag, "skill names #{flag}, which --help doesn't" }
+    end
+
+    def test_skill_with_arguments_is_a_usage_error
+      out, err, status = Open3.capture3(exe, "skill", "extra")
+      assert_equal 2, status.exitstatus
+      assert_empty out
+      assert_match(/skill takes no arguments/, err)
+    end
+
     def test_detect_missing_directory_exits_nonzero
       out, err, status = Open3.capture3(exe, "detect", "/nonexistent/nope")
       refute_equal 0, status.exitstatus

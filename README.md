@@ -487,6 +487,8 @@ shotgun backends                           # this host's backends, availability,
 - **`shotgun clean --session <id> --yes`** (or `shotgun deliver --clean`) removes a finished session's leftovers without a prompt; see [`shotgun clean`](#shotgun-clean). `--json` reports what was removed.
 - **`shotgun stop|kill <id>`** works on a session started by any shotgun process, including one whose launcher was killed. It ends the session the way a normal exit does: the container (run with `--rm`) goes, and the egress proxy and network are removed; the session volume stays for `deliver`. A stop that arrives before the container starts keeps it from starting. If the launcher is still alive but hasn't recorded the end within 15 seconds, `stop` reports the request as pending and leaves the cleanup and exit record to the launcher. Stopping already-ended sessions exits 0.
 
+To teach an agent on the host all of this in about 300 words, install its skill: `mkdir -p ~/.claude/skills/shotgun && shotgun skill > ~/.claude/skills/shotgun/SKILL.md`.
+
 Exit statuses of a launch:
 
 | Status | Reason (`exit` event) | Meaning |
