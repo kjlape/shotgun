@@ -24,7 +24,7 @@ class Shotgun::StateBrokerIntegrationTest < Minitest::Test
   end
 
   def teardown
-    system("podman", "rm", "-f", "--filter", "label=shotgun.session=#{@id}", out: File::NULL, err: File::NULL)
+    system("podman", "rm", "-f", "--filter", "label=shotgun.session=#{@id}", out: File::NULL, err: File::NULL) if @id
     super
     FileUtils.rm_rf(@tmp) if @tmp
   end

@@ -56,7 +56,7 @@ class Shotgun::UnattendedAcceptanceIntegrationTest < Minitest::Test
   end
 
   def teardown
-    system("podman", "rm", "-f", "--filter", "label=shotgun.session=#{@id}", out: File::NULL, err: File::NULL)
+    system("podman", "rm", "-f", "--filter", "label=shotgun.session=#{@id}", out: File::NULL, err: File::NULL) if @id
     leaked = @networks_before ? egress_networks - @networks_before : []
     leaked.each { |name| system("podman", "network", "rm", "-f", name, out: File::NULL, err: File::NULL) }
     super
