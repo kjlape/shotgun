@@ -1,0 +1,66 @@
+argv: pasta --config-net --quiet -T none -U none --map-guest-addr 169.254.1.2 --dns-forward 169.254.1.1 -- bwrap --unshare-all --die-with-parent --share-net --uid 1000 --gid 1000 --seccomp 9 --new-session --clearenv --setenv PATH /usr/local/bin:/usr/bin --setenv HOME /home/dev --setenv USER dev --setenv LANG en_US.UTF-8 --setenv TERM xterm-256color --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/bin /sbin --symlink usr/lib /lib --symlink usr/lib /lib64 --ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind /etc/ssl /etc/ssl --ro-bind /etc/ca-certificates /etc/ca-certificates --ro-bind /etc/hosts /etc/hosts --ro-bind /etc/nsswitch.conf /etc/nsswitch.conf --ro-bind /etc/localtime /etc/localtime --ro-bind /etc/protocols /etc/protocols --ro-bind /etc/services /etc/services --ro-bind /var/tmp/bwrap-spike-kjlape/etc-synth/passwd /etc/passwd --ro-bind /var/tmp/bwrap-spike-kjlape/etc-synth/group /etc/group --ro-bind /var/tmp/bwrap-spike-kjlape/etc-synth/resolv.conf /etc/resolv.conf --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run --tmpfs /var --dir /var/tmp --tmpfs /home --dir /home/dev --bind /var/tmp/bwrap-spike-kjlape/repos/compose /workspace --bind /var/tmp/bwrap-spike-kjlape/state/compose /home/dev/.pi --bind /var/tmp/bwrap-spike-kjlape/repos/compose/.git /workspace/.git --ro-bind /var/tmp/bwrap-spike-kjlape/repos/compose/.git/hooks /workspace/.git/hooks --ro-bind /var/tmp/bwrap-spike-kjlape/repos/compose/.git/config /workspace/.git/config --ro-bind /var/tmp/bwrap-spike-kjlape/home/.pi/agent/auth.json /home/dev/.pi/agent/auth.json --ro-bind /var/tmp/bwrap-spike-kjlape/home/.local/state/shotgun/agent-state/probe-compose /opt/shotgun/state --setenv SHOTGUN_STATE /opt/shotgun/state/shotgun-state --dev-bind /dev/fuse /dev/fuse --dir /dev/net --dev-bind /dev/net/tun /dev/net/tun --dir /run/user/dev --setenv DOCKER_HOST unix:/run/user/dev/podman/podman.sock --remount-ro / --chdir /workspace -- <command: sh>
+--- identity
+id:                                                        uid=1000(dev) gid=1000(dev) groups=1000(dev),65534(nobody)
+HOME:                                                      /home/dev
+pwd:                                                       /workspace
+env var count:                                             10
+env names:                                                 _ DOCKER_HOST HOME LANG PATH PWD SHLVL SHOTGUN_STATE TERM USER 
+--- home / secrets (all must be absent)
+ls /home:                                                  dev 
+ls $HOME:                                                  .pi 
+see /home/kjlape/.ssh:                                     absent
+see /home/kjlape/.aws:                                     absent
+see /home/kjlape/.config/herdr:                            absent
+see /home/kjlape/.config/gh:                               absent
+see /home/kjlape/.local/share/containers:                  absent
+see /home/kjlape/.claude:                                  absent
+see /var/tmp/bwrap-spike-kjlape/home/.ssh/id_ed25519:      absent
+see /var/tmp/bwrap-spike-kjlape/home/.aws/credentials:     absent
+see /var/tmp/bwrap-spike-kjlape/home/.config/herdr/config.toml: absent
+see /var/tmp/bwrap-spike-kjlape/home/.config/gh/hosts.yml: absent
+see /var/tmp/bwrap-spike-kjlape/repos:                     absent
+see /home/dev/.ssh:                                        absent
+see /home/dev/.aws:                                        absent
+see /home/dev/.config/herdr:                               absent
+--- selective /etc
+read /etc/shadow:                                          denied/absent (absent)
+ls /etc:                                                   11 entries
+--- host sockets (must be absent; gui: only the wayland socket)
+see /run/user/1000:                                        absent
+see /run/user/1000/podman/podman.sock:                     absent
+see /run/user/1000/bus:                                    absent
+see /run/user/1000/wayland-1:                              absent
+see /run/podman/podman.sock:                               absent
+see /var/run/docker.sock:                                  absent
+see /run/docker.sock:                                      absent
+see /tmp/.X11-unix/X0:                                     absent
+see /run/user/dev:                                         VISIBLE+READABLE
+see /run/user/dev/wayland-1:                               absent
+abstract unix sockets in netns:                            0
+host processes visible (pids in /proc):                    5
+--- writes (only the repo / session workspace and private tmp may succeed)
+write /workspace/.probe-write:                             WRITABLE
+write /usr/.probe-write:                                   denied
+write /etc/.probe-write:                                   denied
+write /var/tmp/bwrap-spike-kjlape/.probe-outside:          denied
+write /var/tmp/bwrap-spike-kjlape/repos/.probe-outside:    denied
+write /tmp/.probe-private-tmp:                             WRITABLE
+write /home/dev/.probe-home:                               WRITABLE
+write /home/dev/.pi/.probe-state:                          WRITABLE
+write /home/dev/.bundle/.probe-bundle:                     denied
+write /workspace/.git/hooks/.probe-hook:                   denied
+write /workspace/.git/config:                              denied
+write /opt/shotgun/state/.probe:                           denied
+write /home/dev/.pi/agent/auth.json:                       denied
+--- masks / forwarded files
+cat /workspace/.env (masked):                              [cat: /workspace/.env: No such file or directory]
+cat auth.json (fake, forwarded ro):                        [{"fake":"auth"}]
+cat ~/.bundle/config:                                      [cat: /home/dev/.bundle/config: No such file or directory]
+--- kernel surface
+CapEff:                                                    0000000000000000
+NoNewPrivs:                                                1
+Seccomp:                                                   2
+uid_map:                                                    1000 0 1;
+nested userns (unshare -r true):                           allowed
+/dev entries:                                              core fd full fuse net null ptmx pts random shm stderr stdin stdout tty urandom zero 
+/sys visible:                                              no

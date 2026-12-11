@@ -240,7 +240,7 @@ class Shotgun::Session
   #   (git mode only: a workspace record has neither) and the lifecycle
   #   "mounts" list following it: the session volume (<state volume>-<id>)
   #   and the agent-state dir (<STATE_ROOT>/<id>), the sources named after
-  #   the id
+  #   the id; and the "backend" object's workspace following the volume
   def self.reid(record, id)
     old = record.fetch("id")
     renamed = record.merge("id" => id)
@@ -251,7 +251,10 @@ class Shotgun::Session
     end
     return renamed if record["git"] == false
 
-    renamed.merge("volume" => volume(record.fetch("repo"), id), "branch" => branch(id))
+    workspace = volume(record.fetch("repo"), id)
+    # the backend's workspace handle is the session volume on podman (D7)
+    renamed["backend"] = record["backend"].merge("workspace" => workspace) if record["backend"].is_a?(Hash)
+    renamed.merge("volume" => workspace, "branch" => branch(id))
   end
 
   # The launch argv and setup script carry the id planned before approval;
@@ -352,23 +355,16 @@ class Shotgun::Session
     record.reject { |k, _| k == HELD_KEY }.merge("delivered" => true)
   end
 
-  # Ids of containers still carrying the session label. A session whose
-  # launcher was killed still counts as running while its container lives,
-  # and as ended once it's gone (the container runs with --rm), so the
-  # launcher never has to write an "ended" mark.
+  # Ids of sessions still running on any registered backend. A session whose
+  # launcher was killed still counts as running while its sandbox lives, and
+  # as ended once it's gone, so the launcher never has to write an "ended"
+  # mark.
   # @return [Array<String>]
-  # @raise [Shotgun::Error] "podman is not installed" (same as Runner), or when
-  #   podman ps fails: guessing "nothing running" could deliver half a session
+  # @raise [Shotgun::Error] when a backend can't be asked (podman: "podman is
+  #   not installed", or podman ps failed): guessing "nothing running" could
+  #   deliver half a session
   def self.running_ids
-    # .Label, not `index .Labels`: podman 6 renders .Labels as a string, and
-    # index on it fails the whole template.
-    out = IO.popen(["podman", "ps", "--filter", "label=#{LABEL}",
-                    "--format", "{{.Label \"#{LABEL}\"}}"], err: File::NULL, &:read)
-    raise Shotgun::Error, "podman ps failed; can't tell which sessions are still running" unless $?.success?
-
-    out.split("\n").map(&:strip).reject(&:empty?).uniq
-  rescue Errno::ENOENT
-    raise Shotgun::Error, "podman is not installed"
+    Shotgun::Backend.all.flat_map(&:running_session_ids).uniq
   end
 
   SIGNING_CHECK = <<~SH.freeze

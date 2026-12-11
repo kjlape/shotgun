@@ -1,0 +1,8 @@
+/usr/bin/podman
+/usr/bin/docker
+/usr/bin/newuidmap
+      1000          0          1
+grep: /etc/subuid: No such file or directory
+time="2026-12-05T18:01:54-06:00" level=fatal msg="Error determining cgroups mode"
+time="2026-12-05T18:01:54-06:00" level=fatal msg="Error determining cgroups mode"
+rc=0

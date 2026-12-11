@@ -65,7 +65,7 @@ module Shotgun
       approve_in_store(File.read(File.join(FIXTURE, "sandbox", "Containerfile")), repo: FIXTURE)
       out, err, status = Open3.capture3(dry_env, exe, "run", FIXTURE)
       assert_equal 0, status.exitstatus, err
-      assert_match(/detected profile: repo\nimage: localhost\/shotgun-.+:repo \(built from sandbox\/Containerfile\)/, out)
+      assert_match(/detected profile: repo\nbackend: podman \(rootless\)\nimage: localhost\/shotgun-.+:repo \(built from sandbox\/Containerfile\)/, out)
       assert_match(/would run: .*localhost\/shotgun-.+:repo$/, err)
       assert_empty podman_calls, "the dry run derives the tag without podman"
     end

@@ -1,0 +1,4 @@
+Copying config sha256:aaef90e065235eb0b2d9938be85d1b81add2902cf89affe2cdfa19be33476ac0
+Writing manifest to image destination
+time="2026-12-05T18:02:06-06:00" level=warning msg="Additional gid=10 is not present in the user namespace, skip setting it"
+nested-ok

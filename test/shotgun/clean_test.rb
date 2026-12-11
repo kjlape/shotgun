@@ -24,8 +24,12 @@ class Shotgun::CleanTest < Minitest::Test
     Shotgun::Clean::Entry.new(record: record, dir: "/s/repo", exit: exit, state: state)
   end
 
+  # clean reaches a session's workspace only through its backend (D11)
+  WORKSPACE = Shotgun::Backend::Podman.method(:workspace_handle)
+
   def plan_of(entries, all: false, exists: ->(_) { true }, networks: ->(_) { false }, state_dir: ->(_) { nil })
-    Shotgun::Clean.plan(entries, all: all, volume_exists: exists, network_exists: networks, state_dir: state_dir)
+    Shotgun::Clean.plan(entries, all: all, workspace: WORKSPACE, volume_exists: exists, network_exists: networks,
+                                 state_dir: state_dir)
   end
 
   def summary(plan)
@@ -39,6 +43,26 @@ class Shotgun::CleanTest < Minitest::Test
                    state_dir: ->(_) { "/dir" })
     assert_equal({actions: [], kept: [["session", "r", "running"], ["session", "s", "starting"], ["session", "u", "unknown"]]},
                  summary(plan))
+  end
+
+  def test_the_volume_is_the_backends_workspace_handle
+    rec = record("k", delivered: true).merge("backend" => {"name" => "podman", "workspace" => "vol-new"})
+    probed = []
+    plan = Shotgun::Clean.plan([entry(rec)], all: false, workspace: WORKSPACE,
+                                             volume_exists: ->(v) { probed << v },
+                                             network_exists: ->(_) { false })
+    assert_equal ["vol-new"], probed
+    assert_equal "vol-new", plan.actions.first.target
+    asked = []
+    lookup = lambda do |r|
+      asked << r["id"]
+      nil # a session with no workspace on its backend
+    end
+    plan = Shotgun::Clean.plan([entry(record("k", delivered: true))], all: false, workspace: lookup,
+                                                                      volume_exists: ->(_) { flunk "no workspace to probe" },
+                                                                      network_exists: ->(_) { false })
+    assert_equal ["k"], asked
+    assert_equal [["record", "k", "ended"]], summary(plan)[:actions]
   end
 
   def test_a_delivered_volume_and_its_record_go
@@ -93,7 +117,7 @@ class Shotgun::CleanTest < Minitest::Test
   def test_an_ended_sessions_signing_key_copy_goes_before_its_record
     secrets = {"k" => "shotgun-signing-k", "u" => "shotgun-signing-u"}
     plan = Shotgun::Clean.plan([entry(record("k", delivered: true)), entry(record("u")), entry(record("x"))],
-                               all: false, volume_exists: ->(_) { true }, network_exists: ->(_) { false },
+                               all: false, workspace: WORKSPACE, volume_exists: ->(_) { true }, network_exists: ->(_) { false },
                                secret_exists: ->(id) { secrets[id] })
     assert_equal [["volume", "k", "delivered"], ["signing_secret", "k", "ended"], ["record", "k", "ended"],
                   ["signing_secret", "u", "ended"]], summary(plan)[:actions]
@@ -104,7 +128,7 @@ class Shotgun::CleanTest < Minitest::Test
 
   def test_a_held_sessions_signing_key_copy_is_kept
     plan = Shotgun::Clean.plan(%w[running starting unknown].map { |st| entry(record(st), state: st) },
-                               all: true, volume_exists: ->(_) { true }, network_exists: ->(_) { false },
+                               all: true, workspace: WORKSPACE, volume_exists: ->(_) { true }, network_exists: ->(_) { false },
                                secret_exists: ->(id) { "shotgun-signing-#{id}" })
     assert_empty plan.actions
   end
