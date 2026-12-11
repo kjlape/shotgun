@@ -47,12 +47,24 @@ class Shotgun::EgressTest < Minitest::Test
       "*.com" => /too broad/,
       "a.*.example.com" => /not a host name/,
       "" => /not a host name/,
-      "::1" => /not a host name/,
+      "[fd00::5]" => /not a host name/,
+      "fd00::/8" => /not a host name/,
+      "fe80::1%eth0" => /not a host name/,
+      "1:2:3:4:5:6:7:8::9" => /not an IP address/,
+      "1::2::3" => /not a host name/,
+      "10.0.0.0/8" => /not a host name/,
       "under_score.example.com" => /not a host name/
     }.each do |raw, message|
       error = assert_raises(Shotgun::Error, raw) { Egress.host!(raw) }
       assert_match message, error.message, raw
     end
+  end
+
+  # an IPv6 literal has one spelling, so approvals and the proxy agree on it
+  def test_host_normalizes_ip_literals
+    assert_equal "fd00::5", Egress.host!("FD00:0:0::0005")
+    assert_equal "fd00:1:2:3:4:5:6:7", Egress.host!("fd00:1:2:3:4:5:6:7")
+    assert_equal "10.1.2.3", Egress.host!(" 10.1.2.3 ")
   end
 
   # --- policy -----------------------------------------------------------
@@ -95,6 +107,13 @@ class Shotgun::EgressTest < Minitest::Test
     policy = Egress.resolve(config(allow: ["api.anthropic.com", "paste.example.com"], defaults: false), flag: true)
     assert_equal ["paste.example.com"], policy.grants
     assert_equal ["api.anthropic.com", "paste.example.com"], policy.hosts
+  end
+
+  # opting a name into a private network takes its address too: under
+  # --egress both are asked for
+  def test_private_address_literals_are_grants_under_the_flag
+    policy = Egress.resolve(config(allow: ["corp.example", "10.1.2.3", "fd00::5"]), flag: true)
+    assert_equal ["corp.example", "10.1.2.3", "fd00::5"], policy.grants
   end
 
   # the chosen agent's hosts ride along whenever the policy is on, even
@@ -214,6 +233,18 @@ class Shotgun::EgressTest < Minitest::Test
     assert_includes podman.calls, ["network", "rm", "-f", "shotgun-egress-abcd1234"]
     assert_equal 1, lines.size
     assert_match(/egress refused example\.com:443 \(2x\)/, lines.first)
+  end
+
+  # the name is already on the list: saying "add it" again would not help
+  def test_refused_lines_name_the_private_address_to_opt_in
+    log = "deny corp.example:443 (resolves to a private address: 10.1.2.3 or fd00::5; to allow it, also add 10.1.2.3 or fd00::5 to .pi-sandbox [egress] allow)\n" * 2 +
+          "deny loop.example:443 (resolves to a forbidden address)\n" \
+          "deny example.com:443 (not on the allowlist)\n"
+    assert_equal [
+      "shotgun: egress refused corp.example:443 (2x): it resolves to a private address; to allow it, also add 10.1.2.3 or fd00::5 to .pi-sandbox [egress] allow",
+      "shotgun: egress refused loop.example:443 — add it to .pi-sandbox [egress] allow if it is needed",
+      "shotgun: egress refused example.com:443 — add it to .pi-sandbox [egress] allow if it is needed"
+    ], Egress.refused_lines(log)
   end
 
   def test_start_cleans_up_when_the_proxy_never_listens

@@ -10,7 +10,8 @@
 //
 //   SHOTGUN_EGRESS_LISTEN  "<ip>:<port>" on the internal network
 //   SHOTGUN_EGRESS_ALLOW   comma-separated hosts: "api.example.com" (exact)
-//                          or "*.example.com" (any subdomain, not the apex)
+//                          or "*.example.com" (any subdomain, not the apex);
+//                          an IP literal also opts names into that address
 //
 // Two request forms, both limited to ports 80 and 443:
 //   CONNECT host:port          a TLS tunnel (https); the proxy never sees
@@ -24,6 +25,8 @@
 // that resolves to loopback, link-local, multicast, an unspecified address or
 // one of the proxy's own subnets is refused: an allowlisted name must not
 // become a way to reach the host's or the podman network's local services.
+// One that resolves to a private address (the host's LAN, VPN or tailnet) is
+// refused too, unless that exact address is an allow entry of its own.
 // Each decision is one log line ("allow …" / "deny …"); shotgun reads the
 // denials back when the session ends.
 import net from "node:net";
@@ -47,8 +50,9 @@ const [listenHost, listenPort] = (() => {
 
 const allow = (process.env.SHOTGUN_EGRESS_ALLOW || "")
   .split(",")
-  .map((h) => h.trim().toLowerCase())
-  .filter(Boolean);
+  .map((h) => h.trim())
+  .filter(Boolean)
+  .map(normalize);
 
 const blocked = new net.BlockList();
 blocked.addSubnet("0.0.0.0", 8, "ipv4");
@@ -69,8 +73,57 @@ for (const addrs of Object.values(os.networkInterfaces())) {
   }
 }
 
+// Private networks: the host reaches its LAN, VPN and tailnet, so the proxy
+// does too, but split DNS and MagicDNS make an ordinary-looking allowed name
+// (or a wildcard) lead there. Reached only by opting the address in.
+const privateNets = new net.BlockList();
+privateNets.addSubnet("10.0.0.0", 8, "ipv4");
+privateNets.addSubnet("172.16.0.0", 12, "ipv4");
+privateNets.addSubnet("192.168.0.0", 16, "ipv4");
+privateNets.addSubnet("100.64.0.0", 10, "ipv4"); // CGNAT, which tailnets use
+privateNets.addSubnet("fc00::", 7, "ipv6"); // ULA
+// NAT64 with a local prefix: where the IPv4 address sits in it is the
+// network's own choice, so all of it counts as private
+privateNets.addSubnet("64:ff9b:1::", 48, "ipv6");
+
+// The allow entries that are addresses: the only way to a private one.
+const optedIn = new Set(allow.filter((h) => net.isIP(h)));
+
 function normalize(host) {
-  return host.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const bare = host.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  return net.isIPv6(bare) ? canonical(bare) : bare;
+}
+
+// An IPv6 address's eight 16-bit words.
+function words(address) {
+  // URL rewrites every spelling (dotted tail included) to compressed hex
+  const hex = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  const [head, tail] = hex.split("::").map((part) => (part ? part.split(":").map((w) => parseInt(w, 16)) : []));
+  return tail ? [...head, ...Array(8 - head.length - tail.length).fill(0), ...tail] : head;
+}
+
+function lastV4(w) {
+  return `${w[6] >> 8}.${w[6] & 255}.${w[7] >> 8}.${w[7] & 255}`;
+}
+
+// One spelling per address: no zone, compressed hex, and an IPv4-mapped
+// IPv6 address (::ffff:a.b.c.d, the same host) as IPv4.
+function canonical(address) {
+  if (!net.isIPv6(address)) return address;
+  const bare = address.replace(/%.*/, "");
+  const w = words(bare);
+  if (w.slice(0, 5).every((x) => x === 0) && w[5] === 0xffff) return lastV4(w);
+  return new URL(`http://[${bare}]/`).hostname.slice(1, -1);
+}
+
+// The addresses to check for one canonical address: itself, and the IPv4
+// address inside a NAT64 one (64:ff9b::/96, 64:ff9b:1::/48), which is where
+// a gateway would send it.
+function forms(address) {
+  if (!net.isIPv6(address)) return [address];
+  const w = words(address);
+  const nat64 = w[0] === 0x64 && w[1] === 0xff9b && (w[2] === 1 || w.slice(2, 6).every((x) => x === 0));
+  return nat64 ? [address, lastV4(w)] : [address];
 }
 
 function allowed(host) {
@@ -83,22 +136,37 @@ function allowed(host) {
   });
 }
 
-function forbidden(address) {
-  const mapped = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
-  if (mapped) return blocked.check(mapped[1], "ipv4");
-  return blocked.check(address, net.isIPv6(address) ? "ipv6" : "ipv4");
+function inList(list, address) {
+  return forms(address).some((a) => list.check(a, net.isIPv6(a) ? "ipv6" : "ipv4"));
+}
+
+// What the proxy does with one address: "forbidden" (never connected to,
+// whatever the allowlist says), "private" (needs its own allow entry) or
+// "ok".
+function verdict(address) {
+  if (inList(blocked, address)) return "forbidden";
+  if (inList(privateNets, address) && !optedIn.has(address)) return "private";
+  return "ok";
 }
 
 // Resolves once and connects to the address that passed the check, so a
-// second lookup (DNS rebinding) can't swap in a forbidden one.
+// second lookup (DNS rebinding) can't swap in a forbidden one. With several
+// answers, the first that passes is the only one tried.
 function resolve(host, cb) {
-  if (net.isIP(host)) return cb(forbidden(host) ? "forbidden address" : null, host);
+  if (net.isIP(host)) return pick([host], cb);
   dns.lookup(host, { all: true, order: "ipv4first" }, (err, addrs) => {
     if (err) return cb(`lookup failed (${err.code})`);
-    const ok = addrs.find((a) => !forbidden(a.address));
-    if (!ok) return cb("resolves to a forbidden address");
-    cb(null, ok.address);
+    pick(addrs.map((a) => canonical(a.address)), cb);
   });
+}
+
+function pick(addresses, cb) {
+  const ok = addresses.find((a) => verdict(a) === "ok");
+  if (ok) return cb(null, ok);
+  const priv = [...new Set(addresses.filter((a) => verdict(a) === "private"))].sort().join(" or ");
+  if (!priv) return cb("resolves to a forbidden address");
+  // Egress.refused_lines (lib/shotgun/egress.rb) reads this line
+  cb(`resolves to a private address: ${priv}; to allow it, also add ${priv} to .pi-sandbox [egress] allow`);
 }
 
 function refuse(client, status, why, what) {

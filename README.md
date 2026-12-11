@@ -421,7 +421,7 @@ See [docs/profiles.md](docs/profiles.md#secret-files-in-the-repo) for the rules 
 
 ### Limiting Network Egress
 
-Egress is open by default. To make it deny-by-default, pass `--egress` (the host-side switch, fine with `--headless`) or set it in the repo:
+Egress is open by default, and that includes the host's private LAN, VPN and tailnet, not only the internet. To make it deny-by-default, pass `--egress` (the host-side switch, fine with `--headless`) or set it in the repo:
 
 ```toml
 [egress]
@@ -430,7 +430,7 @@ allow = ["*.mycorp.example"]   # add hosts (under --egress, a host beyond the bu
 defaults = false               # optional: only `allow`
 ```
 
-The sandbox then runs on an internal network with no route out; a proxy allows the listed hosts on ports 443 and 80, and direct connections and DNS fail, nested compose containers included. The pre-launch summary lists the allowlist; when the session ends, shotgun names the hosts the proxy refused. See [docs/profiles.md](docs/profiles.md#network-egress).
+The sandbox then runs on an internal network with no route out; a proxy allows the listed hosts on ports 443 and 80, and direct connections and DNS fail, nested compose containers included. An allowed name that resolves to a private address is refused unless that address is in `allow` too. The pre-launch summary lists the allowlist; when the session ends, shotgun names the hosts the proxy refused. See [docs/profiles.md](docs/profiles.md#network-egress).
 
 ### Resource Limits
 
@@ -609,7 +609,7 @@ Launch / ComposeLaunch / GUILaunch
 5. **Port publishing:** Nested compose publishes ports inside the parent unless explicitly published further. Use host container ports for the parent's published ports.
 6. **Agent state persistence:** Session volumes outlive sessions until `shotgun deliver --clean` or `shotgun clean` removes them (undelivered work only with `clean --all` on a terminal). The per-repo `/home/dev/.pi` state volume is never removed by Shotgun.
 7. **Secret masking is decided at launch:** a secret file created during the session is not masked, and a host program that saves a masked file by renaming a new file over it (many editors do) exposes the new content for the rest of the session. Only the working tree is masked: anything ever committed stays readable through git.
-8. **Network egress is unbounded by default:** unless you pass `--egress` or set `[egress] policy = "allowlist"` in `.pi-sandbox`, the sandbox can reach anything the host network can, so anything the agent reads it can send anywhere. Under the policy, allowed hosts that accept data (a model API, GitHub with a token) are still channels, only ports 443 and 80 are offered, and a policy set only in `.pi-sandbox` can be turned off by the agent for the next launch; use `--egress` when it must hold.
+8. **Network egress is unbounded by default:** unless you pass `--egress` or set `[egress] policy = "allowlist"` in `.pi-sandbox`, the sandbox can reach anything the host network can (its private LAN, VPN and tailnet included), so anything the agent reads it can send anywhere. Under the policy, allowed hosts that accept data (a model API, GitHub with a token) are still channels, only ports 443 and 80 are offered, and a policy set only in `.pi-sandbox` can be turned off by the agent for the next launch; use `--egress` when it must hold.
 9. **Agent credentials are read-only and readable:** a forwarded token can't be refreshed and saved by the agent (it may refresh in memory, or fail when it expires; with providers that rotate refresh tokens a sandbox refresh can sign the host's copy out), and anything in the sandbox can read it. A key-holding proxy is not built.
 10. **Session records last until cleaned:** every launch (dry runs too) leaves a small record under `~/.config/shotgun/sessions/`, and its id stays taken until `shotgun clean` prunes the record (dry runs' right away, git-mode sessions' once their volume is gone). A pruned id can be used again, except in git mode while its `shotgun/<id>` branch still exists in the repo: that launch is refused (exit 2) until the branch is renamed or deleted, since deliver never moves an existing branch. A launcher killed with SIGKILL writes no exit record, so `shotgun sessions` shows its session as ended with no exit until `shotgun stop` records one.
 11. **Agent state is what the agent says:** a report is trusted as far as the agent is (a compromised agent can say `idle` while working, never more). Claude Code reports only when the command starts with `claude`, pi only when it starts with `pi` (or is empty on the default image); Codex's hooks run because Shotgun ships Codex's trust records for them, recorded from the image's pinned Codex, so a different Codex may skip or ask to review them. Panes for agents that don't report keep herdr's screen-based detection.
