@@ -1,9 +1,11 @@
+require "digest"
 require "find"
 require_relative "error"
 require_relative "paths"
 
 # Secret files in the mounted repo tree, covered by empty read-only overlays
-# (enhancements/archive/workspace-secret-masking.md). The repo is the sandbox's one
+# (enhancements/archive/workspace-secret-masking.md), or, for the few an agent
+# also writes to (WRITABLE_DEFAULTS), by a writable file of the session's own. The repo is the sandbox's one
 # writable host path (read-only /host in git mode), so whatever secrets sit
 # in its working tree — .env files, Rails master keys — would otherwise be
 # one `cat` away from the agent.
@@ -12,13 +14,21 @@ class Shotgun::Mask
   # (like a gitignore line); one with a "/" is anchored at the repo root, and
   # "**/" spans zero or more directories. Defaults match files only (a symlink
   # to a file counts), so a Python virtualenv named .env/ keeps working.
+  #
+  # WRITABLE_DEFAULTS: Claude Code applies the env of a repo's uncommitted
+  # local settings to itself, its tools and MCP servers, so a token kept there
+  # would become the agent's. It also saves the user's choices there (MCP
+  # server approvals), and a read-only file would make it ask again at every
+  # start: the overlay is the session's own writable file, starting as `{}`.
+  WRITABLE_DEFAULTS = %w[**/.claude/settings.local.json].freeze
+  WRITABLE_CONTENT = "{}\n"
   DEFAULTS = %w[
     .env .env.*
     **/config/master.key **/config/credentials/*.key
     id_rsa id_dsa id_ecdsa id_ed25519
     *.p12 *.pfx
     .netrc .git-credentials .pgpass
-  ].freeze
+  ].concat(WRITABLE_DEFAULTS).freeze
 
   # Templates that sit next to real .env files and hold no secrets by
   # convention. Exempt from DEFAULTS only: an explicit `mask` still covers them.
@@ -27,7 +37,9 @@ class Shotgun::Mask
   FNM = File::FNM_PATHNAME | File::FNM_DOTMATCH | File::FNM_EXTGLOB
 
   # rel: path relative to the repo root (symlinks resolved)  dir: a directory
-  Entry = Struct.new(:rel, :dir, keyword_init: true)
+  # writable: covered by a writable session file, not the shared empty one
+  # source: that file's host path (place_overlays)
+  Entry = Struct.new(:rel, :dir, :writable, :source, keyword_init: true)
 
   # masked:  [Entry] what gets an overlay, sorted by rel
   # exposed: [String] rels a default would mask but an `unmask` pattern exposes
@@ -69,6 +81,10 @@ class Shotgun::Mask
   # target may be reachable under its own name); a target outside the repo,
   # or none, is reported in `outside` and left alone — nothing outside the
   # repo is mounted there, so the link dangles in the sandbox.
+  # A symlinked .claude/ is looked through for Claude's local settings: the
+  # walk doesn't follow it, and the file's real name needn't match a default.
+  # A file covered for two reasons (an explicit mask, a secret linked as
+  # Claude's settings) gets the read-only overlay.
   # Only what exists now is covered: files created after launch are not, and
   # an entry that vanishes mid-walk (a build deleting files) is skipped.
   # @param repo_dir [String]  @param mask [Array<String>] extra patterns
@@ -92,9 +108,17 @@ class Shotgun::Mask
       end
       target = stat.symlink? ? link_target(path, repo) : rel
       dir = target ? File.directory?(File.join(repo, target)) : false
+      explicit = mask.any? { |p| match?(p, rel, dir: dir || stat.directory?) }
+      if !explicit && stat.symlink? && dir && File.basename(path) == ".claude" &&
+         File.file?(File.join(repo, target, "settings.local.json"))
+        # decided like any other file, under the name Claude opens it by
+        rel = File.join(rel, "settings.local.json")
+        target = link_target(File.join(repo, rel), repo)
+        dir = false
+        explicit = mask.any? { |p| match?(p, rel, dir: false) }
+      end
       file = !stat.directory? && !(stat.symlink? && dir)
 
-      explicit = mask.any? { |p| match?(p, rel, dir: dir || stat.directory?) }
       default = file && default_match?(rel)
       next unless explicit || default
 
@@ -103,7 +127,8 @@ class Shotgun::Mask
       elsif target.nil?
         outside << rel
       else
-        masked[target] ||= Entry.new(rel: target, dir: dir)
+        writable = !explicit && writable_match?(rel)
+        masked[target] = Entry.new(rel: target, dir: dir, writable: writable) if masked[target].nil? || !writable
         Find.prune if stat.directory?
       end
     end
@@ -137,6 +162,26 @@ class Shotgun::Mask
     DEFAULTS.any? { |p| match?(p, rel, dir: false) }
   end
 
+  # @param rel [String]  @return [Boolean] whether rel's default overlay is
+  #   writable: only a WRITABLE_DEFAULTS pattern covers it
+  def self.writable_match?(rel)
+    WRITABLE_DEFAULTS.any? { |p| match?(p, rel, dir: false) } &&
+      (DEFAULTS - WRITABLE_DEFAULTS).none? { |p| match?(p, rel, dir: false) }
+  end
+
+  # Gives each writable entry a session file of its own.
+  # @param entries [Array<Entry>] their source is set
+  # @param dir [String] the session's files dir (Paths.session_files_path)
+  # @return [Hash{String => String}] name → content, what Paths.session_files
+  #   creates before launch
+  def self.place_overlays(entries, dir)
+    entries.select(&:writable).to_h do |entry|
+      name = "mask-#{Digest::SHA256.hexdigest(entry.rel)[0, 16]}.json"
+      entry.source = File.join(dir, name)
+      [name, WRITABLE_CONTENT]
+    end
+  end
+
   # @return [String, nil] the link's target relative to the repo, or nil when
   #   it dangles, leaves the repo, or lands in a .git dir
   def self.link_target(path, repo)
@@ -162,6 +207,10 @@ class Shotgun::Mask
   #     "succeed" — and on a nodev bind it can't even be opened. :z gives the
   #     empty file the shared container label on SELinux hosts, as for the
   #     repo; shotgun owns the file, so relabeling it costs nothing.
+  #   writable file → -v <entry.source>:<root>/<rel>:z
+  #     The session's own file: the agent's writes land there, never in the
+  #     repo's file, and go with the session. In git mode too, where /host is
+  #     read-only and nothing has a reason to write it.
   #   dir  → --mount type=tmpfs,destination=<root>/<rel>,ro=true,
   #          tmpfs-mode=0555,tmpfs-size=4k,notmpcopyup
   #     An empty read-only tmpfs. notmpcopyup matters: podman copies what is
@@ -174,7 +223,8 @@ class Shotgun::Mask
   # non-recursively (which would leave them behind). A recursive bind, what
   # nested containers get for `-v /workspace:…`, carries them along.
   # @param entries [Array<Entry>]  @param root [String]
-  # @param source [String, nil] the empty file; required when any entry is a file
+  # @param source [String, nil] the empty file; required when any entry is a
+  #   read-only file
   # @return [Array<String>]
   # @raise [Shotgun::Error] for a path podman's mount syntax can't express
   def self.args(entries, root:, source:)
@@ -187,6 +237,10 @@ class Shotgun::Mask
 
       if entry.dir
         ["--mount", "type=tmpfs,destination=#{target},ro=true,tmpfs-mode=0555,tmpfs-size=4k,notmpcopyup"]
+      elsif entry.writable
+        raise Shotgun::Error, "internal: no session file to mask #{entry.rel} with" unless entry.source
+
+        ["-v", "#{entry.source}:#{target}:z"]
       else
         raise Shotgun::Error, "internal: no empty file to mask #{entry.rel} with" unless source
 
@@ -197,7 +251,10 @@ class Shotgun::Mask
 
   # @param result [Result]  @return [Array<String>] pre-launch summary lines
   def self.summary_lines(result)
-    [*result.masked.map { |e| "masked (empty, read-only): #{e.rel}#{"/" if e.dir}" },
+    [*result.masked.map do |e|
+       how = e.writable ? "as #{WRITABLE_CONTENT.strip}, writable, this session only" : "empty, read-only"
+       "masked (#{how}): #{e.rel}#{"/" if e.dir}"
+     end,
      *result.exposed.map { |rel| "not masked (unmask): #{rel}" },
      *result.outside.map { |rel| "not masked: #{rel} (symlink out of the repo; its target is not mounted)" }]
   end

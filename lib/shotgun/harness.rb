@@ -1,3 +1,4 @@
+require "json"
 require_relative "error"
 require_relative "paths"
 require_relative "agent"
@@ -42,7 +43,21 @@ require_relative "agent"
 #                        user's MCP server sign-ins (mcpOAuth); the file is
 #                        forwarded whole or not at all. Read-only: a refresh
 #                        the agent makes can't be saved (docs/profiles.md)
-#     settings.json      model, permissions, env; hooks and statusLine
+#     settings.json      model, permissions, hooks: never the file itself but
+#                        a filtered copy, 0600 in the session's files dir
+#                        (Paths.session_files) and removed with it. Claude
+#                        applies a settings file's env to its own process,
+#                        and so to its hooks, commands and MCP servers: an
+#                        operator's token there would become the agent's. So
+#                        the copy drops every env variable but the model and
+#                        endpoint ones in CLAUDE_ENV (and those when they
+#                        carry a URL with credentials), and the commands that
+#                        print credentials (CLAUDE_HELPERS: apiKeyHelper, the
+#                        AWS/GCP refreshers, header helpers; audited against
+#                        2.1.337's settings schema). Whoever signs in through
+#                        that env must hand the sandbox a key another way.
+#                        Literal `headers` (HTTP hooks, marketplaces) and
+#                        plugin options still go over. Hooks and statusLine
 #                        commands in it name host paths that aren't there, so
 #                        they fail inside the jail
 #     CLAUDE.md          user instructions
@@ -79,7 +94,28 @@ require_relative "agent"
 #     auth.json.lock auth.lock  lock files
 class Shotgun::Harness
   # host_rel: under the host's $HOME  container_abs: where it lands in the sandbox
-  Entry = Struct.new(:host_rel, :container_abs, keyword_init: true)
+  # filter: forward a filtered copy (claude_settings), never the file itself
+  Entry = Struct.new(:host_rel, :container_abs, :filter, keyword_init: true)
+
+  # The copy's name in the session's files dir (Paths.session_files).
+  CLAUDE_SETTINGS = "claude-settings.json"
+  # The env variables of ~/.claude/settings.json that reach the sandbox: which
+  # model, at which endpoint, within which limits. Nothing that can be a secret.
+  CLAUDE_ENV = %w[
+    ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL
+    ANTHROPIC_DEFAULT_FABLE_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL
+    ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL
+    CLAUDE_CODE_SUBAGENT_MODEL CLAUDE_CODE_EFFORT_LEVEL CLAUDE_CODE_MAX_OUTPUT_TOKENS
+    MAX_THINKING_TOKENS API_TIMEOUT_MS BASH_DEFAULT_TIMEOUT_MS BASH_MAX_TIMEOUT_MS
+  ].freeze
+  # Settings naming a command that prints credentials, wherever they sit
+  # (headersHelper is under a marketplace's source) ...
+  CLAUDE_HELPERS = %w[
+    apiKeyHelper proxyAuthHelper otelHeadersHelper headersHelper policyHelper policyHelpers
+    awsAuthRefresh awsCredentialExport gcpAuthRefresh
+  ].freeze
+  # ... and, at the top level, whatever a later version names like one.
+  CLAUDE_HELPER_LIKE = /(?:Helpers?|AuthRefresh|CredentialExport)\z/
 
   VETTED = {
     "pi" => [
@@ -93,7 +129,7 @@ class Shotgun::Harness
       Entry.new(host_rel: ".pi/agent/prompts", container_abs: "/home/dev/.pi/agent/prompts")
     ].freeze,
     "claude" => %w[.credentials.json settings.json CLAUDE.md skills agents commands].map do |name|
-      Entry.new(host_rel: ".claude/#{name}", container_abs: "/home/dev/.claude/#{name}")
+      Entry.new(host_rel: ".claude/#{name}", container_abs: "/home/dev/.claude/#{name}", filter: name == "settings.json")
     end.freeze,
     "codex" => [
       Entry.new(host_rel: ".codex/auth.json", container_abs: "/home/dev/.codex/auth.json"),
@@ -105,53 +141,129 @@ class Shotgun::Harness
   # @param harness [String]  @return [Array<String>] "~/…" labels of the
   #   agent's vetted paths, for the approval prompt
   def self.vetted_labels(harness)
-    VETTED.fetch(harness, []).map { |entry| "~/#{entry.host_rel}" }
+    VETTED.fetch(harness, []).map { |entry| "~/#{entry.host_rel}#{" (filtered)" if entry.filter}" }
   end
 
   # mounts:    [[host, container, "ro"], ...] — feeds RepoLaunch#extra_mounts
   # forwarded: display names of what actually went over
   # missing:   vetted entries absent on the host
-  Result = Struct.new(:mounts, :forwarded, :missing, keyword_init: true) do
+  # files:     {name => content} of the filtered copies mounts names, for
+  #            Paths.session_files to create before launch
+  # notes:     summary lines naming what a filter dropped (keys, never values)
+  Result = Struct.new(:mounts, :forwarded, :missing, :files, :notes, keyword_init: true) do
     def any?
       !forwarded.empty?
     end
 
     # Summary lines for Plan: a "forwarding (read-only):" line plus per-entry
-    # skips for what is absent. Empty when nothing is forwarded (a machine
-    # without this agent's setup), so the summary stays quiet.
+    # skips for what is absent, and what the filters held back. Empty when
+    # there is nothing to forward (a machine without this agent's setup), so
+    # the summary stays quiet.
     def summary_lines
-      return [] unless any?
+      return notes unless any?
 
-      ["forwarding (read-only): #{forwarded.join(', ')}"] +
+      ["forwarding (read-only): #{forwarded.join(', ')}"] + notes +
         missing.map { |m| "skipping #{m}: does not exist on the host" }
     end
   end
 
   # @param harness [String]  @param home [String, nil] host's $HOME (default: Paths.home)
+  # @param session_dir [String, nil] where the session's files will be
+  #   (Paths.session_files_path), for the agents that get a filtered copy
   # @return [Result]
   # @raise [Shotgun::Error] if a vetted path or any symlink inside it resolves
   #   to $HOME, an ancestor of $HOME, or a protected path
-  def self.forwarding(harness, home: nil)
+  def self.forwarding(harness, home: nil, session_dir: nil)
     entries = VETTED.fetch(harness, nil)
-    return Result.new(mounts: [], forwarded: [], missing: []) if entries.nil?
+    return Result.new(mounts: [], forwarded: [], missing: [], files: {}, notes: []) if entries.nil?
 
     home = Shotgun::Paths.home if home.nil?
     mounts = []
     forwarded = []
     missing = []
+    files = {}
+    notes = []
     entries.each do |entry|
       host = File.join(home, entry.host_rel)
       label = "~/#{entry.host_rel}"
       binds = binds_for(host, entry.container_abs, home, label)
       if binds.empty?
         missing << label
+      elsif entry.filter
+        copy, dropped = claude_settings(binds.first.first)
+        if copy.nil?
+          notes << "not forwarding #{label}: not a JSON object"
+          next
+        end
+        raise Shotgun::Error, "internal: no session dir to copy #{label} to" unless session_dir
+
+        files[CLAUDE_SETTINGS] = copy
+        mounts << [File.join(session_dir, CLAUDE_SETTINGS), entry.container_abs, "ro,z"]
+        forwarded << "#{label} (filtered)"
+        notes << "not forwarded from #{label}: #{dropped.join(", ")}" if dropped.any?
       else
         forwarded << display(host, label, binds)
         mounts.concat(binds)
       end
     end
-    Result.new(mounts: mounts, forwarded: forwarded, missing: missing)
+    Result.new(mounts: mounts, forwarded: forwarded, missing: missing, files: files, notes: notes)
   end
+
+  # What of the host's Claude Code settings the sandbox may have.
+  # @param path [String] the file, symlinks resolved
+  # @return [Array(String, Array<String>), nil] the copy's JSON and the keys
+  #   it leaves out ("apiKeyHelper", "env.NAME"), made safe to print; nil when
+  #   the file isn't a readable JSON object (an error here could quote values,
+  #   so none is passed on)
+  def self.claude_settings(path)
+    return nil unless File.file?(path)
+
+    settings = JSON.parse(File.read(path, encoding: "BOM|UTF-8"))
+    return nil unless settings.is_a?(Hash)
+
+    dropped = []
+    kept = settings.reject { |key, _| key.match?(CLAUDE_HELPER_LIKE) && dropped << key }
+    kept = without_helpers(kept, [], dropped)
+    if kept.key?("env")
+      env = kept["env"].is_a?(Hash) ? kept["env"].select { |k, v| harmless_env?(k, v) || (dropped << "env.#{k}"; false) } : nil
+      dropped << "env" if env.nil?
+      env.nil? || env.empty? ? kept.delete("env") : kept["env"] = env
+    end
+    [JSON.pretty_generate(kept) + "\n", dropped.map { |key| key.match?(/\A[\w.@\/-]+\z/) ? key : key.inspect }]
+  rescue JSON::JSONError, ArgumentError, EncodingError, SystemCallError
+    nil
+  end
+
+  # @return [Object] value without CLAUDE_HELPERS keys at any depth; their
+  #   dotted paths are added to dropped
+  def self.without_helpers(value, path, dropped)
+    case value
+    when Hash
+      value.each_with_object({}) do |(key, inner), out|
+        at = [*path, key]
+        if CLAUDE_HELPERS.include?(key) then dropped << at.join(".")
+        else out[key] = without_helpers(inner, at, dropped)
+        end
+      end
+    when Array then value.each_with_index.map { |inner, i| without_helpers(inner, [*path, i], dropped) }
+    else value
+    end
+  end
+  private_class_method :without_helpers
+
+  # @return [Boolean] an allowlisted variable whose value carries no URL
+  #   credentials: an "@" next to anything URL-like is refused, however it is
+  #   spelled (a bare "model@version" is fine)
+  def self.harmless_env?(key, value)
+    return false unless CLAUDE_ENV.include?(key)
+
+    case value
+    when String then !(value.include?("@") && value.match?(%r{[:/\\]}))
+    when Numeric, true, false then true
+    else false
+    end
+  end
+  private_class_method :harmless_env?
 
   # Expands one vetted host path into read-only bind mounts. The vetted path
   # itself is the curated decision (it may deliberately live under ~/.pi); the

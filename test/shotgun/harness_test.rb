@@ -1,6 +1,7 @@
 require_relative "../test_helper"
 require "fileutils"
 require "tmpdir"
+require "json"
 
 class Shotgun::HarnessTest < Minitest::Test
   def setup
@@ -147,10 +148,10 @@ class Shotgun::HarnessTest < Minitest::Test
     FileUtils.mkdir_p(File.join(dir, "plugins"))
     skill(File.join(dir, "skills"), "review")
 
-    result = Shotgun::Harness.forwarding("claude", home: @home)
+    result = Shotgun::Harness.forwarding("claude", home: @home, session_dir: "/s")
     assert_equal [
       [File.join(dir, ".credentials.json"), "/home/dev/.claude/.credentials.json", "ro"],
-      [File.join(dir, "settings.json"), "/home/dev/.claude/settings.json", "ro"],
+      ["/s/claude-settings.json", "/home/dev/.claude/settings.json", "ro,z"],
       [File.join(dir, "CLAUDE.md"), "/home/dev/.claude/CLAUDE.md", "ro"],
       [File.join(dir, "skills", "review"), "/home/dev/.claude/skills/review", "ro"]
     ], result.mounts
@@ -199,5 +200,88 @@ class Shotgun::HarnessTest < Minitest::Test
     File.symlink(File.join(@home, ".ssh", "id_ed25519"), File.join(@home, ".codex", "auth.json"))
     error = assert_raises(Shotgun::Error) { Shotgun::Harness.forwarding("codex", home: @home) }
     assert_match(%r{refusing to forward ~/.codex/auth.json: it reaches ~/.ssh}, error.message)
+  end
+
+  def claude_settings(text)
+    FileUtils.mkdir_p(File.join(@home, ".claude"))
+    path = File.join(@home, ".claude", "settings.json")
+    File.binwrite(path, text)
+    result = Shotgun::Harness.forwarding("claude", home: @home, session_dir: "/s")
+    assert_equal text.b, File.binread(path), "the host's file is never changed"
+    refute_includes result.mounts.map(&:first), path, "never bound raw"
+    result
+  end
+
+  # env and credential helpers would become the sandboxed agent's own
+  def test_claude_settings_go_over_as_a_filtered_copy
+    result = claude_settings(JSON.generate(
+      "model" => "opus", "permissions" => {"allow" => ["Bash(ls)"]}, "apiKeyHelper" => "echo s3cret",
+      "awsAuthRefresh" => "x", "awsCredentialExport" => "x", "gcpAuthRefresh" => "x", "otelHeadersHelper" => "x",
+      "proxyAuthHelper" => "x",
+      "extraKnownMarketplaces" => {"m" => {"source" => {"url" => "https://x", "headersHelper" => "s3cret"}}},
+      "env" => {"HOST_CANARY" => "s3cret", "ANTHROPIC_API_KEY" => "s3cret", "ANTHROPIC_CUSTOM_HEADERS" => "s3cret",
+                "ANTHROPIC_BASE_URL" => "https://proxy.example/v1", "ANTHROPIC_MODEL" => "claude-x@2025",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL" => "o", "MAX_THINKING_TOKENS" => 1000}
+    ))
+    assert_equal({"model" => "opus", "permissions" => {"allow" => ["Bash(ls)"]},
+                  "extraKnownMarketplaces" => {"m" => {"source" => {"url" => "https://x"}}},
+                  "env" => {"ANTHROPIC_BASE_URL" => "https://proxy.example/v1", "ANTHROPIC_MODEL" => "claude-x@2025",
+                            "ANTHROPIC_DEFAULT_OPUS_MODEL" => "o", "MAX_THINKING_TOKENS" => 1000}},
+                 JSON.parse(result.files.fetch("claude-settings.json")))
+    lines = result.summary_lines
+    assert_equal "forwarding (read-only): ~/.claude/settings.json (filtered)", lines.first
+    assert_includes lines, "not forwarded from ~/.claude/settings.json: apiKeyHelper, awsAuthRefresh, awsCredentialExport, " \
+                           "gcpAuthRefresh, otelHeadersHelper, proxyAuthHelper, " \
+                           "extraKnownMarketplaces.m.source.headersHelper, env.HOST_CANARY, env.ANTHROPIC_API_KEY, " \
+                           "env.ANTHROPIC_CUSTOM_HEADERS"
+    refute_match(/s3cret/, lines.join + result.files.values.join)
+  end
+
+  def test_claude_settings_drop_urls_with_credentials
+    ["https://me:s3cret@proxy.example", "https://s3cret@proxy.example/x", "https:\\\\me:s3cret@proxy.example",
+     "me:s3cret@proxy.example"].each do |url|
+      result = claude_settings(JSON.generate("env" => {"ANTHROPIC_BASE_URL" => url}))
+      refute_includes result.files.values.join, "s3cret", url
+      assert_includes result.summary_lines, "not forwarded from ~/.claude/settings.json: env.ANTHROPIC_BASE_URL"
+      refute_match(/s3cret/, result.summary_lines.join)
+    end
+  end
+
+  def test_claude_settings_with_a_malformed_env_lose_it
+    result = claude_settings(%({"env": ["TOKEN=s3cret"], "model": "x"}))
+    assert_equal({"model" => "x"}, JSON.parse(result.files.fetch("claude-settings.json")))
+    assert_includes result.summary_lines, "not forwarded from ~/.claude/settings.json: env"
+    result = claude_settings(%({"env": {"ANTHROPIC_MODEL": {"a": "s3cret"}}}))
+    refute_includes result.files.values.join, "s3cret"
+  end
+
+  def test_unusable_claude_settings_are_not_forwarded
+    ["{not json s3cret", "[1]", "\"s3cret\"", "", "null", "{\"model\": \"\xff\"}", "[" * 200].each do |text|
+      result = claude_settings(text)
+      assert_empty result.files
+      assert_empty result.mounts
+      assert_includes result.summary_lines, "not forwarding ~/.claude/settings.json: not a JSON object", text
+      refute_match(/s3cret/, result.summary_lines.join)
+    end
+  end
+
+  # a key is the file's own text: it must not write to the terminal
+  def test_dropped_keys_are_printed_safely
+    result = claude_settings(JSON.generate("env" => {"A\e[2J\nB" => "x"}))
+    refute_match(/[\e\n]/, result.summary_lines.last)
+  end
+
+  # stow-style dotfiles: the link's target is read, under the usual checks
+  def test_symlinked_claude_settings_are_checked_and_filtered
+    FileUtils.mkdir_p([File.join(@home, ".claude"), @outside, File.join(@home, ".ssh")])
+    link = File.join(@home, ".claude", "settings.json")
+    File.write(File.join(@outside, "s.json"), %({"model":"x","apiKeyHelper":"y"}))
+    File.symlink(File.join(@outside, "s.json"), link)
+    result = Shotgun::Harness.forwarding("claude", home: @home, session_dir: "/s")
+    assert_equal({"model" => "x"}, JSON.parse(result.files.fetch("claude-settings.json")))
+    File.delete(link)
+    File.write(File.join(@home, ".ssh", "config"), "{}")
+    File.symlink(File.join(@home, ".ssh", "config"), link)
+    assert_raises(Shotgun::Error) { Shotgun::Harness.forwarding("claude", home: @home, session_dir: "/s") }
   end
 end

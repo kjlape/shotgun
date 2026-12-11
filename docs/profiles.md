@@ -299,8 +299,20 @@ overlay** before the agent starts:
 `.env.*` (but not `.env.example`, `.env.sample` or `.env.template`),
 `**/config/master.key`, `**/config/credentials/*.key`, private SSH keys
 (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`), `*.p12`, `*.pfx`, `.netrc`,
-`.git-credentials` and `.pgpass`. The defaults match files only, so a Python
+`.git-credentials` and `.pgpass`, and Claude Code's uncommitted project
+settings, `**/.claude/settings.local.json`. The defaults match files only, so a Python
 virtualenv named `.env/` keeps working. Nothing under `.git` is masked.
+
+**Claude Code's `.claude/settings.local.json` is the one exception to
+"empty and read-only".** Claude applies the `env` in it to itself and to every
+command, hook and MCP server it runs, so a token kept there would become the
+sandboxed agent's own. But Claude also saves your choices there (which
+`.mcp.json` servers you approved), and couldn't in a read-only file. So each
+session gets a **writable file of its own** in its place, starting as `{}`:
+what is written there lasts until the session ends and never reaches the
+repo's file. It is listed as `masked (as {}, writable, this session only):
+<path>`. A `.pi-sandbox` `mask` pattern that matches it makes it empty and
+read-only instead; `unmask` exposes the real one, like any default.
 
 `.pi-sandbox` can change the list:
 
@@ -322,6 +334,9 @@ the summary says so (`not masked: <path> (symlink out of the repo…)`).
 The empty file every overlay binds is `~/.cache/shotgun/empty`, created by
 shotgun, kept read-only and checked before every launch: a symlink, a
 non-empty file or one that reaches a protected path refuses the launch.
+The writable overlays are 0600 files in the session's own directory under
+`~/.local/state/shotgun/session-files`, a protected path, removed when the
+session ends (or by `shotgun stop` or `clean` after a killed launcher).
 
 **Limits.** The list is resolved once, at launch:
 
@@ -342,7 +357,8 @@ non-empty file or one that reaches a protected path refuses the launch.
   podman's mount syntax, so the launch is refused, naming the file.
 
 **Guarantee:** a secret file that matches the list when the session starts
-reads as empty inside the sandbox and can't be changed from it.
+reads as empty inside the sandbox (Claude's local settings: as the session's
+own file) and can't be changed from it.
 
 ## Network egress
 
@@ -662,8 +678,8 @@ which `claude` is signed in). Git mode works the same way. The summary shows
 forwards none of pi's configuration, and the other way round. Each agent's
 list is the vetted one in `lib/shotgun/harness.rb`:
 
-- **Claude Code:** `~/.claude/.credentials.json`, `~/.claude/settings.json`,
-  `~/.claude/CLAUDE.md`, and the entries of `~/.claude/skills`,
+- **Claude Code:** `~/.claude/.credentials.json`, `~/.claude/settings.json`
+  (a filtered copy, see below), `~/.claude/CLAUDE.md`, and the entries of `~/.claude/skills`,
   `~/.claude/agents`, `~/.claude/commands`.
 - **Codex:** `~/.codex/auth.json`, `~/.codex/config.toml`,
   `~/.codex/AGENTS.md`.
@@ -674,6 +690,31 @@ history and its MCP servers' secrets). `~/.claude`, `~/.claude.json` and
 `~/.codex` are protected paths, like `~/.pi`: no `.pi-sandbox` path can
 mount them, and a forwarded symlink that resolves into one refuses the
 launch.
+
+**Claude Code's `settings.json` goes over filtered.** Claude applies that
+file's `env` to itself and to everything it runs, so an operator's token in it
+would act inside the sandbox. The sandbox gets a read-only copy, made for the
+session and removed with it, without:
+
+- every `env` variable except the model and endpoint ones:
+  `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`,
+  `ANTHROPIC_DEFAULT_{FABLE,OPUS,SONNET,HAIKU}_MODEL`,
+  `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL`,
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `MAX_THINKING_TOKENS`, `API_TIMEOUT_MS`,
+  `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS`. One whose value is a
+  URL with a user name or password in it is dropped too;
+- the commands that print credentials: `apiKeyHelper`, `proxyAuthHelper`,
+  `otelHeadersHelper`, `headersHelper`, `policyHelper`, `awsAuthRefresh`,
+  `awsCredentialExport`, `gcpAuthRefresh`, and any other top-level key named
+  like one.
+
+The summary names the keys left out, never their values (`not forwarded from
+~/.claude/settings.json: apiKeyHelper, env.MY_TOKEN`). A file that isn't a
+JSON object isn't forwarded at all, and the summary says so. Your own file is
+never changed. If you sign Claude in through that file (`ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper`, a cloud provider's variables), the
+sandboxed Claude is not signed in that way; sign in on the host with `claude`
+(`/login`), whose `.credentials.json` is forwarded.
 
 **A session-only home.** Claude Code and Codex write to their config
 directories constantly, so each gets a fresh, empty, writable directory
@@ -737,6 +778,10 @@ not before it starts: shotgun never probes a named image.
   the egress allowlist bounds where, not what. Claude Code's credentials
   file also holds your MCP servers' sign-ins; it goes over whole or not at
   all.
+- The filter knows `env` and credential commands. A secret written anywhere
+  else in Claude Code's `settings.json` (an HTTP hook's `headers`, a plugin's
+  options, a token in a URL's path or query) still goes over, and so does
+  everything in a repo's committed `.claude/settings.json`.
 - Hooks, status lines and plugins named in a forwarded `settings.json` point
   at host files that aren't in the sandbox; they fail there.
 

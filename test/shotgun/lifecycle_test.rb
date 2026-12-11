@@ -66,6 +66,7 @@ class Shotgun::LifecycleTest < Minitest::Test
       {"type" => "volume", "source" => "state", "target" => "/home/dev/.pi", "mode" => "rw"},
       {"type" => "bind", "source" => "/h/.bundle", "target" => "/home/dev/.bundle", "mode" => "ro"}
     ], L.mounts(argv, image: "img", source: "/empty")
+    assert_equal ["/r", "state"], L.mounts(argv, image: "img", source: [nil, "/empty", "/h/.bundle"]).map { |m| m["source"] }
   end
 
   def test_exit_record_is_written_once

@@ -486,7 +486,7 @@ class Shotgun::ApprovalTest < Minitest::Test
   def test_an_agent_chosen_by_the_repo_is_a_request
     req = Shotgun::Approval.request(@repo, detected: "repo", profile: "repo", raw: [], hosts: [], agent: "claude")
     assert_equal "profile: repo (detected)", req.lines.first
-    assert_match(%r{\Aagent: claude \(forwards read-only: ~/.claude/.credentials.json, ~/.claude/settings.json, }, req.lines.last)
+    assert_match(%r{\Aagent: claude \(forwards read-only: ~/.claude/.credentials.json, ~/.claude/settings.json \(filtered\), }, req.lines.last)
     assert_equal({"profile" => "repo", "paths" => [], "agent" => "claude"}, req.to_record)
     error = assert_raises(Shotgun::ApprovalRequired) { headless(req) }
     assert_equal "request_not_approved", error.reason

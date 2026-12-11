@@ -182,4 +182,74 @@ class Shotgun::MaskTest < Minitest::Test
                   "not masked: .env.local (symlink out of the repo; its target is not mounted)"],
                  Shotgun::Mask.summary_lines(result)
   end
+
+  # Claude Code applies a settings file's env to itself and its tools, so the
+  # repo's uncommitted one is a secret file; Claude also saves choices in it,
+  # so its overlay is writable
+  def test_claude_local_settings_get_a_writable_overlay_at_any_depth
+    with_repo do |repo|
+      touch(repo, ".claude/settings.local.json", "apps/web/.claude/settings.local.json",
+            ".claude/settings.json", "settings.local.json", ".env")
+      result = Shotgun::Mask.resolve(repo)
+      assert_equal %w[.claude/settings.local.json .env apps/web/.claude/settings.local.json], masked(result)
+      assert_equal %w[.claude/settings.local.json apps/web/.claude/settings.local.json],
+                   result.masked.select(&:writable).map(&:rel)
+    end
+  end
+
+  def test_claude_local_settings_honor_unmask_and_an_explicit_mask
+    with_repo do |repo|
+      touch(repo, ".claude/settings.local.json")
+      exposed = Shotgun::Mask.resolve(repo, unmask: ["**/.claude/settings.local.json"])
+      assert_empty exposed.masked
+      assert_equal %w[.claude/settings.local.json], exposed.exposed
+      explicit = Shotgun::Mask.resolve(repo, mask: [".claude/settings.local.json"])
+      assert_equal [false], explicit.masked.map(&:writable)
+    end
+  end
+
+  # Find doesn't follow a symlinked .claude/, and the file's real name need
+  # not match the pattern
+  def test_claude_local_settings_behind_a_symlinked_claude_dir_are_masked
+    with_repo do |repo|
+      touch(repo, "agent-config/settings.local.json")
+      File.symlink("agent-config", File.join(repo, ".claude"))
+      assert_equal %w[agent-config/settings.local.json], masked(Shotgun::Mask.resolve(repo))
+      assert_equal %w[.claude/settings.local.json],
+                   Shotgun::Mask.resolve(repo, unmask: [".claude/settings.local.json"]).exposed
+      assert_equal %w[agent-config/], masked(Shotgun::Mask.resolve(repo, mask: [".claude/"])), "an explicit mask still covers the dir"
+    end
+  end
+
+  # one file, two reasons: read-only wins, whichever the walk meets first
+  def test_a_secret_linked_as_claude_settings_stays_read_only
+    with_repo do |repo|
+      touch(repo, ".env", "a/.keep")
+      FileUtils.mkdir_p(File.join(repo, ".claude"))
+      File.symlink("../.env", File.join(repo, ".claude", "settings.local.json"))
+      result = Shotgun::Mask.resolve(repo)
+      assert_equal [[".env", false]], result.masked.map { |e| [e.rel, e.writable] }
+    end
+  end
+
+  def test_args_bind_a_writable_entry_to_its_own_session_file
+    entries = %w[.claude/settings.local.json web/.claude/settings.local.json].map do |rel|
+      Shotgun::Mask::Entry.new(rel: rel, dir: false, writable: true)
+    end
+    assert_raises(Shotgun::Error) { Shotgun::Mask.args(entries, root: "/workspace", source: "/e") }
+    files = Shotgun::Mask.place_overlays(entries, "/s")
+    assert_equal 2, files.size
+    assert_equal ["{}\n"], files.values.uniq
+    one, two = files.keys
+    assert_equal ["-v", "/s/#{one}:/workspace/.claude/settings.local.json:z",
+                  "-v", "/s/#{two}:/workspace/web/.claude/settings.local.json:z"],
+                 Shotgun::Mask.args(entries, root: "/workspace", source: nil)
+  end
+
+  def test_summary_says_a_writable_overlay_is_not_read_only
+    result = Shotgun::Mask::Result.new(masked: [Shotgun::Mask::Entry.new(rel: ".claude/settings.local.json", dir: false, writable: true)],
+                                       exposed: [], outside: [])
+    assert_equal ["masked (as {}, writable, this session only): .claude/settings.local.json"],
+                 Shotgun::Mask.summary_lines(result)
+  end
 end

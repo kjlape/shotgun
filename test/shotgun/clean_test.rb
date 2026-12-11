@@ -135,6 +135,16 @@ class Shotgun::CleanTest < Minitest::Test
     assert_equal ["", "signing key copies to remove: k"], Shotgun::Clean.listing(plan).drop(1)
   end
 
+  def test_an_ended_sessions_files_go_and_a_held_ones_stay
+    plan = Shotgun::Clean.plan([entry(record("u")), entry(record("r"), state: "running")],
+                               all: false, volume_exists: ->(_) { true }, network_exists: ->(_) { false },
+                               session_files: ->(id) { "/files/#{id}" })
+    assert_equal [["session_files", "u", "ended"]], summary(plan)[:actions], "they go even when the volume stays"
+    assert_equal "/files/u", plan.actions.first.target
+    assert_includes Shotgun::Clean.listing(plan), "session files to remove: u"
+    assert_equal "1 session files dir", Shotgun::Clean.describe(plan.actions)
+  end
+
   def test_orphan_state_dirs_and_dangling_index_links
     root = File.join(@tmp, "agent-state")
     FileUtils.mkdir_p(File.join(root, "known-1"))
@@ -143,6 +153,7 @@ class Shotgun::CleanTest < Minitest::Test
     File.write(File.join(root, "file-1"), "")
     found = Shotgun::Clean.orphan_state_dirs(root, Set["known-1"])
     assert_equal [["orphan-1", "orphan"]], found.map { |a| [a.session_id, a.reason] }
+    assert_equal ["session_files"], Shotgun::Clean.orphan_state_dirs(root, Set["known-1"], kind: "session_files").map(&:kind)
     assert_equal [], Shotgun::Clean.orphan_state_dirs(File.join(@tmp, "none"), Set.new)
 
     index = File.join(@tmp, "ids")
@@ -244,6 +255,10 @@ class Shotgun::CleanTest < Minitest::Test
       refute File.exist?(File.join(root, "s1"))
       refute File.symlink?(File.join(root, "s2"))
       assert File.directory?(outside), "a symlink is removed, never followed"
+      files = File.join(home, Shotgun::Paths::SESSION_FILES_ROOT, "s1")
+      FileUtils.mkdir_p(files)
+      Shotgun::Clean.remove_state_dir(files)
+      refute File.exist?(files)
       assert_raises(Shotgun::Error) { Shotgun::Clean.remove_state_dir(outside) }
       assert_raises(Shotgun::Error) { Shotgun::Clean.remove_state_dir(File.join(root, "..")) }
     end

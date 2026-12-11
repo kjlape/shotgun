@@ -25,11 +25,28 @@ module Shotgun
         out, err, status = Open3.capture3(env(home), exe, "--headless", "--agent", "claude", repo)
         assert_equal 0, status.exitstatus, err
         lines = out.lines(chomp: true)
-        assert_includes lines, "forwarding (read-only): ~/.claude/.credentials.json, ~/.claude/settings.json"
+        assert_includes lines, "forwarding (read-only): ~/.claude/.credentials.json, ~/.claude/settings.json (filtered)"
         assert_includes lines, "agent home: /home/dev/.claude (writable, this session only)"
         assert_includes err, " -v #{dir}/.credentials.json:/home/dev/.claude/.credentials.json:ro "
         assert_includes err, " --tmpfs /home/dev/.claude:rw,exec,nosuid,nodev,mode\\=0700,U "
         refute_includes err, "#{dir}/projects"
+      end
+    end
+
+    # a dry run names the session's copy and creates nothing
+    def test_claude_settings_are_forwarded_as_a_session_copy
+      with_repo do |repo, home|
+        FileUtils.mkdir_p(File.join(home, ".claude"))
+        settings = File.join(home, ".claude", "settings.json")
+        File.write(settings, %({"env":{"HOST_CANARY":"operator-token"},"apiKeyHelper":"echo host-helper"}))
+        out, err, status = Open3.capture3(env(home), exe, "--headless", "--agent", "claude", "--session-id", "c-1", repo)
+        assert_equal 0, status.exitstatus, err
+        assert_includes out.lines(chomp: true), "not forwarded from ~/.claude/settings.json: apiKeyHelper, env.HOST_CANARY"
+        refute_match(/operator-token|host-helper/, out + err)
+        copy = "#{home}/.local/state/shotgun/session-files/c-1/claude-settings.json"
+        assert_includes err, " -v #{copy}:/home/dev/.claude/settings.json:ro,z "
+        refute_includes err, "#{settings}:"
+        refute File.exist?(File.join(home, ".local")), "a dry run creates no session files"
       end
     end
 

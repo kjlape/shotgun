@@ -249,8 +249,9 @@ module Shotgun
     # container and the launcher's pid before podman runs; a "launch" event
     # carries the same fields, "started" the container id once podman has
     # created it, and "exit" the exit record, also kept as <id>.exit.
-    # A signing plan's key copy is made only after approval and the claim,
-    # under the claimed id, and never in a dry run (run_session).
+    # A signing plan's key copy and the session's files are made only after
+    # approval and the claim, under the claimed id, and never in a dry run
+    # (run_session).
     # @return [Integer] the agent's exit status, 2 when a --session-id is
     #   taken, 3 on a Shotgun::Error (Lifecycle's table)
     def self.launch_plan(plan, events = Shotgun::Lifecycle::Events.new(nil), headless: false)
@@ -285,8 +286,8 @@ module Shotgun
                                      message: error.message)
     end
 
-    # Hands the session its copy of the agent signing key (signing plans),
-    # brings up egress, then runs the container unless a `shotgun stop|kill`
+    # Creates the session's files (with_session_files), hands the session
+    # its copy of the agent signing key (signing plans), brings up egress, then runs the container unless a `shotgun stop|kill`
     # came first. The exit record is written as soon as the container ends,
     # before the proxy and the key copy are removed, so `shotgun sessions`
     # says "ended" at once. The key copy is made under the claimed id (argv
@@ -299,16 +300,18 @@ module Shotgun
       id = record["id"]
       outcome = nil
       Dir.mktmpdir("shotgun-cid") do |tmp|
-        with_signing_key(plan, id) do
-          with_egress(plan, argv) do |argv|
-            if (mode = Shotgun::Lifecycle.stop_request(dir, id))
-              outcome = Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::STOP_CODES.fetch(mode),
-                                                       reason: mode == "kill" ? "killed" : "stopped")
-              next
-            end
+        with_session_files(plan, id) do
+          with_signing_key(plan, id) do
+            with_egress(plan, argv) do |argv|
+              if (mode = Shotgun::Lifecycle.stop_request(dir, id))
+                outcome = Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::STOP_CODES.fetch(mode),
+                                                         reason: mode == "kill" ? "killed" : "stopped")
+                next
+              end
 
-            outcome = attended_run(plan, argv, record, dir, events, File.join(tmp, "cid"))
-            Shotgun::Lifecycle.write_exit(dir, id, outcome)
+              outcome = attended_run(plan, argv, record, dir, events, File.join(tmp, "cid"))
+              Shotgun::Lifecycle.write_exit(dir, id, outcome)
+            end
           end
         end
       end
@@ -380,6 +383,24 @@ module Shotgun
     # @return [StateBroker::Herdr::Target, nil]
     def self.herdr
       Shotgun::StateBroker::Herdr.detect(ENV)
+    end
+
+    # Runs the block with the session's own files in place (Plan's
+    # session_files: writable mask overlays, filtered config copies; argv
+    # already binds them under the claimed id), then removes them however it
+    # ends. With none, or in a dry run, it just yields: SHOTGUN_NO_LAUNCH
+    # creates nothing.
+    # @param id [String] the claimed session id
+    # @raise [Shotgun::Error] when they can't be made (Paths.session_files)
+    def self.with_session_files(plan, id)
+      return yield if plan.session_files.empty? || ENV["SHOTGUN_NO_LAUNCH"]
+
+      Shotgun::Paths.session_files(id, plan.session_files)
+      begin
+        yield
+      ensure
+        FileUtils.rm_rf(Shotgun::Paths.session_files_path(id))
+      end
     end
 
     # Runs the block with the session's copy of the agent signing key in
@@ -701,8 +722,8 @@ module Shotgun
       [status, clean_delivered(delivered)].max
     end
 
-    # --clean: removes the session volume (and any agent-state dir) of each
-    # session this deliver run marked delivered, right away, so a supervisor's
+    # --clean: removes the session volume (and any agent-state dir or session
+    # files) of each session this deliver run marked delivered, right away, so a supervisor's
     # delivery step leaves nothing behind. Only those: a held-back, failed or
     # running session keeps everything. Its record stays (delivered) for
     # `shotgun sessions`; `shotgun clean` prunes it later.
@@ -712,7 +733,7 @@ module Shotgun
       records.each do |record|
         volume = record["volume"]
         begin
-          FileUtils.rm_rf(Shotgun::Paths.state_dir_path(record["id"]))
+          remove_session_dirs(record["id"])
           next unless volume && Shotgun::Deliver.mountpoint(volume)
 
           Shotgun::Clean.remove([volume]) { |name| puts "  removed #{name}" }
@@ -902,6 +923,7 @@ module Shotgun
       volumes = {}
       networks = {}
       podman = Shotgun::Clean.method(:podman)
+      existing = ->(path) { path if File.symlink?(path) || File.exist?(path) }
       # one listing for every session's signing key copy
       secrets = located.empty? && !opts[:everywhere] ? {} : Shotgun::KeyTransport::DEFAULT.list
       plan = Shotgun::Clean.plan(
@@ -909,16 +931,14 @@ module Shotgun
                  secret_exists: ->(id) { secrets[id] },
                  volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = !Shotgun::Deliver.mountpoint(v).nil? } },
                  network_exists: ->(n) { networks.fetch(n) { networks[n] = podman.call(["network", "exists", n])[1] } },
-                 state_dir: lambda { |id|
-                   path = (Shotgun::Paths.state_dir_path(id) rescue nil)
-                   path if path && (File.symlink?(path) || File.exist?(path))
-                 }
+                 state_dir: ->(id) { existing.call(Shotgun::Paths.state_dir_path(id)) rescue nil },
+                 session_files: ->(id) { existing.call(Shotgun::Paths.session_files_path(id)) rescue nil }
       )
       plan += clean_everywhere(entries, podman, networks, secrets) if opts[:everywhere]
       [plan, scope]
     end
 
-    # --everywhere's extras: orphan agent-state dirs, dangling index links,
+    # --everywhere's extras: orphan agent-state and session files dirs, dangling index links,
     # egress networks a killed launch left (Egress.sweepable), signing key
     # copies no record names, redundant per-repo image tags.
     # @param secrets [Hash{String => String}] KeyTransport list
@@ -927,6 +947,8 @@ module Shotgun
       home = Shotgun::Paths.home
       known = entries.map { |e| e.record["id"] }.to_set
       orphans = Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::STATE_ROOT), known)
+      orphans += Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::SESSION_FILES_ROOT), known,
+                                                  kind: "session_files")
       orphans += Shotgun::Clean.orphan_secrets(secrets, known)
       # a launch since `entries` was read claimed its record before it made
       # its state dir or key copy, so records read now (after both listings)
@@ -999,7 +1021,7 @@ module Shotgun
         results[action] = {"done" => error.nil?, **({"error" => error} if error)}
         next if opts[:json]
 
-        target = %w[state_dir record index].include?(action.kind) ? action.session_id : action.target
+        target = %w[state_dir session_files record index].include?(action.kind) ? action.session_id : action.target
         if error
           warn "shotgun: #{Shotgun::Clean::NOUNS.fetch(action.kind)} #{target}: #{error}"
         else
@@ -1130,15 +1152,15 @@ module Shotgun
 
     # What a launcher's exit removes, for when the launcher is gone: the
     # signing key copy, the egress proxy and network (the container ran with
-    # --rm) and the agent-state dir. Idempotent: a session that had no key
+    # --rm), the agent-state dir and session files. Idempotent: a session that had no key
     # copy (or no egress) just has nothing to remove.
     def self.cleanup_session(record)
       # teardown never raises (KeyTransport's contract); a backend that
       # breaks that fails loudly here
       Shotgun::KeyTransport::DEFAULT.teardown(record["id"]).each { |line| warn line }
-      # a SIGKILLed launcher leaves its agent-state dir behind
+      # a SIGKILLed launcher leaves its agent-state dir and session files behind
       begin
-        FileUtils.rm_rf(Shotgun::Paths.state_dir_path(record["id"]))
+        remove_session_dirs(record["id"])
       rescue Shotgun::Error
         nil
       end
@@ -1147,6 +1169,12 @@ module Shotgun
 
       proxy = Shotgun::Egress::Proxy.new(network: network, container: network)
       Shotgun::Egress.stop(proxy).each { |line| warn line }
+    end
+
+    # Removes a session's host-side dirs: agent state, session files.
+    # @raise [Shotgun::Error] on an id that can't name one
+    def self.remove_session_dirs(id)
+      FileUtils.rm_rf([Shotgun::Paths.state_dir_path(id), Shotgun::Paths.session_files_path(id)])
     end
 
     # Polls the block every 0.1s for up to seconds.
