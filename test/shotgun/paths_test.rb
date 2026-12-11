@@ -294,4 +294,40 @@ class Shotgun::PathsTest < Minitest::Test
     refused("~/.local/state/shotgun", /protected/)
     refused("~/.local/state/shotgun/agent-state/run-1", /protected/)
   end
+
+  def test_session_files_are_private_and_one_dir_per_session
+    dir = Shotgun::Paths.session_files_path("run-1")
+    assert_equal File.join(@home, ".local/state/shotgun/session-files/run-1"), dir
+    refute File.exist?(dir), "naming it creates nothing"
+    assert_equal dir, Shotgun::Paths.session_files("run-1", {"a.json" => "{}\n", "b.json" => "x"})
+    assert_equal %w[a.json b.json], Dir.children(dir).sort
+    assert_equal "x", File.read(File.join(dir, "b.json"))
+    assert_equal 0o700, File.stat(dir).mode & 0o777
+    assert_equal 0o600, File.stat(File.join(dir, "a.json")).mode & 0o777
+    Shotgun::Paths.session_files("run-1", {"c.json" => ""})
+    assert_equal %w[c.json], Dir.children(dir), "a killed launcher's leftovers go"
+  end
+
+  def test_session_files_refuse_bad_ids_names_and_symlinks
+    ["", "..", "a/b", nil].each { |id| assert_raises(Shotgun::Error) { Shotgun::Paths.session_files_path(id) } }
+    ["../x", "a/b", "", ".."].each do |name|
+      assert_raises(Shotgun::Error, name) { Shotgun::Paths.session_files("run-1", {name => "x"}) }
+    end
+    refute File.exist?(Shotgun::Paths.session_files_path("run-1")), "a refused set leaves nothing"
+    FileUtils.mkdir_p(File.join(@home, ".local/state/shotgun"))
+    FileUtils.mkdir_p(File.join(@home, "elsewhere"))
+    File.symlink(File.join(@home, "elsewhere"), File.join(@home, ".local/state/shotgun/session-files"))
+    error = assert_raises(Shotgun::Error) { Shotgun::Paths.session_files("run-1", {"a" => ""}) }
+    assert_match(/session files: refusing .*symlink/, error.message)
+    assert_empty Dir.children(File.join(@home, "elsewhere"))
+  end
+
+  # no .pi-sandbox path can mount another session's files
+  def test_session_files_are_protected
+    Shotgun::Paths.session_files("run-1", {"a" => ""})
+    error = assert_raises(Shotgun::Error) do
+      Shotgun::Paths.expand_and_validate(@repo, ["~/.local/state/shotgun/session-files/run-1"])
+    end
+    assert_match(/protected path/, error.message)
+  end
 end

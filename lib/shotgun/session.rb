@@ -239,14 +239,14 @@ class Shotgun::Session
   # @return [Hash] record renamed to id, with volume and branch re-derived
   #   (git mode only: a workspace record has neither) and the lifecycle
   #   "mounts" list following it: the session volume (<state volume>-<id>)
-  #   and the agent-state dir (<STATE_ROOT>/<id>), the sources named after
-  #   the id
+  #   the agent-state dir (<STATE_ROOT>/<id>) and the session files
+  #   (<SESSION_FILES_ROOT>/<id>/…), the sources named after the id
   def self.reid(record, id)
     old = record.fetch("id")
     renamed = record.merge("id" => id)
     if record["mounts"].is_a?(Array)
       renamed["mounts"] = record["mounts"].map do |m|
-        m.merge("source" => m["source"].to_s.sub(%r{(?<=[-/])#{Regexp.escape(old)}\z}, id))
+        m.merge("source" => m["source"].to_s.sub(%r{(?<=[-/])#{Regexp.escape(old)}(?=/|\z)}, id))
       end
     end
     return renamed if record["git"] == false

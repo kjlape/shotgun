@@ -97,13 +97,16 @@ class Shotgun::StateBrokerIntegrationTest < Minitest::Test
   end
 
   # Claude Code's own hooks report through the channel. Offline: a fake
-  # key and a base URL nobody listens on (forwarded through the test HOME's
-  # ~/.claude/settings.json), so no model is called; the session is stopped
-  # once the prompt has been reported.
+  # sign-in and a base URL nobody listens on (both forwarded from the test
+  # HOME's ~/.claude; a key in settings.json's env would not be), so no model
+  # is called; the session is stopped once the prompt has been reported.
   def test_claude_code_reports_its_session_and_prompt_through_its_hooks
     FileUtils.mkdir_p(File.join(@home, ".claude"))
     File.write(File.join(@home, ".claude", "settings.json"),
-               JSON.generate({"env" => {"ANTHROPIC_API_KEY" => "sk-fake", "ANTHROPIC_BASE_URL" => "http://127.0.0.1:9"}}))
+               JSON.generate({"env" => {"ANTHROPIC_BASE_URL" => "http://127.0.0.1:9"}}))
+    File.write(File.join(@home, ".claude", ".credentials.json"),
+               JSON.generate({"claudeAiOauth" => {"accessToken" => "fake", "refreshToken" => "fake", "expiresAt" => 4_102_444_800_000,
+                                                  "scopes" => ["user:inference"], "subscriptionType" => "max"}}))
     got = run_until_working("claude", %w[claude -p hi])
     assert_equal "idle", got.first, "SessionStart reports idle: #{got.inspect}"
     assert_includes got, "working"

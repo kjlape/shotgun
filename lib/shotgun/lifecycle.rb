@@ -138,7 +138,8 @@ class Shotgun::Lifecycle
   # The bind mounts and volumes an argv gives the sandbox (every -v before
   # the image), except the secret overlays, which are counted, not listed.
   # @param argv [Array<String>]  @param image [String] the image slot
-  # @param source [String, nil] the empty overlay file (Paths.mask_source)
+  # @param source [String, Array<String, nil>, nil] the overlays' host files
+  #   (Paths.mask_source, writable entries' session files)
   # @return [Array<Hash>] {"type" => "bind"|"volume", "source", "target", "mode" => "ro"|"rw"}
   def self.mounts(argv, image:, source: nil)
     stop = argv.index(image) || argv.size
@@ -146,7 +147,7 @@ class Shotgun::Lifecycle
       next unless flag == "-v" || flag == "--volume"
 
       src, target, opts = value.split(":", 3)
-      next if source && src == source
+      next if Array(source).include?(src)
 
       {"type" => src.start_with?("/") ? "bind" : "volume", "source" => src, "target" => target,
        "mode" => opts.to_s.split(",").include?("ro") ? "ro" : "rw"}

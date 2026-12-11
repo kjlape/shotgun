@@ -130,12 +130,15 @@ class Shotgun::SessionTest < Minitest::Test
   def test_reid_follows_the_volume_into_the_mounts_list
     record = Shotgun::Session.new_record(@repo, id: "20260101-000000-aaaa", base: "a" * 40)
     state = File.join(@home, Shotgun::Paths::STATE_ROOT, "20260101-000000-aaaa")
+    files = File.join(@home, Shotgun::Paths::SESSION_FILES_ROOT)
     record["mounts"] = [{"type" => "volume", "source" => record["volume"], "target" => "/workspace", "mode" => "rw"},
                         {"type" => "bind", "source" => @repo, "target" => "/host", "mode" => "ro"},
-                        {"type" => "bind", "source" => state, "target" => "/run/shotgun-state", "mode" => "ro"}]
+                        {"type" => "bind", "source" => state, "target" => "/run/shotgun-state", "mode" => "ro"},
+                        {"type" => "bind", "source" => "#{files}/20260101-000000-aaaa/x.json", "target" => "/x", "mode" => "ro"}]
     renamed = Shotgun::Session.reid(record, "20260101-000000-bbbb")
-    assert_equal [renamed["volume"], @repo, File.join(File.dirname(state), "20260101-000000-bbbb")],
-                 renamed["mounts"].map { |m| m["source"] }, "the agent-state dir follows the id too"
+    assert_equal [renamed["volume"], @repo, File.join(File.dirname(state), "20260101-000000-bbbb"),
+                  "#{files}/20260101-000000-bbbb/x.json"],
+                 renamed["mounts"].map { |m| m["source"] }, "the agent-state dir and session files follow the id too"
     assert_equal({"id" => "x", "repo" => @repo, "git" => false, "started" => "t"},
                  Shotgun::Session.reid({"id" => "y", "repo" => @repo, "git" => false, "started" => "t"}, "x"))
   end

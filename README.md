@@ -357,7 +357,7 @@ bundle exec exe/shotgun deliver path/to/repo
 
 ### `shotgun clean`
 
-Removes what ended sessions leave behind: session volumes whose work is delivered (or where no agent ever ran), session records (dry runs' included) with their exit/stop files and id links, and a killed launcher's egress network and agent-state dir. Running and starting sessions are never touched, and undelivered work is kept unless you pass `--all` and answer `y` on a terminal.
+Removes what ended sessions leave behind: session volumes whose work is delivered (or where no agent ever ran), session records (dry runs' included) with their exit/stop files and id links, and a killed launcher's egress network, agent-state dir and session files. Running and starting sessions are never touched, and undelivered work is kept unless you pass `--all` and answer `y` on a terminal.
 
 ```bash
 shotgun clean [path/to/repo]              # list, then ask y/N; without a terminal, list only (exit 2)
@@ -410,7 +410,7 @@ Every path is validated against:
 
 ### Masking Secret Files
 
-Secret files in the repo (`.env`, `.env.*` but not `.env.example`/`.sample`/`.template`, `config/master.key`, `config/credentials/*.key`, private SSH keys, `*.p12`/`*.pfx`, `.netrc`, `.git-credentials`, `.pgpass`) are covered by empty read-only overlays in every profile. The pre-launch summary lists each one.
+Secret files in the repo (`.env`, `.env.*` but not `.env.example`/`.sample`/`.template`, `config/master.key`, `config/credentials/*.key`, private SSH keys, `*.p12`/`*.pfx`, `.netrc`, `.git-credentials`, `.pgpass`) are covered by empty read-only overlays in every profile, and Claude Code's `.claude/settings.local.json` by a writable `{}` of the session's own. The pre-launch summary lists each one.
 
 ```toml
 mask = ["secrets/", "*.jks"]   # cover more; no approval needed
@@ -447,7 +447,7 @@ See [docs/profiles.md](docs/profiles.md#resource-limits).
 
 Pi is the default. `--agent claude` (Claude Code) or `--agent codex` (Codex) runs that agent instead; both are in the default image. A repo can set `agent = "claude"` in `.pi-sandbox`, which needs your approval once (the flag needs none and works with `--headless`).
 
-Only the chosen agent's vetted files are forwarded, read-only: Claude Code's `~/.claude/.credentials.json`, `settings.json`, `CLAUDE.md`, skills, agents and commands; Codex's `~/.codex/auth.json`, `config.toml` and `AGENTS.md`. Never their history, transcripts or `~/.claude.json`. Each agent writes to a private home that is discarded when the session ends, and starts without onboarding or folder-trust screens; its permission prompts are untouched. Under `--egress` the agent's API and sign-in hosts are allowed. A read-only token can't be refreshed and saved: refresh on the host before a long unattended run. See [docs/profiles.md](docs/profiles.md#agents).
+Only the chosen agent's vetted files are forwarded, read-only: Claude Code's `~/.claude/.credentials.json`, `settings.json` (a copy without its credential helpers and all but a few model and endpoint `env` variables), `CLAUDE.md`, skills, agents and commands; Codex's `~/.codex/auth.json`, `config.toml` and `AGENTS.md`. Never their history, transcripts or `~/.claude.json`. Each agent writes to a private home that is discarded when the session ends, and starts without onboarding or folder-trust screens; its permission prompts are untouched. Under `--egress` the agent's API and sign-in hosts are allowed. A read-only token can't be refreshed and saved: refresh on the host before a long unattended run. See [docs/profiles.md](docs/profiles.md#agents).
 
 ### App Services (Databases, Caches)
 
