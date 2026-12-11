@@ -9,10 +9,14 @@ state. The profile decides what extra reach, if any, the sandbox gets.
 The default. Repo mounted read/write at `/workspace`; agent state in a named
 volume. Nothing else from `$HOME` is writable, no host container socket. TUI
 apps need nothing special beyond a real PTY. Standard container-to-host
-networking reaches host-published ports — use this when a stack already runs
-on the host. Network egress is **unbounded by default** in every profile;
-see [Network egress](#network-egress) for the opt-in allowlist (under it,
-host-published ports are out of reach too).
+networking reaches host ports — use this when a stack already runs on the
+host. That means services bound to all interfaces (`0.0.0.0`, the default
+for `podman run -p` and `docker run -p`), through `host.containers.internal`;
+one bound only to `127.0.0.1` is not reachable. Network egress is
+**unbounded by default** in every profile, and includes the host's private
+networks (LAN, VPN, tailnet), not only the internet; see
+[Network egress](#network-egress) for the opt-in allowlist (under it, host
+ports are out of reach too).
 
 The git dir's `hooks/` and `config` (and `config.worktree` files, when
 `extensions.worktreeConfig` is on) are mounted read-only, as is a linked
@@ -350,6 +354,22 @@ reads as empty inside the sandbox and can't be changed from it.
 whatever the host's network can, so whatever the agent can read it can send
 anywhere. The allowlist below is **off unless you turn it on**.
 
+That is **not only the internet**. Sandbox traffic leaves through the host's
+own connections, so with no prompt it also reaches:
+
+- **The host's private LAN** (`10.x`, `172.16.x`, `192.168.x`): the router's
+  admin page, other machines' services.
+- **The host's VPN and tailnet** (Tailscale's `100.64.0.0/10`, and whatever
+  else the host has a route to), on any port, SSH included. The sandbox
+  resolves names the way the host does, so MagicDNS and split-DNS names
+  resolve too.
+- **Host services bound to all interfaces or to a non-loopback address**,
+  through `host.containers.internal` or the host's tailnet address. A service
+  bound only to the host's `127.0.0.1` is not reachable.
+
+Shotgun has no way to block only the private networks; the allowlist is what
+closes them.
+
 Turn it on from the host with a flag, or from the repo:
 
 ```sh
@@ -383,8 +403,26 @@ refuses everything else with `403`. The control is the network, not the
   reach the network through the outer sandbox's, so a direct connection or
   DNS query fails there as well, and podman passes the proxy variables into
   them. Image pulls inside the sandbox go through the proxy.
-- The proxy resolves each name once and refuses an allowed name that
-  resolves to loopback, link-local, multicast or one of its own networks.
+- The proxy resolves each name once, connects only to an address it checked,
+  and refuses an allowed name that resolves to loopback, link-local,
+  multicast or one of its own networks, whatever the allowlist says.
+- **An allowed name that resolves to a private address is refused**, under an
+  exact entry or a wildcard: `10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `100.64.0.0/10` (tailnets), `fc00::/7`, and IPv6
+  addresses that carry one of those IPv4 ranges. To let it through, list the
+  address as well, and the proxy allows exactly that one:
+
+  ```toml
+  [egress]
+  policy = "allowlist"
+  allow = ["corp.example", "10.1.2.3"]   # the name, and the address it resolves to
+  ```
+
+  The `403` and the line after the session name the address to add. Under
+  `--egress` the address needs approval like any other added host. It also
+  opens that address by itself, and to every other allowed name that
+  resolves to it. When a name has several addresses, the first permitted one
+  is used.
 
 **Built-in list:** the model APIs (`api.anthropic.com`, `api.openai.com`),
 RubyGems (`rubygems.org`, `index.rubygems.org`), npm and yarn
@@ -406,8 +444,8 @@ reaches for (plugin marketplaces on GitHub, Codex's experiment and asset
 hosts) is refused and named after the session; neither agent needs it to
 work.
 
-**Host syntax:** an exact name (`api.example.com`), an IPv4 address, or
-`*.example.com`, which matches every subdomain but not `example.com` itself.
+**Host syntax:** an exact name (`api.example.com`), an IPv4 or IPv6
+address (no ranges), or `*.example.com`, which matches every subdomain but not `example.com` itself.
 Ports, schemes, paths, `*` and single-label wildcards such as `*.com` are
 refused.
 
@@ -422,7 +460,7 @@ request like a `~/...` path (`egress allow beyond --egress: <host>`), asked
 show `egress: open (unrestricted; …)` or `egress: allowlist via proxy
 (--egress|.pi-sandbox)` and the allowed hosts. When the session ends,
 shotgun names each host the proxy refused
-(`shotgun: egress refused example.com:443`).
+(`shotgun: egress refused example.com:443`) and what to add to allow it.
 
 **Lifecycle.** The network (`shotgun-egress-<hex>`) and the proxy container
 of the same name are created right before the sandbox starts and removed
