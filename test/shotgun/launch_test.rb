@@ -15,12 +15,21 @@ class Shotgun::LaunchTest < Minitest::Test
     args = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(launch) }
     assert_equal [
       "podman", "run", "--rm", "-i", "--userns=keep-id:uid=65535,gid=65535",
+      "--cap-drop=all", "--security-opt", "no-new-privileges",
       "-v", "/home/kjlape/dev/client:/workspace:z",
       "-v", "shotgun-client-abc123:/home/dev/.pi",
       "-w", "/workspace",
       "localhost/shotgun-agent:latest",
       "echo", "hi"
     ], args
+  end
+
+  # compose opts out (its nested newuidmap is setuid); everything else that
+  # builds on this argv is hardened without asking
+  def test_hardening_is_on_unless_the_caller_drops_it
+    plain = Shotgun::Launch.podman_args(launch, hardening: [])
+    assert_equal Shotgun::Launch.podman_args(launch) - Shotgun::Launch::HARDENING, plain
+    refute_match(/cap-drop|no-new-privileges/, plain.join(" "))
   end
 
   def test_key_args_follow_the_agent_flags_before_the_workdir
@@ -112,6 +121,7 @@ class Shotgun::LaunchTest < Minitest::Test
     args = Shotgun::Launch.stub(:interactive?, false) { Shotgun::Launch.podman_args(l) }
     assert_equal [
       "podman", "run", "--rm", "-i", "--userns=keep-id:uid=65535,gid=65535",
+      "--cap-drop=all", "--security-opt", "no-new-privileges",
       "-v", "/home/kjlape/dev/client:/host:ro,z",
       "-v", "shotgun-client-abc123-20260927-084215-abcd:/workspace",
       "--label", "shotgun.session=20260927-084215-abcd",

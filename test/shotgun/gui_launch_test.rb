@@ -24,6 +24,15 @@ class Shotgun::GUILaunchTest < Minitest::Test
     assert_equal ["/run/user/1000/wayland-1:/run/user/dev/wayland-1"], sockets
   end
 
+  def test_is_the_hardened_repo_argv_plus_the_gui_extras
+    args = Shotgun::GUILaunch.gui_args(launch)
+    base = Shotgun::Launch.podman_args(launch.repo_launch)
+    at = base.index(launch.repo_launch.image)
+    assert_equal base.dup.insert(at, *Shotgun::GUILaunch.extras(launch)), args
+    assert_includes args, "--cap-drop=all"
+    assert_includes args.each_cons(2).to_a, ["--security-opt", "no-new-privileges"]
+  end
+
   def test_absolute_wayland_display_mounts_that_socket_by_name
     l = launch
     l.wayland_display = "/tmp/compositor/wayland-7"

@@ -18,6 +18,15 @@ networks (LAN, VPN, tailnet), not only the internet; see
 [Network egress](#network-egress) for the opt-in allowlist (under it, host
 ports are out of reach too).
 
+The sandbox runs with no capabilities and no way to gain any
+(`--cap-drop=all`, `--security-opt no-new-privileges`), git mode included,
+for every agent and every image: a setuid-root program in the image runs as
+the plain sandbox user, so `sudo`, `su` and the like don't work in a
+session. Install what the session needs when the image is built. Unprivileged
+user namespaces still work, so an agent's own sandbox (Codex's bubblewrap)
+does too. `gui` is the same; `compose` and `gui-compose` can't be (see
+[`compose`](#compose)).
+
 The git dir's `hooks/` and `config` (and `config.worktree` files, when
 `extensions.worktreeConfig` is on) are mounted read-only, as is a linked
 worktree's `.git` file, so the agent can't plant code for host git to run.
@@ -796,6 +805,16 @@ Detected when the repo root has a compose file (`compose.yml`,
 occasionally flaky file watchers — that trade is in scope, hardening parity
 with a host engine is not.
 
+**Weaker than `repo`:** this profile runs without `--cap-drop=all` and
+`no-new-privileges`. The nested engine maps its user ids through
+`newuidmap` and `newgidmap`, which are setuid root, and either flag makes
+every nested podman call fail. So a setuid-root program in the image can make
+the agent root *inside the sandbox container* (on the host that root is an
+unprivileged subordinate uid, with fewer rights than you have). The default
+image therefore carries no other setuid or setgid program, and root's
+password is locked; an image of your own may carry more, and shotgun doesn't
+check.
+
 ## `gui`
 
 `repo` plus a Wayland socket passthrough. **A Wayland socket is a hole (input,
@@ -803,13 +822,17 @@ clipboard, surfaces). The guarantee is: cannot see other repos — not: cannot
 pester the compositor.** This profile is weaker by design and documented as
 such; brokered compositor isolation is out of scope.
 
+Like `repo`, it runs with no capabilities and `no-new-privileges`.
+
 Optional X11 fallback (`allow_x11`) mounts `/tmp/.X11-unix` read-only when a
 client app needs it.
 
 ## `gui-compose`
 
 GUI client plus compose dependencies. Both of the above — Wayland socket and
-nested engine. The heavy profile; never the default.
+nested engine. The heavy profile; never the default. Like `compose`, it runs
+without `--cap-drop=all` and `no-new-privileges`: the nested engine needs its
+setuid id-mapping tools.
 
 ## Overrides and approval
 
