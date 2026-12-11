@@ -18,6 +18,19 @@ class Shotgun::GuiIntegrationTest < Minitest::Test
     end
   end
 
+  def test_gui_keeps_wayland_socket_and_has_no_privileges_to_gain
+    skip "needs a Wayland session" unless ENV["WAYLAND_DISPLAY"] && ENV["XDG_RUNTIME_DIR"]
+    Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
+      File.write File.join(dir, ".pi-sandbox"), 'profile = "gui"'
+      script = 'test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && grep -E "^(NoNewPrivs|CapBnd):" /proc/self/status'
+      out, err, status = Open3.capture3(exe, "run", "--yolo", dir, "--", "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/^NoNewPrivs:\s+1$/, out)
+      assert_match(/^CapBnd:\s+0+$/, out)
+    end
+  end
+
   def test_gui_compose_keeps_wayland_socket_and_nested_engine
     skip "needs a Wayland session" unless ENV["WAYLAND_DISPLAY"] && ENV["XDG_RUNTIME_DIR"]
     Dir.mktmpdir do |dir|

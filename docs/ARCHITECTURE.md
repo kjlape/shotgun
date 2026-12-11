@@ -204,9 +204,9 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 
 Each profile layer inserts flags before the image name in the argv the layer below produced:
 
-- `repo`: `Launch.podman_args`
-- `compose`: `repo` with `--userns=keep-id` swapped for explicit `UID_MAPS`, plus devices, seccomp/unmask, and `DOCKER_HOST`
-- `gui`: `repo` plus the Wayland env and socket mount
+- `repo`: `Launch.podman_args`, with `Launch::HARDENING` (no capabilities, `no-new-privileges`)
+- `compose`: `repo` with `--userns=keep-id` swapped for explicit `UID_MAPS` and without `Launch::HARDENING`, plus devices, seccomp/unmask, and `DOCKER_HOST`
+- `gui`: `repo` plus the Wayland env and socket mount (`GUILaunch.extras`)
 - `gui-compose`: `compose` plus the `gui` extras, deduplicated
 
 Tests pin argv shape, so check flag ordering when you change these.

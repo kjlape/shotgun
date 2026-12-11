@@ -20,6 +20,16 @@ class ProfilesDocTest < Minitest::Test
     end
   end
 
+  # The hardening flags, and that the nested-engine profiles go without.
+  def test_privilege_hardening_is_stated_per_profile
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    section = ->(name) { doc[/^## #{Regexp.escape(name)}$.*?(?=^## )/m] }
+    assert_match(/no capabilities.*--cap-drop=all.*no-new-privileges/m, section.("`repo`"))
+    assert_match(/without `--cap-drop=all` and\s+`no-new-privileges`.*`newuidmap`/m, section.("`compose`"))
+    assert_match(/`no-new-privileges`/, section.("`gui`"))
+    assert_match(/without `--cap-drop=all` and\s+`no-new-privileges`/, section.("`gui-compose`"))
+  end
+
   # The sandbox-image section must name both keys, their mutual exclusion,
   # both contract checks and the honest limits of the built-image one — the
   # docs may not imply more than the probe proves.

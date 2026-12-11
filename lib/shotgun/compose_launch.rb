@@ -27,7 +27,11 @@ class Shotgun::ComposeLaunch
     ["--gidmap", "1:2:#{NESTED_SUBUID_SIZE}"]
   ].freeze
 
-  # Adds, to the base repo launch:
+  # Adds, to the base repo launch without its Launch::HARDENING (the nested
+  # engine's newuidmap/newgidmap are setuid root: no-new-privileges stops them
+  # becoming root, and --cap-drop=all leaves that root without the
+  # CAP_SETUID/CAP_SETGID that writing the id maps takes; either one fails
+  # every nested podman call):
   #   --uidmap/--gidmap range maps (replaces --userns=keep-id)
   #   --device /dev/fuse --device /dev/net/tun
   #   --security-opt seccomp=unconfined   (nested storage needs it; NOT --privileged)
@@ -40,7 +44,7 @@ class Shotgun::ComposeLaunch
   # @param launch [RepoLaunch]
   # @return [Array<String>]
   def self.compose_args(launch)
-    args = Shotgun::Launch.podman_args(launch)
+    args = Shotgun::Launch.podman_args(launch, hardening: [])
     keep_id_at = args.index(Shotgun::Launch::KEEP_ID) || args.index("--userns")
     raise Shotgun::Error, "base argv missing --userns" if keep_id_at.nil?
 
@@ -63,28 +67,15 @@ class Shotgun::ComposeLaunch
 end
 module Shotgun
   class ComposeLaunch
-    # GUI flags + nested-engine flags on the base argv, deduplicated.
+    # The compose argv plus the gui profile's extras (GUILaunch.extras), each
+    # (flag, value) pair only if its value isn't already there: repeated flags
+    # like -v / -e are legitimate with distinct values.
     # @param launch [GUILaunch]  @return [Array<String>]
     def self.gui_compose_args(launch)
       compose = compose_args(launch.repo_launch)
-      image = launch.repo_launch.image || Shotgun::Launch::DEFAULT_IMAGE
-
-      base = Shotgun::Launch.podman_args(launch.repo_launch)
-      gui = Shotgun::GUILaunch.gui_args(launch)
-      # gui extras are the args inserted before the image: gui[base_prefix_len...gui.index(image)]
-      gui_extras = gui[base.index(image)...gui.index(image)] || []
-
-      at = compose.index(image)
-      # dedup pairwise: insert (flag, value) pairs whose value isn't already present;
-      # repeated flags like -v / -e are legitimate with distinct values
-      inserted = []
-      gui_extras.each_cons(2) do |flag, value|
-        next if compose.include?(value) || inserted.include?(value)
-
-        inserted << flag << value
-      end
-      compose.insert(at, *inserted)
-      compose
+      extras = Shotgun::GUILaunch.extras(launch).each_slice(2).reject { |_flag, value| compose.include?(value) }
+      at = compose.index(launch.repo_launch.image || Shotgun::Launch::DEFAULT_IMAGE)
+      compose.insert(at, *extras.flatten)
     end
   end
 end
