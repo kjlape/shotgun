@@ -66,3 +66,7 @@ An integration test along the lines of the repro (with `service_healthy`, `podma
 
 - In a first attempt, `timeout 90 podman-compose up -d` did not end the session, and the outer 400 s timeout killed shotgun (exit 137). The later runs (background `up`, `timeout -k`) did not hang this way. It's unconfirmed whether `podman-compose` leaves its `podman wait` child behind when it gets SIGTERM.
 - Not checked: whether `healthcheck_events` or any other `containers.conf` key changes the scheduling. None of the keys in the stock `containers.conf` are about the timer backend.
+
+## Decision
+
+Fixed on `cycle/sandbox-bug-fixes` (cc68755): the entrypoint runs `container/healthchecks.sh`, which runs each nested container's check on its own interval. Known limits: compose's `start_interval` is ignored (podman drops it), and images scaffolded earlier need re-scaffolding. Verified on the merged branch with a rebuilt default image: 994 unit runs and every integration file green, except three `run_integration_test.rb` tests (HUP, TERM, parallel sessions), not run because they remove other sessions' sandboxes.

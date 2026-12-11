@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-12-09 (four bugs opened)
+**Last updated:** 2026-12-11 (four sandbox bugs fixed on `cycle/sandbox-bug-fixes`, landing with that branch)
 
 ---
 
@@ -87,10 +87,6 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 - [signing-remove-without-key-skips-secret-sweep](bugs/signing-remove-without-key-skips-secret-sweep.md) (low): `signing remove` with no key leaves orphaned `shotgun-signing-*` copies until `clean --everywhere`.
 - [deliver-signatures-not-checked-hides-reason](bugs/deliver-signatures-not-checked-hides-reason.md) (low): `signatures not checked` doesn't say why. Left unfixed by choice this cycle.
 - [deliver-signature-check-has-no-cap-or-timeout](bugs/deliver-signature-check-has-no-cap-or-timeout.md) (low): signature verification has no cap or timeout. Left unfixed by choice this cycle.
-- [claude-settings-env-leaks-host-tokens-into-sandbox](bugs/claude-settings-env-leaks-host-tokens-into-sandbox.md) (serious): the repo's `.claude/settings.local.json` isn't masked and the host's `~/.claude/settings.json` is forwarded whole, so Claude applies their `env` blocks (tokens) inside the sandbox.
-- [sandbox-reaches-host-tailnet-and-private-lan](bugs/sandbox-reaches-host-tailnet-and-private-lan.md) (serious): pasta lets a default sandbox reach the host's tailnet and private LAN; under `--egress` the proxy lets allowlisted names that resolve to private addresses through.
-- [compose-healthchecks-never-run-service-healthy-hangs](bugs/compose-healthchecks-never-run-service-healthy-hangs.md) (serious): no systemd in the image, so nested healthchecks never run and `depends_on: service_healthy` hangs forever.
-- [agent-can-run-setuid-root-binaries-in-repo-and-gui-sandboxes](bugs/agent-can-run-setuid-root-binaries-in-repo-and-gui-sandboxes.md) (papercut): setuid binaries beyond `newuidmap`/`newgidmap` stay in the image, and `repo`/`gui` launches pass no `no-new-privileges`; defence in depth, not a host escape.
 
 Fixed bugs are in `bugs/archive/`.
 

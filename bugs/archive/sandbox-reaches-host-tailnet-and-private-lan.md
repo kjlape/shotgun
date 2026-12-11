@@ -32,3 +32,7 @@ Shotgun launches with no `--network` flag, so rootless podman uses pasta, which 
 - IPv6 was not probed. The tailnet's fd7a:115c:a1e0::/48 and LAN ULAs are assumed to behave like their IPv4 counterparts.
 - The wildcard entry was not tested on its own. The tested name also matched the exact entry, but by `allowed()` the wildcard alone would match.
 - Not checked: the `compose`/`gui-compose` nested-container paths, or hosts whose tailnet uses exit nodes or subnet routers (which would widen reach further).
+
+## Decision
+
+Fixed in part on `cycle/sandbox-bug-fixes` (d99c1d8): the egress proxy refuses an allowed name that resolves to a private address unless that address is listed too, and the docs state what open egress reaches. A real `--egress`-style launch was checked by hand. Punted: blocking private networks under open egress, which needs a pitch (the image contract has no NET_ADMIN init). An open-egress sandbox still reaches the tailnet and LAN. Verified on the merged branch with a rebuilt default image: 994 unit runs and every integration file green, except three `run_integration_test.rb` tests (HUP, TERM, parallel sessions), not run because they remove other sessions' sandboxes.
