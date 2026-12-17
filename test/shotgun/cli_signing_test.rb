@@ -224,12 +224,13 @@ module Shotgun
       end
     end
 
-    def test_remove_with_no_key_does_not_sweep
+    def test_remove_with_no_key_still_sweeps_ended_sessions_secrets
       with_podman_shim do |bin|
-        out, _err, st = remove_with("#{bin}:#{ENV.fetch("PATH")}")
-        assert_equal 0, st.exitstatus
+        out, err, st = remove_with("#{bin}:#{ENV.fetch("PATH")}")
+        assert_equal 0, st.exitstatus, err
         assert_match(/no agent key/, out)
-        assert_equal 2, Dir.children(File.join(bin, "secrets")).size
+        assert_match(/removed 1 leftover key copy/, out)
+        assert_equal ["shotgun-signing-#{LIVE}"], Dir.children(File.join(bin, "secrets"))
       end
     end
 

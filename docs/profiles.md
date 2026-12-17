@@ -308,8 +308,10 @@ approval](#overrides-and-approval)).
   checked the same way on the commits its `also kept:` line counts, and
   that line carries the same wording (`(2 commits, 1 unsigned)`), even when
   the session has no `shotgun/<id>`. Unsigned commits are reported, never held back. If
-  the host can't verify signatures, delivery says `signatures not checked`
-  and still delivers.
+  the host can't verify signatures, delivery says `signatures not checked
+  (<reason>)`, for example `(ssh-keygen not found)` or `(timed out)`, records
+  the reason with the session as `{"unchecked": "<reason>"}`, and still delivers. The check gives up after 60
+  seconds.
 
 **What the signature means.** A Verified badge invites more trust than it
 has earned:
@@ -1030,11 +1032,13 @@ if a terminal is attached, and never defaults to yes:
   egress](#network-egress)).
 - A repo with `signing = true` whose agent key is missing or expired is
   refused (exit 2) before anything is asked or started, with one JSON line
-  on stderr: `{"headless":"refused","reason":"signing_key_missing"|"signing_key_expired"|"signing_key_changed","repo":"…",…,"exit_code":2}`
+  on stderr: `{"headless":"refused","reason":"signing_key_missing"|"signing_key_expired"|"signing_key_changed"|"signing_key_malformed","repo":"…",…,"exit_code":2}`
   (an expired key adds `"expires"`). The key is checked again just before
   it is handed to the session: one removed since the launch was planned is
   `signing_key_missing`, one replaced by a different key is
-  `signing_key_changed` (launch again to use the current key); nothing
+  `signing_key_changed` (launch again to use the current key), one that
+  expired meanwhile is `signing_key_expired`, and one whose record
+  became unreadable is `signing_key_malformed`; nothing
   runs and no key copy is made. It is never 75: no approval can create
   a key, so a supervisor must not ask for one and retry. With `--events`,
   its `exit` event carries the same `refusal` reason. See [Signed agent

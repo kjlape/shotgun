@@ -4,7 +4,7 @@ pitched: 2026-12-05
 started: 2026-12-05
 completed: 2026-12-05
 audited: ~
-slices: slices/agent-commit-signing/
+slices: slices/archive/agent-commit-signing/
 ---
 
 # Signed agent commits with a dedicated agent key — pitch

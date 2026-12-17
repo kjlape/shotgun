@@ -53,8 +53,10 @@ module Shotgun::KeyTransport
   # @param podman [#call, nil] the transport's runner (nil: its default)
   # @return the block's value
   # @raise [Shotgun::SigningRefused] signing_key_missing when the key is gone,
-  #   signing_key_changed when the store holds a different key (nothing is
-  #   created either way)
+  #   signing_key_changed when the store holds a different key,
+  #   signing_key_expired when the key's expiry date has passed since
+  #   planning, signing_key_malformed when key.json can no longer be read
+  #   (nothing is created in any case)
   # @raise [Shotgun::Error] when prepare fails (nothing is left behind)
   def self.with_session(transport, id, key, repo:, home: Shotgun::Paths.home, podman: nil)
     bytes = current_bytes!(key, repo: repo, home: home)
@@ -68,12 +70,23 @@ module Shotgun::KeyTransport
     end
   end
 
+  # Expiry is re-checked here, not only at planning: the approval prompt can
+  # wait past midnight, and a key `signing status` calls expired must not be
+  # handed to a session. A key.json damaged since planning is a signing
+  # refusal too (exit 2), so a supervisor asks a human to fix the key store
+  # instead of treating it as a launch failure and retrying.
   # @return [String] the private key's bytes, once the store still holds key
-  # @raise [Shotgun::SigningRefused] when it doesn't
+  # @raise [Shotgun::SigningRefused] when it doesn't, or the key is now
+  #   expired or its record malformed
   def self.current_bytes!(key, repo:, home:)
-    current = Shotgun::Signing.load(home: home)
+    current = begin
+      Shotgun::Signing.load(home: home)
+    rescue Shotgun::Signing::Malformed => e
+      raise malformed(e, repo)
+    end
     raise missing(repo) unless current
     raise changed(key, current, repo) unless current.fingerprint == key.fingerprint
+    raise expired(current, repo) if current.expired?(Date.today)
 
     File.binread(Shotgun::Signing.private_key_path(home))
   rescue Errno::ENOENT
@@ -89,6 +102,22 @@ module Shotgun::KeyTransport
                                 reason: "signing_key_missing", repo: repo)
   end
   private_class_method :missing
+
+  def self.expired(current, repo)
+    Shotgun::SigningRefused.new("the agent signing key expired on #{current.expires} after this launch was " \
+                                "planned; nothing ran (run shotgun signing remove, then " \
+                                "shotgun signing create --name NAME --email EMAIL, then launch again)",
+                                reason: "signing_key_expired", repo: repo, expires: current.expires)
+  end
+  private_class_method :expired
+
+  def self.malformed(error, repo)
+    Shotgun::SigningRefused.new("the agent signing key store became malformed after this launch was planned " \
+                                "(#{error.message}); nothing ran (run shotgun signing remove, then " \
+                                "shotgun signing create --name NAME --email EMAIL, then launch again)",
+                                reason: "signing_key_malformed", repo: repo)
+  end
+  private_class_method :malformed
 
   def self.changed(planned, current, repo)
     Shotgun::SigningRefused.new("the agent signing key changed after this launch was planned " \

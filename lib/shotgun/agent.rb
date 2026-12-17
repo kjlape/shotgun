@@ -1,7 +1,7 @@
 require "shellwords"
 require_relative "error"
 
-# The coding agents shotgun knows how to run (pitches/byo-cli-coding-agent.md).
+# The coding agents shotgun knows how to run (pitches/archive/byo-cli-coding-agent.md).
 # Each is a small description, not a plugin: what it runs, which binary must
 # be on the image's PATH, the writable home it needs inside the sandbox, its
 # environment, the hosts it needs under the egress allowlist, and a setup

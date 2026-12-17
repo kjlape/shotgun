@@ -3,7 +3,7 @@ require "open3"
 require "fileutils"
 require "tmpdir"
 
-# Claude Code and Codex in a real sandbox (pitches/byo-cli-coding-agent.md):
+# Claude Code and Codex in a real sandbox (pitches/archive/byo-cli-coding-agent.md):
 # the default image runs both, each agent's vetted files appear read-only in
 # its session-only home, writes to them fail, and nothing else from the
 # host's agent directory shows up. Runs against a fake $HOME, so no real

@@ -27,7 +27,7 @@ need a bwrap section if this lands).
   the spike validates deliver/teardown against a worktree, not alternatives.
 - **Backend selection is the host-side `--backend bwrap` flag** (default
   podman), with `--allow-backends` for supervisors, as in
-  [pitches/backend-seam.md](../../pitches/backend-seam.md). `.pi-sandbox`
+  [pitches/archive/backend-seam.md](../../pitches/backend-seam.md). `.pi-sandbox`
   never selects a backend: it is agent-writable, and bwrap is a weaker
   boundary. The spike only confirms the plumbing point in the CLI/`Plan`,
   not `.pi-sandbox`/env alternatives.

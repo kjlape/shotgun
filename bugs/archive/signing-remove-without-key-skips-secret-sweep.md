@@ -9,3 +9,7 @@ When a key exists, `signing remove` deletes the store and then calls `signing_sw
 **Impact:** low. Residual private-key material sits in Podman's file secret store with no message pointing at it, which matters most to someone rotating a key they think is compromised. No sandbox path to it.
 
 **Fix direction:** gap, not a decision: the human decides whether the no-key case should sweep. Options: run `signing_sweep_secrets` in the no-key branch too (keeping exit 0), or print a line pointing at `shotgun clean --everywhere`.
+
+## Decision
+
+2026-12-17: Fixed on `cycle/signing-bug-fixes` (29cc7a9). The human chose to sweep anyway. With no key, `signing remove` still prints `no agent key` and exits 0, but also sweeps ended sessions' leftover key copies (running sessions are untouched) and reports the count.
