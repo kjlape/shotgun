@@ -91,6 +91,12 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 - [signing-remove-without-key-skips-secret-sweep](bugs/signing-remove-without-key-skips-secret-sweep.md) (low): `signing remove` with no key leaves orphaned `shotgun-signing-*` copies until `clean --everywhere`.
 - [deliver-signatures-not-checked-hides-reason](bugs/deliver-signatures-not-checked-hides-reason.md) (low): `signatures not checked` doesn't say why. Left unfixed by choice this cycle.
 - [deliver-signature-check-has-no-cap-or-timeout](bugs/deliver-signature-check-has-no-cap-or-timeout.md) (low): signature verification has no cap or timeout. Left unfixed by choice this cycle.
+- [deliver-extra-branch-spawned-by-host-branch-moving-during-launch](bugs/deliver-extra-branch-spawned-by-host-branch-moving-during-launch.md) (minor): a host commit made between plan and clone is delivered as `shotgun/<id>-<hostbranch>`.
+- [deliver-extra-branches-have-no-cap](bugs/deliver-extra-branches-have-no-cap.md) (minor): an agent can make thousands of branches; delivery spawns git per branch and lands them all.
+- [session-id-collides-with-extra-branch-names](bugs/session-id-collides-with-extra-branch-names.md) (minor): a chosen `--session-id` can clash with another session's extra branch and fail at delivery.
+- [clean-other-branches-lists-branches-deliver-would-skip](bugs/clean-other-branches-lists-branches-deliver-would-skip.md) (minor): `clean` names covered branches; a known limit of decision Q8.
+- [printable-lets-bidi-and-format-characters-spoof-delivery-rows](bugs/printable-lets-bidi-and-format-characters-spoof-delivery-rows.md) (minor): U+202E and other format characters pass the output sanitiser.
+- [state-broker-herdr-integration-test-fails-when-notify-socket-is-set](bugs/state-broker-herdr-integration-test-fails-when-notify-socket-is-set.md) (papercut): test sees podman's sd-notify socket; not a sandbox exposure.
 
 Fixed bugs are in `bugs/archive/`.
 
