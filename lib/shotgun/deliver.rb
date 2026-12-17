@@ -13,9 +13,10 @@ require "tmpdir"
 # ways, both after check_clone has ruled out every way its git dir could
 # redirect host git to some other repo on the host: WorkspaceStatus reads it
 # through a disposable trusted git dir to hold back a session with
-# uncommitted work, and `git fetch <clone>/.git` copies its HEAD into a temporary ref.
-# Every later step (counting, subject, signature check, branch creation) reads
-# only objects already in the host repo.
+# uncommitted work, and one `git fetch <clone>/.git` copies its HEAD and every
+# branch into a temporary per-session ref namespace. Every later step
+# (counting, choosing the other branches to keep, subject, signature check,
+# branch creation) reads only objects already in the host repo.
 #
 # Rootless podman keeps volumes under volumes/<name>/, a 0700 dir owned by a
 # subordinate uid, so the host user can't even stat the clone. Only the
@@ -26,12 +27,29 @@ class Shotgun::Deliver
   TMP = "refs/shotgun-deliver" # temporary refs, removed before exit
   UNSHARE = ["podman", "unshare"].freeze
 
-  # clone: the volume's mountpoint; sha: the fetched clone HEAD;
+  # Another clone branch kept beside the review branch. name: the clone's
+  # branch name (agent-chosen, already a valid refname: the fetch checks it);
+  # sha: its tip; commits: how many of its commits are on neither the review
+  # tip nor the session's base.
+  Extra = Struct.new(:name, :sha, :commits, keyword_init: true) do
+    # The literal rule, no special case: the clone's own shotgun/<id> left
+    # behind is kept as shotgun/<id>-shotgun/<id>.
+    # @param id [String] session id  @return [String] shotgun/<id>-<name>
+    def branch(id) = "#{Shotgun::Session.branch(id)}-#{name}"
+  end
+
+  # clone: the volume's mountpoint; tmp_ns: the temp ref namespace the fetch
+  # wrote (<ns>/HEAD, <ns>/heads/*); sha: the fetched clone HEAD;
   # commits: base..sha count; subject: tip subject (control chars replaced)
   # signatures: {agent:, unsigned:, other:} for a session that ran with
-  # signing, :unchecked when the host couldn't verify, nil otherwise
-  Item = Struct.new(:record, :clone, :tmp_ref, :sha, :commits, :subject, :signatures, keyword_init: true) do
+  # signing, :unchecked when the host couldn't verify, nil otherwise;
+  # extras: the other branches to keep (Array<Extra>, sorted by name)
+  Item = Struct.new(:record, :clone, :tmp_ns, :sha, :commits, :subject, :signatures, :extras, keyword_init: true) do
     def branch = Shotgun::Session.branch(record["id"])
+
+    # @return [Array<Array(String, String)>] [branch, sha] for the review
+    #   branch, then each extra, in the order create_branches lands them
+    def targets = [[branch, sha], *Array(extras).map { |e| [e.branch(record["id"]), e.sha] }]
   end
 
   # One reason a session is held back from delivery. kind: :dirty (the workspace has
@@ -112,8 +130,12 @@ class Shotgun::Deliver
   # never marks it delivered, so its record and storage stay as they were
   # and it is reported again on every run. The others go on. Then, per clean
   # record in order: gone volume → empty, fetch the clone's HEAD into a temp
-  # ref, count base..HEAD (0 → empty), read the tip subject, and refuse if
-  # shotgun/<id> already exists somewhere else. HEAD is what counts,
+  # namespace (HEAD and every branch, in one fetch), count base..HEAD, pick
+  # the other branches to keep (see extras), (0 on HEAD and nothing else to
+  # keep → empty; 0 on HEAD with branches to keep is a failure until such a
+  # session can be delivered), read the tip subject, and refuse if
+  # shotgun/<id> or any shotgun/<id>-<name> already exists somewhere else
+  # or is a name git refuses. HEAD is what counts for the review branch,
   # whatever branch the agent left checked out.
   # A session whose fetch, count or branch check fails (or hits any other
   # StandardError, reported as "<Class>: <message>") is isolated: its temp
@@ -159,18 +181,19 @@ class Shotgun::Deliver
         tmp = "#{TMP}/#{id}-#{Process.pid}"
         made << tmp
         fetch(repo_dir, clone, tmp, wrap)
-        sha = git(repo_dir, "rev-parse", "--verify", "#{tmp}^{commit}").strip
+        sha = git(repo_dir, "rev-parse", "--verify", "#{tmp}/HEAD^{commit}").strip
         commits = Integer(git(repo_dir, "rev-list", "--count", "#{record["base"]}..#{sha}").strip)
+        kept = extras(repo_dir, tmp, sha, record["base"])
         if commits.zero?
-          delete_ref(repo_dir, made.pop)
+          # interim: never pass work on another branch off as an empty session
+          raise Shotgun::Error, "has commits only on other branches; not delivered yet" unless kept.empty?
+
+          delete_namespace(repo_dir, made.pop)
           next empty << record
         end
         subject = printable(git(repo_dir, "log", "-1", "--format=%s", sha).chomp)
-        item = Item.new(record: record, clone: clone, tmp_ref: tmp, sha: sha, commits: commits, subject: subject)
-        existing = ref_sha(repo_dir, "refs/heads/#{item.branch}")
-        if existing && existing != sha
-          raise Shotgun::Error, "#{item.branch} already exists at #{existing[0, 12]}; not moving it"
-        end
+        item = Item.new(record: record, clone: clone, tmp_ns: tmp, sha: sha, commits: commits, subject: subject, extras: kept)
+        item.targets.each { |branch, target| check_target(repo_dir, branch, target) }
         item.signatures = signatures(repo_dir, record["base"], sha, record["signing"]) if record["signing"].is_a?(Hash)
         items << item
       rescue StandardError => e
@@ -179,15 +202,50 @@ class Shotgun::Deliver
         why = e.is_a?(Shotgun::Error) ? e.message : "#{e.class}: #{e.message}"
         line = "session #{printable(id.to_s)}: #{printable(why)}"
         failures << line
-        delete_ref(repo_dir, made.delete(tmp)) if made.include?(tmp)
+        delete_namespace(repo_dir, made.delete(tmp)) if made.include?(tmp)
       end
     end
     done = true
     [items, empty]
   ensure
-    # an exception escaping the loop (e.g. from delete_ref) leaves no temp refs behind; on success the
+    # an exception escaping the loop (e.g. from delete_namespace) leaves no temp refs behind; on success the
     # items' refs stay for create_branches
-    made.each { |ref| delete_ref(repo_dir, ref) } unless done
+    made.each { |ns| delete_namespace(repo_dir, ns) } unless done
+  end
+
+  # The other clone branches worth keeping, read from the fetched namespace
+  # (objects already in the host repo). A branch is covered when every commit
+  # on it is reachable from the review tip or the recorded base SHA; nothing
+  # else counts (no host-branch check), so the answer never depends on host
+  # state. The branch HEAD points at always has the review tip's SHA (one
+  # fetch, one advertisement), so comparing SHAs skips it; with a detached
+  # HEAD every named branch is a candidate.
+  # @param repo_dir [String]  @param tmp_ns [String] the fetch's namespace
+  # @param review_sha [String] the fetched HEAD  @param base [String] the record's base SHA
+  # @return [Array<Extra>] branches with at least one uncovered commit, sorted by name
+  # @raise [Shotgun::Error] when git can't read a fetched branch
+  def self.extras(repo_dir, tmp_ns, review_sha, base)
+    prefix = "#{tmp_ns}/heads/"
+    git(repo_dir, "for-each-ref", "--format=%(refname)", "#{tmp_ns}/heads").lines.filter_map do |line|
+      ref = line.chomp
+      tip = git(repo_dir, "rev-parse", "--verify", "#{ref}^{commit}").strip
+      next if tip == review_sha
+
+      commits = Integer(git(repo_dir, "rev-list", "--count", tip, "^#{review_sha}", "^#{base}").strip)
+      Extra.new(name: ref.delete_prefix(prefix), sha: tip, commits: commits) if commits.positive?
+    end.sort_by(&:name)
+  end
+
+  # A branch delivery will create: absent, or already at the same SHA (a
+  # retry, or a concurrent deliver that won) is fine.
+  # @raise [Shotgun::Error] when it exists at another SHA (never moved) or
+  #   git refuses the name
+  def self.check_target(repo_dir, branch, sha)
+    _out, err, status = Open3.capture3("git", "-C", repo_dir, "check-ref-format", "--branch", branch)
+    raise Shotgun::Error, "cannot create #{branch}: #{err.strip.delete_prefix("fatal: ")}" unless status.success?
+
+    existing = ref_sha(repo_dir, "refs/heads/#{branch}")
+    raise Shotgun::Error, "#{branch} already exists at #{existing[0, 12]}; not moving it" if existing && existing != sha
   end
 
   # Resolves each record's volume once and checks every existing clone
@@ -289,44 +347,53 @@ class Shotgun::Deliver
     ]
   end
 
-  # Phase 2. Per item: `git update-ref refs/heads/shotgun/<id> <sha> ""`,
-  # where the empty old value means the ref must not exist, so creation is
-  # atomic and never fast-forwards. A branch that already points at <sha> (a
-  # concurrent deliver won) counts as delivered. Then the temp ref goes.
+  # Phase 2. Per item, the review branch and then each extra:
+  # `git update-ref refs/heads/<branch> <sha> ""`, where the empty old value
+  # means the ref must not exist, so creation is atomic and never
+  # fast-forwards. A branch that already points at <sha> (a retry, or a
+  # concurrent deliver that won) counts as landed. Then the item's temp refs
+  # go. The item is yielded only when every one of its branches landed;
+  # branches that did land stay, and a retry finds them at the same SHA.
+  # Never deletes or moves a host branch, never touches HEAD or the work tree.
   # Items are independent: one that can't land (a branch planted or moved
-  # since prepare, a ref write error) is skipped, its temp ref removed, and
+  # since prepare, a ref write error) is skipped, its temp refs removed, and
   # the rest still land, so one bad session never strands the others. All
   # failures are reported together once every item has been tried.
   # @param repo_dir [String]  @param items [Array<Item>] from prepare
-  # @yield [Item] after each branch is created, so the caller can mark and print it
+  # @yield [Item] after all of an item's branches exist, so the caller can mark and print it
   # @return [void]
-  # @raise [Failed] after the loop, one single-line failure per item that
-  #   failed, each naming its branch
+  # @raise [Failed] after the loop, one single-line failure per branch that
+  #   didn't land, each naming its session and branch
   def self.create_branches(repo_dir, items)
     failures = []
     items.each do |item|
       landed = false
       begin
-        ref = "refs/heads/#{item.branch}"
-        _out, err, status = Open3.capture3("git", "-C", repo_dir, "update-ref", ref, item.sha, "")
-        current = status.success? ? item.sha : ref_sha(repo_dir, ref)
-        landed = current == item.sha
-        unless landed
-          why = current ? "#{item.branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{item.branch}: #{printable(err.strip)}"
-          failures << session_line(item.record["id"], why)
-        end
+        missed = item.targets.filter_map { |branch, sha| land(repo_dir, branch, sha) }
+        failures.concat(missed.map { |why| session_line(item.record["id"], why) })
+        landed = missed.empty?
       ensure
         # per item, so any exception (a non-Shotgun error from the ref write)
-        # still removes this item's temp ref, whatever the order
-        delete_ref(repo_dir, item.tmp_ref)
+        # still removes this item's temp refs, whatever the order
+        delete_namespace(repo_dir, item.tmp_ns)
       end
       yield item if landed && block_given?
     end
     raise Failed, failures unless failures.empty?
   ensure
     # a raising caller block aborts the rest; their temp refs must not leak.
-    # delete_ref is idempotent, so refs already removed are harmless.
-    items.each { |i| delete_ref(repo_dir, i.tmp_ref) }
+    # delete_namespace is idempotent, so refs already removed are harmless.
+    items.each { |i| delete_namespace(repo_dir, i.tmp_ns) }
+  end
+
+  # @return [String, nil] nil when <branch> now points at <sha>, else why not
+  def self.land(repo_dir, branch, sha)
+    ref = "refs/heads/#{branch}"
+    _out, err, status = Open3.capture3("git", "-C", repo_dir, "update-ref", ref, sha, "")
+    current = status.success? ? sha : ref_sha(repo_dir, ref)
+    return nil if current == sha
+
+    current ? "#{branch} already exists at #{current[0, 12]}; not moving it" : "cannot create #{branch}: #{printable(err.strip)}"
   end
 
   # One failure line for a session, in the single format every deliver
@@ -363,9 +430,17 @@ class Shotgun::Deliver
     items.map { |i| signature_label(i.commits, i.signatures).length }.max || 0
   end
 
-  # @param count [Integer] branches created  @param repo [String]  @return [String]
-  def self.footer(count, repo)
-    "  delivered #{count} branch#{"es" unless count == 1} to #{repo}"
+  # @param extra [Extra]  @param id [String] the session id
+  # @return [String] '      also kept: shotgun/<id>-<name>  (2 commits)'
+  def self.also_kept_line(extra, id)
+    "      also kept: #{printable(extra.branch(id))}  (#{commit_label(extra.commits)})"
+  end
+
+  # @param count [Integer] branches created, extras included  @param repo [String]
+  # @param extra [Integer] how many of them are extras
+  # @return [String] "  delivered 3 branches (1 extra recoverable) to <repo>"
+  def self.footer(count, repo, extra: 0)
+    "  delivered #{count} branch#{"es" unless count == 1}#{" (#{extra} extra recoverable)" if extra.positive?} to #{repo}"
   end
 
   def self.commit_label(n) = "#{n} commit#{"s" unless n == 1}"
@@ -467,11 +542,13 @@ class Shotgun::Deliver
   # <path>.git instead of the git dir check_clone vetted. --no-recurse-submodules
   # keeps host submodule config from fetching remotes (a No Go);
   # transfer.fsckObjects checks every object the agent wrote.
-  def self.fetch(repo_dir, clone, tmp, wrap)
+  # One fetch copies HEAD and every branch into the session's namespace
+  # (<ns>/HEAD, <ns>/heads/*); tags, stashes and other refs are never read.
+  def self.fetch(repo_dir, clone, tmp_ns, wrap)
     upload_pack = Shellwords.join([*wrap, "git", "upload-pack", "--strict"])
     git(repo_dir, "-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--no-tags",
         "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack", upload_pack,
-        File.join(clone, ".git"), "+HEAD:#{tmp}")
+        File.join(clone, ".git"), "+HEAD:#{tmp_ns}/HEAD", "+refs/heads/*:#{tmp_ns}/heads/*")
   end
 
   # @return [String, nil] the SHA ref points at, nil when it doesn't exist
@@ -480,8 +557,12 @@ class Shotgun::Deliver
     status.success? ? out.strip : nil
   end
 
-  def self.delete_ref(repo_dir, ref)
-    Open3.capture3("git", "-C", repo_dir, "update-ref", "-d", ref)
+  # Removes every ref under a temp namespace; idempotent.
+  def self.delete_namespace(repo_dir, ns)
+    out, _err, status = Open3.capture3("git", "-C", repo_dir, "for-each-ref", "--format=delete %(refname)", ns)
+    return unless status.success? && !out.empty?
+
+    Open3.capture3("git", "-C", repo_dir, "update-ref", "--stdin", stdin_data: out)
   end
 
   # @return [String] stdout  @raise [Shotgun::Error] with git's stderr
@@ -495,5 +576,5 @@ class Shotgun::Deliver
     out
   end
 
-  private_class_method :preflight, :commit_label, :executable?, :shared_lookup_failure, :normalise_volume, :printable, :fetch, :ref_sha, :delete_ref, :git
+  private_class_method :preflight, :commit_label, :executable?, :shared_lookup_failure, :normalise_volume, :printable, :fetch, :ref_sha, :delete_namespace, :land, :check_target, :git
 end
