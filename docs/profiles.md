@@ -551,13 +551,56 @@ The summary shows the limits and where each came from, and the record and
 **Guarantee:** the sandbox's cgroup carries the limits, and everything the
 sandbox starts lives below it, **nested compose containers included**: the
 kernel charges their memory, CPU and tasks to the sandbox's limits. Memory
-past the limit is reclaimed by the OOM killer inside the sandbox (the
-offending process dies; the host and other sessions don't feel it). Not
+past the limit is handled by the OOM killer inside the sandbox: whatever it
+kills is in the sandbox, and the host and other sessions don't feel it. Not
 covered: disk use (volumes and the repo have no quota), and several sessions
 together, each within its own limits, can still add up to the whole host;
 pass lower limits when running many. Podman needs the `memory`, `cpu` and
 `pids` cgroup controllers delegated to your user (systemd does this by
 default on cgroups v2); without one, pass `max` for that limit.
+
+**Which process the OOM killer takes.** The kernel kills the process with
+the highest OOM score, which is mostly its size. Left alone, that is often
+the agent itself, the biggest process in a session. It can also kill a
+second process when the first one's memory isn't freed yet (another
+process hits the limit in that moment), and that one is the largest left,
+often the agent again. So shotgun gives the work the agent starts the
+highest score (`oom_score_adj` 1000), and the agent keeps the score it
+started with. Raising a score needs no privilege, so this holds rootless
+and in every profile.
+
+- **Covered: nested containers.** The default image's nested engine starts
+  every container at 1000 (`container/containers.conf`).
+- **Covered: commands the agent runs through bash**, and everything they
+  start. The launcher sets `BASH_ENV` in the sandbox. bash reads it as it
+  starts, before running anything, and raises its own score. sh (dash, ash,
+  or bash as `sh`) doesn't read it, so the agent, started through sh, stays
+  where it was. pi and Claude Code run their tool commands with `bash -c`.
+  Codex runs them in dev's shell from the user database, which is bash in
+  the default image.
+- **Not covered: processes an agent starts without bash.** That means an
+  agent's own helpers, language servers and MCP servers, and commands run
+  through `sh` or another shell. They keep the agent's score, so the kernel
+  picks between them and the agent by size, as before.
+- **Not covered: commands inside Codex's own sandbox.** Its bubblewrap
+  sandbox mounts `/proc` read-only, so the raise can't be made there. Codex
+  commands are covered only when Codex runs them outside its sandbox
+  (`sandbox_mode = "danger-full-access"`, `--dangerously-bypass-approvals-and-sandbox`,
+  or a command it escalates). Any agent sandbox that mounts `/proc`
+  read-only loses the raise the same way. Claude Code's optional sandbox
+  hasn't been checked.
+- **Repo images** (`image`/`containerfile`) get the `BASH_ENV` raise if
+  they have bash, since it's set by the launcher and needs no file in the
+  image. Nested containers are raised only if the image's
+  `containers.conf` sets `oom_score_adj` (the scaffold's does). Codex
+  commands are raised only if dev's shell is bash (`adduser -s
+  /bin/bash`, as the scaffold does). A `BASH_ENV` the image sets itself is
+  replaced.
+
+One gap remains in that second kill: if no raised process is left by
+then, the agent is the largest one left and can be killed. That happens
+when the hog was its tool call's only process. For a single command, bash
+replaces itself with the command, so no raised shell stays behind it.
 
 ## Sandbox image
 

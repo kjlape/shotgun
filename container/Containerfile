@@ -33,9 +33,12 @@ RUN npm install -g --ignore-scripts \
 
 # dev user; uid 65535 — must sit OUTSIDE the nested engine's id range (1..65534)
 # and match ComposeLaunch::DEV_UID. The own-uid slot maps here so repo files
-# keep dev ownership.
+# keep dev ownership. bash is dev's shell: Codex runs its tool commands in
+# the user's shell, and bash reads the launcher's BASH_ENV
+# (Limits::TOOL_OOM_BASH_ENV), which puts those commands ahead of the agent
+# for the OOM killer.
 RUN addgroup -g 65535 dev \
- && adduser -D -u 65535 -G dev -h /home/dev dev \
+ && adduser -D -u 65535 -G dev -s /bin/bash -h /home/dev dev \
  && mkdir -p /home/dev/.local/share/containers /home/dev/.pi \
  && mkdir -p /home/dev/.pi/agent/skills /home/dev/.pi/agent/themes /home/dev/.pi/agent/prompts \
               /home/dev/.pi/agent/extensions /home/dev/.pi/agent/sessions /home/dev/.pi/agent/npm \

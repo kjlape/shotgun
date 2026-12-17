@@ -7,6 +7,13 @@ require "tmpdir"
 # container's cgroup carries them, a memory hog is OOM-killed inside the
 # sandbox while the shell that started it lives on, a fork bomb hits the pids
 # limit, and a nested compose container is charged to the outer limit.
+#
+# The sandbox's command (pid 1, a `sh -c`) stands in for the agent. Hogs run
+# the way the agent's tool commands do, through `bash -c`, so they carry the
+# raised OOM score the launcher gives every bash (Limits::TOOL_OOM_BASH_ENV).
+# Without it the kernel can take pid 1: when the hog dies, a process still
+# writing (here `head`) can hit the limit again before the hog's memory is
+# freed, and the kernel then kills the largest process left.
 class Shotgun::LimitsIntegrationTest < Minitest::Test
   include Shotgun::IntegrationTest
 
@@ -38,10 +45,27 @@ class Shotgun::LimitsIntegrationTest < Minitest::Test
 
   def test_a_memory_hog_is_killed_inside_the_sandbox_and_the_session_goes_on
     out, err, status = run_sandbox(%w[--memory 128m],
-                                   "head -c 512m /dev/zero | tail > /dev/null; echo hog=$?; echo still here")
+                                   "bash -c 'head -c 512m /dev/zero | tail > /dev/null'; echo hog=$?; echo still here")
     assert_equal 0, status.exitstatus, out + err
     assert_match(/hog=137/, out, "tail was OOM-killed (SIGKILL)")
     assert_match(/still here/, out)
+  end
+
+  # What keeps the agent alive: the tool shells every built-in agent uses
+  # (pi and Claude Code: bash -c; Codex: dev's shell with -c) and
+  # whatever they start get the highest OOM score as they start; the agent
+  # (pid 1 here) keeps the score it started with. Under --cap-drop=all and
+  # no-new-privileges (the repo profile), since raising a score needs no
+  # capability.
+  def test_tool_shells_outrank_the_agent_for_the_oom_killer
+    probe = 'cat /proc/$$/oom_score_adj'
+    out, err, status = run_sandbox([], "echo agent=$(cat /proc/1/oom_score_adj) " \
+                                       "bash=$(bash -c '#{probe}') login=$(bash -lc '#{probe}') " \
+                                       "dev_shell=$($(getent passwd dev | cut -d: -f7) -c '#{probe}') " \
+                                       "child=$(bash -c 'sh -c \"cat /proc/self/oom_score_adj\"')")
+    assert_equal 0, status.exitstatus, out + err
+    agent = File.read("/proc/self/oom_score_adj").to_i
+    assert_match(/^agent=#{agent} bash=1000 login=1000 dev_shell=1000 child=1000$/, out)
   end
 
   def test_a_fork_bomb_hits_the_pids_limit
@@ -52,13 +76,21 @@ class Shotgun::LimitsIntegrationTest < Minitest::Test
     assert_match(/can't fork|Resource temporarily unavailable/i, out + err)
   end
 
+  # The nested container is the victim, not the agent: it carries the
+  # highest OOM score (container/containers.conf), docker run reports its
+  # SIGKILL, and the session goes on.
   def test_a_nested_compose_container_is_bounded_by_the_outer_limit
     File.write(File.join(@repo, "compose.yml"), "services: {}\n")
-    nested = 'docker run --rm docker.io/library/busybox:latest sh -c "head -c 900m /dev/zero | tail > /dev/null"'
-    out, err, status = run_sandbox(%w[--memory 512m], "#{nested}; echo nested=$?; cat /sys/fs/cgroup/memory.max")
+    busybox = "docker run --rm docker.io/library/busybox:latest"
+    nested = "#{busybox} sh -c \"head -c 900m /dev/zero | tail > /dev/null\""
+    out, err, status = run_sandbox(%w[--memory 512m],
+                                   "echo score=$(#{busybox} cat /proc/self/oom_score_adj); " \
+                                   "bash -c '#{nested}'; echo nested=$?; cat /sys/fs/cgroup/memory.max; echo still here")
     assert_equal 0, status.exitstatus, out + err
+    assert_match(/^score=1000$/, out, "nested containers rank first for the OOM killer")
     assert_match(/^nested=137$/, out, "the nested container was OOM-killed at the outer limit")
     assert_match(/^536870912$/, out)
+    assert_match(/^still here$/, out)
   end
 
   private

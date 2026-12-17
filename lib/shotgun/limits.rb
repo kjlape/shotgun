@@ -37,6 +37,32 @@ class Shotgun::Limits
   MIN_MEMORY = 512 * MIB
   UNITS = {"b" => 1, "k" => 1024, "m" => MIB, "g" => GIB}.freeze
   MEMORY_RE = /\A(\d+)([bkmg])?\z/i
+  # The OOM score the agent's shell-run tools and nested containers get
+  # (container/containers.conf has the same value). At the maximum, any of
+  # them outranks a process left at the agent's own score, whatever their
+  # sizes, so the OOM killer takes them first; among themselves the largest
+  # still goes first.
+  TOOL_OOM_SCORE_ADJ = 1000
+  # bash expands BASH_ENV (command substitution included) when it starts
+  # non-interactively, `-c` and `-lc` alike, before running anything, and
+  # then sources the result as a file. Here the expansion is the work: the
+  # substitution's subshell raises the oom_score_adj of its parent, the
+  # starting bash, and expands to nothing, so nothing is sourced. The parent
+  # is read from /proc/self/stat, not taken from $$: in a new pid namespace
+  # under the sandbox's /proc (an agent's own sandbox, `unshare --pid`), $$
+  # names some other process or none. Every built-in agent runs its tool
+  # commands through `bash -c` (Codex through dev's shell, bash in the
+  # default image), so they and everything they start rank ahead of the
+  # agent, which bash never starts. Not inside Codex's own sandbox: its
+  # bubblewrap mounts /proc read-only. A command, not a file, so it needs
+  # nothing in the image but bash: repo images get it too. Raising one's own
+  # score needs no capability, so it works under --cap-drop=all and
+  # no-new-privileges; if /proc refuses it, the shell starts anyway and the
+  # command runs at the agent's score. sh (dash, ash, or bash as sh) never
+  # reads BASH_ENV, so the wrappers and the entrypoint that start the agent
+  # leave it at its own score.
+  TOOL_OOM_BASH_ENV = "$({ read -r s </proc/self/stat; s=${s##*\\) }; set -- $s; " \
+                      "echo #{TOOL_OOM_SCORE_ADJ} >/proc/$2/oom_score_adj; } 2>/dev/null)"
 
   # memory: bytes, or nil for no limit; cpus: a Float, or nil; pids: an
   # Integer, or nil. sources: key → "default", the flag, or ".pi-sandbox";
@@ -163,13 +189,17 @@ class Shotgun::Limits
   # swap beyond the limit, so a leak hits the limit (and the cgroup's OOM
   # killer) instead of swapping the host to a crawl. A lifted pids limit is
   # -1 (podman's "unlimited"; omitting it would leave podman's default).
+  # BASH_ENV (TOOL_OOM_BASH_ENV) puts the agent's tool commands ahead of the
+  # agent when the OOM killer picks; it goes with every launch, a lifted
+  # memory limit too (the host's own OOM killer picks the same way).
   # @param limits [Set, nil]  @return [Array<String>]
   def self.args(limits)
     return [] unless limits
 
     [*(["--memory", format_memory(limits.memory), "--memory-swap", format_memory(limits.memory)] if limits.memory),
      *(["--cpus", format_cpus(limits.cpus)] if limits.cpus),
-     "--pids-limit", (limits.pids || -1).to_s]
+     "--pids-limit", (limits.pids || -1).to_s,
+     "-e", "BASH_ENV=#{TOOL_OOM_BASH_ENV}"]
   end
 
   # @param limits [Set]  @return [String] one summary line

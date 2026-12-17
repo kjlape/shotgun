@@ -39,6 +39,9 @@ class Shotgun::ScaffoldTest < Minitest::Test
     assert_includes text, "USER #{Shotgun::Images::USER}"
     assert_includes text, "WORKDIR #{Shotgun::Images::WORKDIR}"
     assert_includes text, "ENTRYPOINT [\"#{Shotgun::Images::ENTRYPOINT}\"]"
+    # dev's shell is bash, as in the default image: Codex runs its tool
+    # commands in it, and only bash reads the launcher's BASH_ENV (Limits)
+    assert_match(/adduser [^\n]*-s \/bin\/bash /, text)
   end
 
   # The other-agents hint is commented out (the scaffold builds pi only) and

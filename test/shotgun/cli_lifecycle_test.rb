@@ -378,7 +378,7 @@ module Shotgun
                                         "--pids-limit", "max", "--events", @events, @repo, "true")
       assert_equal 0, status.exitstatus, err
       assert_match(/^limits: memory 2g \(no swap\), cpus 1, pids unlimited \(memory from --memory; cpus from --cpus; pids from --pids-limit\)$/, out)
-      assert_match(/would run: .*--memory 2g --memory-swap 2g --cpus 1 --pids-limit -1 -w \/workspace/, err)
+      assert_match(/would run: .*--memory 2g --memory-swap 2g --cpus 1 --pids-limit -1 -e #{Regexp.escape(["BASH_ENV=#{Shotgun::Limits::TOOL_OOM_BASH_ENV}"].shelljoin)} -w \/workspace/, err)
       limits = events.first["limits"]
       assert_equal "2g", limits["memory"]
       assert_equal 2 * 1024**3, limits["memory_bytes"]
