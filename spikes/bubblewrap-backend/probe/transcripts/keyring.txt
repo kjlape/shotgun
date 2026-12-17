@@ -1,0 +1,17 @@
+# session keyring READ: the host puts a FAKE key in its session keyring, then launches the sandbox
+$ keyctl session spikeprobe bash -c 'keyctl add user host-session-secret FAKE-SESSION-SECRET @s; bwrap-argv.sh repo --no-seccomp -- python3 -c "$(cat keyring-read-probe.py)"'
+read host session key -> b'FAKE-SESSION-SECRET'
+$ ... same, default argv (seccomp-keyring.py filter, --seccomp 9)
+search @s -> Function not implemented
+$ ... same, real podman shotgun launch (repo profile)
+search @s -> Required key not available          (crun gives the container a fresh session keyring)
+
+# user keyring WRITE (keyring-probe.py, add_key to @u): bwrap --no-seccomp
+add_key -> 607891163
+host while the sandbox runs: keyctl search @u user shotgun-keyring-probe -> Required key not available
+host /proc/keys while it runs: 243baedb ... user shotgun-keyring-probe   (visible as a description; lands in the sandbox userns' own _uid.1000 keyring, gone when the sandbox exits)
+podman: add_key -> errno 38 Function not implemented (default seccomp profile)
+
+# /proc/keys descriptions: bwrap shows the host's 10 lines (same as the host); podman shows 0 (masked)
+$ bwrap ... --proc /proc --ro-bind /dev/null /proc/keys --ro-bind /dev/null /proc/timer_list -- ...
+/proc/keys: Permission denied; /proc/timer_list: Permission denied

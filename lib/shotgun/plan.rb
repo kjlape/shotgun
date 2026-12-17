@@ -39,16 +39,18 @@ require_relative "error"
 #   "detected"
 # git_source: who turned git mode on: "--git" (it wins when both ask) or
 #   ".pi-sandbox"; nil outside git mode
+# backend: the Backend module the launch runs on (--backend, the host's
+#   choice); the summary names it
 Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image, :containerfile,
                   :repo_dir, :profile_change, :egress, :agent, :masked, :mounts, :session_id_given,
                   :state, :allowed_profiles, :limits, :signing, :detected_profile, :profile_source, :git_source,
-                  :session_files, keyword_init: true)
+                  :session_files, :backend, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
-  # → Paths.expand_and_validate → Mask.resolve → Egress.resolve → Approval.request → Approval.profile_change → Paths.mounts → GitDir.mount → GitDir.guards → dispatch to Launch.podman_args /
-  # ComposeLaunch.compose_args / GUILaunch.gui_args / ComposeLaunch.gui_compose_args
-  # → builds summary lines in pitch order.
+  # → Paths.expand_and_validate → Mask.resolve → Egress.resolve → Approval.request → Approval.profile_change → Paths.mounts → GitDir.mount → GitDir.guards → Sandbox (what the
+  # sandbox may reach, in guarantees) → backend.render(sandbox) (the backend
+  # turns it into argv for the profile) → builds summary lines in pitch order.
   # @param repo_dir [String]  @param args [Array<String>] argv to run inside
   # Plan.for only reports the request and the profile change against the
   # profile the repo last launched with; the caller approves them
@@ -64,20 +66,22 @@ class Shotgun::Plan
   # nothing it pins is writable. The session record is returned, not written,
   # so nothing lands on disk before approval.
   # A .pi-sandbox `image` key names the image every profile argv runs instead
-  # of the default (Launch/ComposeLaunch/GUILaunch slot launch.image in); it is
+  # of the default (Sandbox#image, which backend.render puts in argv); it is
   # shown as an `image: <name>` summary line right after the profile line and
-  # returned on the Plan for the CLI's pre-launch pull (Images.ensure_pulled).
+  # returned on the Plan for the backend's pre-launch pull
+  # (backend.prepare_image → Images.ensure_pulled).
   # It is not approval-gated.
   # A .pi-sandbox `containerfile` key instead builds a per-repo image from a
   # Containerfile in the repo. Planning stays podman-free: the Containerfile
   # is resolved inside the repo, its exact bytes hashed and contract-checked
   # (Images.snapshot — a broken file fails here, before any prompt), and the
-  # deterministic per-repo tag (Images.repo_image) slots into argv and the
+  # deterministic per-repo tag (Images.repo_image) goes into argv and the
   # `image: <tag> (built from <key>)` summary line exactly like a named image.
   # Nothing is built: the snapshot rides on the request and the Plan, and the
   # ordering is request → approve → build → launch — the CLI approves the
-  # request (Approval.check) and only then builds, rechecking the bytes
-  # against the snapshot immediately before podman runs (Images.build).
+  # request (Approval.check) and only then the backend builds
+  # (backend.prepare_image → Images.build), rechecking the bytes against the
+  # snapshot immediately before podman runs.
   # Secret files in the mounted tree (Mask.resolve: .env and friends, plus
   # .pi-sandbox `mask` patterns) are covered with empty read-only overlays in
   # every profile and in git mode (under /host there); each one is listed in
@@ -95,9 +99,9 @@ class Shotgun::Plan
   # The egress allowlist (Egress.resolve: .pi-sandbox [egress], or the
   # host-side --egress flag, which wins) puts the sandbox on a per-launch
   # internal network whose only way out is the proxy; planning only names the
-  # network and lists the policy in the summary, and the CLI creates both
-  # after approval. Hosts .pi-sandbox adds beyond --egress ride on the
-  # approval request (Egress::Policy#grants).
+  # network and lists the policy in the summary, and the backend creates both
+  # after approval (backend.with_session_resources). Hosts .pi-sandbox adds
+  # beyond --egress ride on the approval request (Egress::Policy#grants).
   # The agent (Agent: pi by default, or Claude Code / Codex from --agent)
   # decides what is forwarded (Harness, only that agent's vetted list) and
   # what runs: pi keeps the launch's args (or the image's CMD) untouched;
@@ -108,10 +112,12 @@ class Shotgun::Plan
   # the agent key (Signing.load) must exist and be unexpired, checked before
   # Approval.request so a headless launch gets exit 2, never 75. The clone
   # commits as the key's identity, not the host's (author and committer), and
-  # signs with the key at KeyTransport::DEFAULT.key_path(id); argv gains the
-  # transport's run flags (RepoLaunch#key_args). Planning only names them:
-  # the CLI creates the session's copy of the key after approval and claim
-  # (KeyTransport.with_session) and removes it when the session ends.
+  # signs with the key at backend.key_transport.key_path(id); argv gains the
+  # transport's run flags (Sandbox#signing, which backend.render turns into
+  # key_transport.args(id)). Planning only names them:
+  # the backend creates the session's copy of the key after approval and
+  # claim (backend.with_session_resources → KeyTransport.with_session) and
+  # removes it when the session ends.
   # Every launch is a session (Session): its id is --session-id's, checked
   # for its charset and refused when any session already has it, or a fresh
   # Session.id; the container carries it as the Session::LABEL label, which
@@ -149,6 +155,9 @@ class Shotgun::Plan
   #   this machine (Limits.host)
   # @param running [#call] session ids still running (Session.running_ids);
   #   injected so tests needn't shell out to podman
+  # @param backend [Module] the Backend to plan for (Backend.fetch!; the CLI
+  #   has already checked it is available); its key transport carries a
+  #   signing key
   # @return [Plan]
   # @raise [Shotgun::Error] on any validation failure — including a git dir
   #   redirect GitTopology.verify! refuses, or a
@@ -161,7 +170,8 @@ class Shotgun::Plan
   #   asked for off the repo profile
   def self.for(repo_dir, args, egress: false, agent: nil, session_id: nil, state: false,
                allow_profiles: nil, limits: {}, host: nil, profile_flag: nil, git_flag: false,
-               running: -> { Shotgun::Session.running_ids })
+               running: -> { Shotgun::Session.running_ids },
+               backend: Shotgun::Backend.fetch!(Shotgun::Backend::DEFAULT))
     Shotgun::Agent.fetch(agent) if agent # a bad flag fails before anything is read
     if session_id
       Shotgun::Session.validate_id!(session_id)
@@ -189,7 +199,7 @@ class Shotgun::Plan
     # before Approval.request: no approval can create a key, so headless exits 2, not 75
     today = Date.today
     signing_key = signing_key!(abs, today: today) if override.signing
-    transport = Shotgun::KeyTransport::DEFAULT
+    transport = backend.key_transport
     Shotgun::GitTopology.verify!(abs)
     containerfile = override.containerfile && Shotgun::Images.snapshot(abs, override.containerfile)
     # secrets in the mounted tree (the working tree, or /host in git mode)
@@ -201,6 +211,14 @@ class Shotgun::Plan
     agent_grant = spec.name if agent.nil? && spec.name != Shotgun::Agent::DEFAULT
     policy = Shotgun::Egress.resolve(override.egress, flag: egress, agent: spec)
     resources = Shotgun::Limits.resolve(config: override.limits, flags: limits, host: host || Shotgun::Limits.host)
+    # before Approval.request: a launch the backend can't keep is refused,
+    # never approved and never quietly weakened (D4-D6)
+    Shotgun::Backend::Guarantees.check!(backend, Shotgun::Backend::Guarantees.required(
+      profile: profile, git: git, masked: masks.masked.any?, egress: policy.enabled,
+      limits_set: !limits.empty? || !override.limits.nil?,
+      image_key: (override.image && "image") || (override.containerfile && "containerfile"),
+      signing: override.signing
+    ))
     request = Shotgun::Approval.request(repo_dir, detected: detected, profile: profile, raw: raw_paths,
                                                   hosts: extra_paths, git: override.git,
                                                   containerfile: containerfile,
@@ -223,7 +241,6 @@ class Shotgun::Plan
                                        "#{Shotgun::Session.branch(session_id)} exists in #{abs}"
       end
       git_mount = Shotgun::GitDir.mount(abs, root: "/host")
-      git_mount &&= [*git_mount, "ro,z"]
       git_guards = []
       base = Shotgun::GitDir.head(abs)
       # a signing clone commits as the agent identity, author and committer
@@ -246,37 +263,30 @@ class Shotgun::Plan
 
     mask_source = Shotgun::Paths.mask_source if masks.masked.any? { |entry| !entry.dir && !entry.writable }
 
-    launch = RepoLaunch.new(
-      repo_dir: abs,
-      state_volume: Shotgun::Slug.state_volume(abs),
-      image: override.image || built_image,
-      command: command,
-      extra_mounts: [*mounts, *([git_mount] if git_mount), *git_guards, *forward.mounts],
-      workspace_volume: session&.fetch("volume"),
-      labels: {Shotgun::Session::LABEL => id},
+    sandbox = Shotgun::Sandbox::Spec.new(
+      session_id: id,
+      workspace: Shotgun::Sandbox::Workspace.new(repo: abs, git: !session.nil?, handle: session&.fetch("volume")),
+      agent_state_repo: abs,
+      binds: Shotgun::Sandbox.binds(mounts: mounts, git_mount: git_mount, guards: git_guards,
+                                    forward: forward.mounts, git: !session.nil?, session_files: files_dir),
       masks: masks.masked,
       mask_source: mask_source,
       egress: policy,
       agent: spec,
-      state: (Shotgun::Paths.state_dir_path(id) if state),
+      state_dir: (Shotgun::Paths.state_dir_path(id) if state),
       limits: resources,
-      key_args: (transport.args(id) if signing_key)
+      signing: !signing_key.nil?,
+      nested_engine: Shotgun::Profile::GRANTS.fetch(profile).include?(:nested_engine),
+      gui: Shotgun::Profile::GRANTS.fetch(profile).include?(:wayland),
+      command: command,
+      image: override.image || built_image
     )
 
-    argv, extra_summary =
-      case profile
-      when "repo"
-        [Shotgun::Launch.podman_args(launch), []]
-      when "compose"
-        [Shotgun::ComposeLaunch.compose_args(launch), ["nested engine: podman (in-sandbox)"]]
-      when "gui"
-        [Shotgun::GUILaunch.gui_args(GUILaunch.new(repo_launch: launch, wayland_display: nil, xdg_runtime_dir: nil, allow_x11: false)),
-         ["wayland socket: #{ENV.fetch("WAYLAND_DISPLAY", "?")} (gui is weaker by design — see docs)"]]
-      when "gui-compose"
-        [Shotgun::ComposeLaunch.gui_compose_args(GUILaunch.new(repo_launch: launch, wayland_display: nil, xdg_runtime_dir: nil, allow_x11: false)),
-         ["wayland socket: #{ENV.fetch("WAYLAND_DISPLAY", "?")} (gui is weaker by design — see docs)",
-          "nested engine: podman (in-sandbox)"]]
-      end
+    argv = backend.render(sandbox)
+    extra_summary = [
+      *(["wayland socket: #{ENV.fetch("WAYLAND_DISPLAY", "?")} (gui is weaker by design — see docs)"] if sandbox.gui),
+      *backend.engine_summary_lines(sandbox)
+    ]
 
     image_line =
       if override.image
@@ -288,6 +298,7 @@ class Shotgun::Plan
     pending, held_back = Shotgun::Session.pending_counts(Shotgun::Session.dir(abs), running: running)
     summary = [
       (profile_flag ? "profile: #{profile} (#{Shotgun::Profile::FLAG}; detected: #{detected})" : "detected profile: #{profile}"),
+      "backend: #{backend.label}",
       *(["allowed profiles: #{allow_profiles.join(", ")} (--allow-profiles)"] if allow_profiles),
       *([image_line] if image_line),
       *(["agent: #{spec.name} (#{agent_source})"] if agent_source),
@@ -312,7 +323,7 @@ class Shotgun::Plan
       *Shotgun::Egress.summary_lines(policy),
       *(["agent status reports: on (write-only: working, blocked or idle, this session only)"] if state),
       Shotgun::Limits.summary_line(resources),
-      "agent state: #{launch.state_volume}",
+      backend.state_summary_line(sandbox),
       "approvals: off",
       "launching agent…"
     ]
@@ -322,11 +333,10 @@ class Shotgun::Plan
              image: image, containerfile: containerfile, repo_dir: abs,
              profile_change: profile_change, egress: policy, agent: spec,
              masked: masks.masked.map { |e| e.dir ? "#{e.rel}/" : e.rel },
-             mounts: Shotgun::Lifecycle.mounts(argv, image: image || Shotgun::Launch::DEFAULT_IMAGE,
-                                                     source: [mask_source, *masks.masked.map(&:source)]),
+             mounts: backend.mounts_report(sandbox, argv),
              session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles, limits: resources,
              signing: signing_key, detected_profile: detected, profile_source: profile_source, git_source: git_source,
-             session_files: session_files)
+             backend: backend, session_files: session_files)
   end
 
   # The agent key a signing launch hands the session.

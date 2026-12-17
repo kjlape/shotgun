@@ -1,0 +1,41 @@
+
+$ env SHOTGUN_NO_LAUNCH=1 /home/kjlape/.local/worktrees/github.com/kjlape/shotgun/spike-bubblewrap-backend/spikes/bubblewrap-backend/probe/shotgun.sh --backend bwrap /var/tmp/bwrap-spike-kjlape/repos/repo
+shotgun: no such directory: --backend
+usage: shotgun [--yolo|--headless] [--egress] [--git] [--profile <name>] [--agent <name>] [--session-id <id>] [--events <path>] [--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo|--headless] [--egress] [--git] [--profile <name>] [--agent <name>] [--session-id <id>] [--events <path>] [--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>] <repo> [--] [args…] | shotgun deliver [<repo>] [--clean] | shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | shotgun scaffold [--file <path>] | shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id>
+exit 2
+
+$ cat /var/tmp/bwrap-spike-kjlape/repos/backend-key/.pi-sandbox
+backend = "bwrap"
+
+$ env SHOTGUN_NO_LAUNCH=1 /home/kjlape/.local/worktrees/github.com/kjlape/shotgun/spike-bubblewrap-backend/spikes/bubblewrap-backend/probe/shotgun.sh --yolo /var/tmp/bwrap-spike-kjlape/repos/backend-key
+shotgun: .pi-sandbox: unknown key(s): backend
+usage: shotgun [--yolo|--headless] [--egress] [--git] [--profile <name>] [--agent <name>] [--session-id <id>] [--events <path>] [--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>] <repo> [--] [args…] | shotgun detect <repo> [--paths] | shotgun run [--yolo|--headless] [--egress] [--git] [--profile <name>] [--agent <name>] [--session-id <id>] [--events <path>] [--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>] <repo> [--] [args…] | shotgun deliver [<repo>] [--clean] | shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | shotgun scaffold [--file <path>] | shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id>
+exit 2
+
+$ ruby q4-flags.rb   # in-memory flag table extension, nothing launched
+--backend bwrap /r                                                       repo=/r cmd=[] backend="bwrap" allow=[]
+    backend=bwrap → Plan.for(…, backend: "bwrap") → plan.rb:239 argv dispatch
+--backend=bwrap --git /r -- pi                                           repo=/r cmd=["pi"] backend="bwrap" allow=[]
+    backend=bwrap → Plan.for(…, backend: "bwrap") → plan.rb:239 argv dispatch
+/r --backend bwrap                                                       repo=/r cmd=["--backend", "bwrap"] backend=nil allow=[]
+    backend=podman → Plan.for(…, backend: "podman") → plan.rb:239 argv dispatch
+--backend docker /r                                                      repo=/r cmd=[] backend="docker" allow=[]
+    refused: unknown backend "docker" (available: podman, bwrap)
+--allow-backends podman,bwrap --allow-backends podman --backend bwrap /r repo=/r cmd=[] backend="bwrap" allow=["podman,bwrap", "podman"]
+    refused (exit 2, backend_not_allowed): bwrap not in ["podman"]
+--allow-backends podman,bwrap --backend bwrap /r                         repo=/r cmd=[] backend="bwrap" allow=["podman,bwrap"]
+    backend=bwrap → Plan.for(…, backend: "bwrap") → plan.rb:239 argv dispatch
+
+$ bwrap --version
+bubblewrap 0.13.1
+exit 0
+
+$ cat /proc/sys/kernel/unprivileged_userns_clone  (Debian/Ubuntu-era knob; absent on mainline)
+1
+$ cat /proc/sys/user/max_user_namespaces
+504552
+$ cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns  (Ubuntu 24.04+)
+cat: /proc/sys/kernel/apparmor_restrict_unprivileged_userns: No such file or directory
+
+$ bwrap --unshare-user --ro-bind /usr /usr --symlink usr/lib /lib64 --symlink usr/bin /bin -- /usr/bin/true
+exit 0

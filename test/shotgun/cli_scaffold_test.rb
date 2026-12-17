@@ -55,7 +55,7 @@ module Shotgun
       out, err, status = Open3.capture3(dry_env, exe, "--yolo", "run", @repo)
 
       assert_equal 0, status.exitstatus, err
-      assert_match(/detected profile: repo\nimage: localhost\/shotgun-.+:repo \(built from sandbox\/Containerfile\)/, out)
+      assert_match(/detected profile: repo\nbackend: podman \(rootless\)\nimage: localhost\/shotgun-.+:repo \(built from sandbox\/Containerfile\)/, out)
       assert_match(/would run: .*localhost\/shotgun-.+:repo$/, err)
       assert_empty podman_calls, "the dry run builds nothing"
     end

@@ -1,8 +1,11 @@
 # Shotgun capability profiles
 
-Shotgun runs the agent process tree inside a rootless Podman container whose
-only writable host path is the repo, plus a per-project named volume for agent
-state. The profile decides what extra reach, if any, the sandbox gets.
+Shotgun runs the agent process tree inside a sandbox whose only writable host
+path is the repo, plus a per-project named volume for agent state. Today the
+only sandbox backend is rootless Podman, so the sandbox is a rootless Podman
+container, and the guarantees below are the ones Podman keeps; see [Backends
+and their guarantees](#backends-and-their-guarantees). The profile decides
+what extra reach, if any, the sandbox gets.
 
 ## `repo`
 
@@ -916,6 +919,12 @@ supervisor's keys, sockets or run state under `~/.config` or
 `.pi-sandbox` path asks for it and you approve, and a headless launch never
 approves.
 
+`backend` is not a `.pi-sandbox` key, and there is no other way for a repo
+to choose its backend: a `.pi-sandbox` that names one is refused like any
+unknown key. Which backend runs a sandbox is the host's choice
+(`--backend`), because a backend that keeps fewer guarantees is a weaker
+sandbox. See [Backends and their guarantees](#backends-and-their-guarantees).
+
 ### Headless launches
 
 `shotgun --headless <repo>` (or `shotgun run --headless <repo>`) is for a
@@ -965,6 +974,15 @@ if a terminal is attached, and never defaults to yes:
   event carries `refusal: "profile_not_allowed"`, `profile` and
   `allowed_profiles`. It is checked against the final profile, so it also
   covers a `--profile` pin.
+- `--allow-backends <b,…>` does the same for the sandbox backend: the
+  launch is refused (exit 2) before any prompt, build, record or container
+  unless its backend (`--backend`, default podman) is one of those listed.
+  It only restricts, repeating it intersects, and it works with
+  `--headless`. With `--events`, its `exit` event carries `refusal:
+  "backend_not_allowed"`, `backend` and `allowed_backends`. Podman is the
+  only backend today, so the flag matters once weaker backends exist: a
+  workflow runner passes `--allow-backends podman` to keep unattended work
+  on it.
 - `--git` turns git mode on (see [`repo` with `git = true`](#repo-with-git--true)).
   It only narrows, so it needs no approval and combines with `--headless`.
 - `--profile <name>` pins the profile, and `--profile` only narrows: the
@@ -1095,3 +1113,58 @@ profile it resolves to, because the approval names that profile: launching
 under it records the profile without asking again. An approval entry saved
 before launch profiles were recorded uses its approved profile as the last
 launched one, and the approval itself stays valid.
+
+## Backends and their guarantees
+
+A backend is the engine that builds the sandbox. Each one states which of
+Shotgun's guarantees it keeps, and Shotgun refuses a launch that needs a
+guarantee the chosen backend lacks: the launch is **refused, never
+downgraded**. The refusal comes before any prompt, build, record or
+container, exits 2, and names the first missing guarantee, for example
+`profile compose needs a nested container engine, which backend <name> does
+not provide`. With `--events`, the `exit` event carries `refusal:
+"backend_lacks_guarantee"`, `backend`, `guarantee` (the first missing one)
+and `missing` (all of them).
+
+`shotgun backends` lists this host's backends, whether each runs here (with
+its version, or why not), and what each keeps:
+
+```
+$ shotgun backends
+podman   available   rootless 6.1
+  keeps: repo-only writes, read-only host repo (git mode), secret masking,
+         egress allowlist, resource limits, uid remap, image contract,
+         nested engine (compose), gui socket, no host env,
+         process/network/keyring isolation, signing key delivery
+```
+
+| Guarantee | What it promises | Required when | Podman |
+|---|---|---|---|
+| repo-only writes | nothing on the host is writable but the repo (in git mode, the session's private clone), Shotgun's own volumes and paths you approved | every launch | kept |
+| read-only host repo (git mode) | the checkout is visible read-only at `/host` and the agent works in a private clone | git mode is on | kept |
+| secret masking | masked secret files read as empty and can't be written | a secret file is masked | kept |
+| egress allowlist | the sandbox reaches the network only through the allowlist proxy | egress is on (`--egress` or `[egress]`) | kept |
+| resource limits | memory, CPU and process limits hold on the whole sandbox | a host limit flag or a `[limits]` table sets them (the defaults alone don't require it) | kept |
+| uid remap | the sandbox's users map onto the host user and its subordinate ids, never host root; the nested engine's own uid mapping depends on it | the profile is `compose` or `gui-compose` | kept |
+| image contract | the sandbox runs a named or built image that passes the [image contract](#the-image-contract) | `.pi-sandbox` names `image` or `containerfile` | kept |
+| nested engine (compose) | the sandbox has its own container engine for compose services | the profile is `compose` or `gui-compose` | kept |
+| gui socket | only the Wayland socket is shared, as described under [`gui`](#gui) | the profile is `gui` or `gui-compose` | kept |
+| no host env | the sandbox starts from an empty environment plus what Shotgun sets | every launch | kept |
+| process/network/keyring isolation | no reach into the host's processes, network namespace or kernel keyring | every launch | kept |
+| signing key delivery | the agent signing key arrives only as a transient read-only copy, never as a host path | `signing = true` | kept |
+
+The Podman column is Podman's promise, not Shotgun's in general: every
+section above describes how rootless Podman keeps these. A new backend adds
+its own column, filled in honestly, and any guarantee it can't keep becomes
+a refusal for the launches that need it.
+
+The backend is the host's choice. `--backend <name>` picks it (default
+`podman`, the only one accepted today; anything else is refused with exit
+2: `unknown backend "bwrap" (available: podman)`), and `--allow-backends`
+restricts which ones a launch may use (see [Supervising
+sessions](#supervising-sessions)). `.pi-sandbox` can never choose a
+backend. If the chosen backend can't run on this host, the launch fails
+before any prompt, build or record (`backend podman is not available:
+podman is not installed`). Every session records its backend; `stop`,
+`kill`, `deliver` and `clean` act on a session only through the backend
+that started it, and refuse a session whose backend isn't available here.

@@ -18,6 +18,7 @@ module Shotgun
       when "scaffold" then scaffold(argv)
       when "signing" then signing(argv)
       when "sessions" then sessions(argv)
+      when "backends" then backends(argv)
       when "stop", "kill" then stop(argv, command)
       when "skill" then skill(argv)
       when "--help", "-h", "help" then help(argv)
@@ -49,16 +50,22 @@ module Shotgun
     # --profile <name> pins the profile when it narrows the detected one
     # (Profile.narrowing!; a wider one is refused, never approved) and wins
     # over a .pi-sandbox pin, so it needs no approval.
+    # --backend <name> picks the sandbox backend (Backend.fetch!; default
+    # Backend::DEFAULT). Host-side only: .pi-sandbox has no backend key, so
+    # the repo can never choose where it runs (D15).
     VALUE_FLAGS = {AGENT_FLAG => :agent, "--session-id" => :session_id, "--events" => :events,
                    "--memory" => :memory, "--cpus" => :cpus, "--pids-limit" => :pids_limit,
-                   Shotgun::Profile::FLAG => :profile}.freeze
+                   Shotgun::Profile::FLAG => :profile, "--backend" => :backend}.freeze
     # --allow-profiles <p,q> refuses a launch whose resolved profile is not
     # listed (Profile.allowed). Repeatable: every occurrence is kept and they
     # intersect, so a later flag can only narrow, never widen.
-    LIST_FLAGS = {"--allow-profiles" => :allow_profiles}.freeze
+    # --allow-backends <b,…> does the same for the backend (Backend.allowed,
+    # Backend.restrict!).
+    LIST_FLAGS = {"--allow-profiles" => :allow_profiles, "--allow-backends" => :allow_backends}.freeze
+    # backend: nil means Backend::DEFAULT, resolved in launch_command
     FLAG_DEFAULTS = {yolo: false, headless: false, egress: false, git: false, agent: nil, session_id: nil,
                      events: nil, allow_profiles: [], memory: nil, cpus: nil, pids_limit: nil,
-                     profile: nil}.freeze
+                     profile: nil, backend: nil, allow_backends: []}.freeze
 
     # Drops the leading launch flags (BOOLEAN_FLAGS, VALUE_FLAGS,
     # LIST_FLAGS), in any order. Flags go before the repo; everything after
@@ -121,6 +128,10 @@ module Shotgun
       return refused.call("--yolo cannot be combined with --headless") if opts[:yolo] && opts[:headless]
 
       begin
+        # an unknown name is refused like --profile bogus (exit 2)
+        backend = Shotgun::Backend.fetch!(opts[:backend] || Shotgun::Backend::DEFAULT)
+        # a supervisor's --allow-backends, before the engine is even asked
+        Shotgun::Backend.restrict!(backend, Shotgun::Backend.allowed(opts[:allow_backends]))
         allowed = Shotgun::Profile.allowed(opts[:allow_profiles])
         plan = Shotgun::Plan.for(repo_dir, args, egress: opts[:egress], agent: opts[:agent],
                                                  session_id: opts[:session_id],
@@ -128,9 +139,16 @@ module Shotgun
                                                  allow_profiles: allowed,
                                                  profile_flag: opts[:profile], git_flag: opts[:git],
                                                  limits: {"memory" => opts[:memory], "cpus" => opts[:cpus],
-                                                          "pids" => opts[:pids_limit]}.compact)
+                                                          "pids" => opts[:pids_limit]}.compact,
+                                                 backend: backend)
+        # after planning, whose checks never prompt, build or record, so a
+        # usage error still exits 2 as it always did; before approval, so a
+        # host without the engine fails before any prompt, build or record
+        # (D17). A dry run never asks the engine, as before.
+        Shotgun::Backend.available!(backend) unless ENV["SHOTGUN_NO_LAUNCH"]
       rescue Shotgun::Refused => e
-        # a supervisor's restriction (--allow-profiles), a widening --profile,
+        # a supervisor's restriction (--allow-profiles, --allow-backends), a
+        # guarantee the backend lacks, a widening --profile,
         # git mode off the repo profile: the exit event names it, so the
         # supervisor can tell it from any other refusal
         usage_error(e.message)
@@ -139,6 +157,11 @@ module Shotgun
                                                      message: e.message).merge(e.fields))
       rescue Shotgun::SigningRefused => e
         return finish(events, opts[:session_id], signing_refused(e, headless: opts[:headless]))
+      rescue Shotgun::Backend::Unavailable => e
+        # a launch failure (exit 3, as "podman is not installed" always was),
+        # not a usage error: no usage line
+        warn "shotgun: #{e.message}"
+        return finish(events, opts[:session_id], launch_failed(e))
       rescue Shotgun::Error => e
         return refused.call(e.message)
       end
@@ -257,8 +280,8 @@ module Shotgun
     def self.launch_plan(plan, events = Shotgun::Lifecycle::Events.new(nil), headless: false)
       id = plan.record["id"]
       begin
-        argv = resolve_image(plan)
-        container = Shotgun::Runner.container_name
+        argv = plan.backend.prepare_image(plan)
+        container = plan.backend.sandbox_name
         dir = Shotgun::Session.dir(plan.repo_dir)
         record = plan.record.merge(Shotgun::Lifecycle.launch_fields(plan, container: container))
         # claim creates the record exclusively; a clashing generated id is
@@ -301,17 +324,15 @@ module Shotgun
       outcome = nil
       Dir.mktmpdir("shotgun-cid") do |tmp|
         with_session_files(plan, id) do
-          with_signing_key(plan, id) do
-            with_egress(plan, argv) do |argv|
-              if (mode = Shotgun::Lifecycle.stop_request(dir, id))
-                outcome = Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::STOP_CODES.fetch(mode),
-                                                         reason: mode == "kill" ? "killed" : "stopped")
-                next
-              end
-
-              outcome = attended_run(plan, argv, record, dir, events, File.join(tmp, "cid"))
-              Shotgun::Lifecycle.write_exit(dir, id, outcome)
+          plan.backend.with_session_resources(plan, id, argv) do |argv|
+            if (mode = Shotgun::Lifecycle.stop_request(dir, id))
+              outcome = Shotgun::Lifecycle.exit_record(code: Shotgun::Lifecycle::STOP_CODES.fetch(mode),
+                                                       reason: mode == "kill" ? "killed" : "stopped")
+              next
             end
+
+            outcome = attended_run(plan, argv, record, dir, events, File.join(tmp, "cid"))
+            Shotgun::Lifecycle.write_exit(dir, id, outcome)
           end
         end
       end
@@ -353,11 +374,11 @@ module Shotgun
       end
       cid = read_cid.call
       emit_started.call(cid) if cid && !started && events.enabled?
-      reason, code = Shotgun::Lifecycle.classify(status, stop: Shotgun::Lifecycle.stop_request(dir, id),
-                                                         interrupted: info[:interrupted])
+      reason, code = plan.backend.classify(status, stop: Shotgun::Lifecycle.stop_request(dir, id),
+                                                   interrupted: info[:interrupted])
       Shotgun::Lifecycle.exit_record(code: code, reason: reason,
                                      agent_status: (status unless reason == "launch_failed"),
-                                     message: ("podman run exited #{status}" if reason == "launch_failed"),
+                                     message: (plan.backend.launch_failed_message(status) if reason == "launch_failed"),
                                      container_id: cid)
     end
 
@@ -403,71 +424,6 @@ module Shotgun
       end
     end
 
-    # Runs the block with the session's copy of the agent signing key in
-    # place (KeyTransport.with_session: created from Shotgun's store once it
-    # still holds the planned key, removed in an ensure that also runs after
-    # Runner's HUP/TERM teardown). Without signing, or in a dry run, it just
-    # yields: SHOTGUN_NO_LAUNCH creates nothing.
-    # @param id [String] the claimed session id
-    # @raise [Shotgun::SigningRefused] the key was removed or rotated since
-    #   planning
-    def self.with_signing_key(plan, id, &block)
-      return yield unless plan.signing && !ENV["SHOTGUN_NO_LAUNCH"]
-
-      Shotgun::KeyTransport.with_session(Shotgun::KeyTransport::DEFAULT, id, plan.signing,
-                                         repo: plan.repo_dir, &block)
-    end
-
-    # Runs the block with the egress proxy up and its address pinned into
-    # argv, then removes the proxy and its network whatever happens: the
-    # ensure also runs after Runner's HUP/TERM teardown. What the proxy
-    # refused is printed afterwards so the allowlist can be tuned. With the
-    # policy off, or in a dry run, the block gets argv unchanged (the dry run
-    # shows the address placeholder).
-    # The proxy runs shotgun's own image, never the repo's: a .pi-sandbox
-    # image or containerfile picks only the sandbox's userland.
-    # @yieldparam argv [Array<String>]  @return the block's value
-    def self.with_egress(plan, argv)
-      return yield(argv) unless plan.egress&.enabled && !ENV["SHOTGUN_NO_LAUNCH"]
-
-      proxy = Shotgun::Egress.start(plan.egress, image: Shotgun::Launch::DEFAULT_IMAGE)
-      begin
-        yield Shotgun::Egress.pin(argv, proxy.address)
-      ensure
-        Shotgun::Egress.stop(proxy).each { |line| warn line }
-      end
-    end
-
-    # Builds the plan's per-repo image from the approved Containerfile snapshot
-    # — a named image is pulled instead, and a built tag is never pulled (the
-    # build just made it; ensure_pulled on it could only fail). Runs after
-    # approval and before anything else writes state, so a failed or declined
-    # build never follows an unapproved prompt or leaves a session record
-    # behind; Images.build rechecks the exact approved bytes immediately
-    # before podman runs and feeds podman a private copy of them, so bytes
-    # approved are bytes built.
-    # A built image is verified against the contract inside Images.build, and
-    # the launch runs the verified image ID in the tag's argv slot — not the
-    # mutable per-repo tag, which another build of the same repo could move
-    # between the verification and podman run. The tag still names the image
-    # in the summary (and in the dry run, which builds nothing).
-    # @return [Array<String>] the launch argv (the plan's, with the image ID
-    #   pinned after a build)
-    def self.resolve_image(plan)
-      argv = plan.argv
-      return argv if ENV["SHOTGUN_NO_LAUNCH"]
-
-      if plan.containerfile
-        id = Shotgun::Images.build(plan.repo_dir, plan.containerfile[:path],
-                                   approved: {path: plan.containerfile[:path],
-                                              digest: plan.containerfile[:digest]})
-        pin_image(argv, plan.image, id)
-      else
-        Shotgun::Images.ensure_pulled(plan.image)
-        argv
-      end
-    end
-
     # The repo is writable from the sandbox (outside git mode), and a git
     # dir planted at a path that didn't exist yet can't be pinned with a
     # mount, so look on the host instead: snapshot the workspace's git
@@ -477,25 +433,13 @@ module Shotgun
     def self.run_with_topology_review(plan, argv, **runner)
       before = Shotgun::GitTopology.snapshot(plan.repo_dir) unless plan.session || ENV["SHOTGUN_NO_LAUNCH"]
       begin
-        Shotgun::Runner.run(argv, **runner)
+        plan.backend.run(argv, **runner)
       ensure
         if before
           Shotgun::GitTopology.warning_lines(Shotgun::GitTopology.review(plan.repo_dir, before))
                               .each { |line| warn line }
         end
       end
-    end
-
-    # Swaps the image slot of a profile argv for the verified image ID. The
-    # image is the first argv element equal to the tag (every profile puts
-    # mounts and flags before it, none of them a bare image name, and the
-    # command after it), as ComposeLaunch and GUILaunch locate it too.
-    # @param argv [Array<String>]  @param tag [String]  @param id [String]
-    # @return [Array<String>] a copy with the image slot replaced
-    # @raise [Shotgun::Error] when the argv does not contain the tag
-    def self.pin_image(argv, tag, id)
-      at = argv.index(tag) or raise Shotgun::Error, "internal: built image #{tag} not in the launch command"
-      argv.dup.tap { |pinned| pinned[at] = id }
     end
 
     # scaffold [--file <path>]: writes Shotgun::Scaffold's starting
@@ -649,35 +593,39 @@ module Shotgun
     # Removes shotgun-signing-* podman secrets whose session is not running,
     # e.g. left by a SIGKILLed launcher (D27). A session is kept the way
     # `shotgun clean` keeps it: running, starting or unknown (Clean::HELD);
-    # a copy no record names is an orphan and goes. Best effort: podman
-    # trouble warns and the store removal stands.
+    # a copy no record names is an orphan and goes. Each backend's key
+    # transport is swept (D2). Best effort: podman trouble warns and the
+    # store removal stands.
     # @return [Integer, nil] copies removed; nil when podman couldn't be asked
     def self.signing_sweep_secrets
       unless Shotgun::Signing.runnable?("podman")
         warn "shotgun: signing remove: podman is not available; leftover key copies of ended sessions were not swept (`shotgun clean --everywhere` removes them later)"
         return nil
       end
-      transport = Shotgun::KeyTransport::DEFAULT
-      secrets = transport.list
-      return 0 if secrets.empty?
-
-      running = Shotgun::Session.running_ids
-      records = Shotgun::Session.records_everywhere.to_h { |r| [r["id"], r] }
+      running = records = nil
       removed = 0
-      secrets.sort.each do |id, handle|
-        record = records[id]
-        if record
-          dir = Shotgun::Session.dir(record["repo"])
-          exit = Shotgun::Lifecycle.read_exit(dir, id)
-          next if Shotgun::Clean::HELD.include?(Shotgun::Lifecycle.state(record, exit: exit, running: running))
-        elsif running.include?(id)
-          next
-        end
-        begin
-          transport.remove(handle)
-          removed += 1
-        rescue Shotgun::Error => e
-          warn "shotgun: #{e.message}"
+      Shotgun::Backend.all.each do |backend|
+        transport = backend.key_transport
+        secrets = transport.list
+        next if secrets.empty?
+
+        running ||= Shotgun::Session.running_ids
+        records ||= Shotgun::Session.records_everywhere.to_h { |r| [r["id"], r] }
+        secrets.sort.each do |id, handle|
+          record = records[id]
+          if record
+            dir = Shotgun::Session.dir(record["repo"])
+            exit = Shotgun::Lifecycle.read_exit(dir, id)
+            next if Shotgun::Clean::HELD.include?(Shotgun::Lifecycle.state(record, exit: exit, running: running))
+          elsif running.include?(id)
+            next
+          end
+          begin
+            transport.remove(handle)
+            removed += 1
+          rescue Shotgun::Error => e
+            warn "shotgun: #{e.message}"
+          end
         end
       end
       removed
@@ -726,17 +674,24 @@ module Shotgun
     # files) of each session this deliver run marked delivered, right away, so a supervisor's
     # delivery step leaves nothing behind. Only those: a held-back, failed or
     # running session keeps everything. Its record stays (delivered) for
-    # `shotgun sessions`; `shotgun clean` prunes it later.
-    # @param records [Array<Hash>]  @return [Integer] 0, or 2 when a removal failed
+    # `shotgun sessions`; `shotgun clean` prunes it later. The workspace is
+    # reached through the session's backend (D11); one whose backend this
+    # Shotgun doesn't have keeps everything (D9).
+    # @param records [Array<Hash>]  @return [Integer] 0, or 2 when a removal
+    #   failed or a session's backend is unavailable
     def self.clean_delivered(records)
       failed = 0
       records.each do |record|
-        volume = record["volume"]
         begin
+          backend = Shotgun::Backend.for_session!(record)
+          handle = backend.workspace_handle(record)
           remove_session_dirs(record["id"])
-          next unless volume && Shotgun::Deliver.mountpoint(volume)
+          next unless handle && backend.workspace_exists?(handle)
 
-          Shotgun::Clean.remove([volume]) { |name| puts "  removed #{name}" }
+          backend.remove_workspaces([handle]) { |name| puts "  removed #{name}" }
+        rescue Shotgun::Backend::Unavailable => e
+          failed += 1
+          warn "shotgun: #{e.message}"
         rescue Shotgun::Error => e
           failed += 1
           warn "shotgun: session #{record["id"]}: #{e.message}; its volume is kept"
@@ -749,6 +704,10 @@ module Shotgun
     # (Lifecycle.state: launcher alive, no exit record) are left pending: a
     # starting session's volume may not exist yet, which prepare would take
     # for an empty session and mark delivered.
+    # Each session is delivered through the backend it was started on (D11).
+    # One whose backend can't run here (unknown to this Shotgun, or podman
+    # found missing on the first podman call) is refused with D9's message
+    # and left pending, untouched; the others go on and the run exits 2.
     # @param delivered [Array<Hash>] collects the records this run marked
     #   delivered
     # @return [Integer] deliver's status
@@ -768,9 +727,25 @@ module Shotgun
         Shotgun::Paths.validate_repo(repo)
         dir = Shotgun::Session.dir(repo)
         undelivered = Shotgun::Session.all(dir).reject { |r| r["delivered"] }
+        backends = {} # session id => the backend that delivers it
+        undelivered = undelivered.select do |r|
+          backends[r["id"]] = Shotgun::Backend.for_session!(r)
+        rescue Shotgun::Backend::Unavailable => e
+          failures << e.message
+          false
+        end
         pending = []
         unless undelivered.empty?
-          running = Shotgun::Session.running_ids
+          begin
+            running = Shotgun::Session.running_ids
+          rescue Shotgun::Error
+            raise unless Shotgun::Backend::Podman.engine_missing?
+
+            # podman's sessions can't be reached: each is refused (D9)
+            podman, undelivered = undelivered.partition { |r| backends[r["id"]] == Shotgun::Backend::Podman }
+            failures.concat(podman.map { |r| Shotgun::Backend.unavailable_session(r, "podman is not installed") })
+            running = []
+          end
           # a starting session (launcher alive, no exit record) may not have
           # created its volume yet: prepare would take it for empty and it
           # would be marked delivered before the agent ran
@@ -779,7 +754,16 @@ module Shotgun
           end
           starting.each { |r| warn "shotgun: session #{r["id"]} is still starting; not delivered." }
         end
-        items, empty = pending.empty? ? [[], []] : Shotgun::Deliver.prepare(repo, pending, failures: failures, held: held)
+        items = []
+        empty = []
+        # one prepare per backend: with podman alone, one call as before
+        pending.group_by { |r| backends.fetch(r["id"]) }.each do |backend, group|
+          ready, gone = Shotgun::Deliver.prepare(repo, group, mountpoint: backend.method(:workspace_path),
+                                                              wrap: backend.workspace_reader,
+                                                              failures: failures, held: held)
+          items.concat(ready)
+          empty.concat(gone)
+        end
         mark_held(dir, pending, held)
         empty.each do |r|
           Shotgun::Session.write(dir, Shotgun::Session.mark_delivered(r))
@@ -885,14 +869,21 @@ module Shotgun
         return usage_error("clean takes one of: a repo directory, --everywhere, --session <id>")
       end
 
-      plan, scope = clean_plan(rest.first, opts)
-      clean_run(plan, scope, opts)
+      plan, scope, refused = clean_plan(rest.first, opts)
+      status = clean_run(plan, scope, opts)
+      refused.zero? ? status : 2
     rescue Shotgun::Error => e
       usage_error(e.message)
     end
 
-    # What clean would do in its scope.
-    # @return [Array(Clean::Plan, Hash)] the plan, and the scope for --json
+    # What clean would do in its scope. Each session is planned through the
+    # backend it was started on (D11). One whose backend can't run here
+    # (unknown to this Shotgun, or podman found missing on the first podman
+    # call) is refused with D9's message and kept whole (left out of the
+    # plan); an unavailable backend's orphans under --everywhere are not
+    # swept. Either makes clean exit 2 while the rest goes on.
+    # @return [Array(Clean::Plan, Hash, Integer)] the plan, the scope for
+    #   --json, and how many sessions or backends were refused
     # @raise [Shotgun::Error] on a refused repo, an unknown session, or when
     #   podman can't say which sessions are running
     def self.clean_plan(repo_arg, opts)
@@ -913,7 +904,29 @@ module Shotgun
         located = Shotgun::Session.records(dir).map { |r| [r, dir] }
         scope = {"repo" => repo}
       end
-      running = located.empty? ? [] : Shotgun::Session.running_ids
+      backends = {} # session id => the backend that cleans it
+      refused = []
+      located = located.select do |record, _dir|
+        backends[record["id"]] = Shotgun::Backend.for_session!(record)
+      rescue Shotgun::Backend::Unavailable => e
+        warn "shotgun: #{e.message}"
+        refused << record
+        false
+      end
+      missing = [] # backends found missing here
+      begin
+        running = located.empty? ? [] : Shotgun::Session.running_ids
+      rescue Shotgun::Error
+        raise unless Shotgun::Backend::Podman.engine_missing?
+
+        missing << Shotgun::Backend::Podman
+        podman, located = located.partition { |record, _dir| backends[record["id"]] == Shotgun::Backend::Podman }
+        podman.each do |record, _dir|
+          warn "shotgun: #{Shotgun::Backend.unavailable_session(record, "podman is not installed")}"
+          refused << record
+        end
+        running = []
+      end
       entries = located.map do |record, dir|
         exit = Shotgun::Lifecycle.read_exit(dir, record["id"])
         Shotgun::Clean::Entry.new(record: record, dir: dir, exit: exit,
@@ -922,52 +935,75 @@ module Shotgun
       # one probe per volume or network
       volumes = {}
       networks = {}
-      podman = Shotgun::Clean.method(:podman)
-      existing = ->(path) { path if File.symlink?(path) || File.exist?(path) }
-      # one listing for every session's signing key copy
-      secrets = located.empty? && !opts[:everywhere] ? {} : Shotgun::KeyTransport::DEFAULT.list
-      plan = Shotgun::Clean.plan(
-        entries, all: opts[:all],
+      available = located.empty? && !opts[:everywhere] ? [] : Shotgun::Backend.all - missing
+      # one listing per backend for every session's signing key copy
+      secrets = available.map { |b| b.key_transport.list }.reduce({}, :merge)
+      existing = ->(path) { path if path && (File.symlink?(path) || File.exist?(path)) }
+      state_dir = ->(id) { existing.call((Shotgun::Paths.state_dir_path(id) rescue nil)) }
+      session_files = ->(id) { existing.call((Shotgun::Paths.session_files_path(id) rescue nil)) }
+      # one plan per backend, so each session's probes go to its own; with
+      # podman alone, one plan as before
+      plan = entries.group_by { |e| backends.fetch(e.record["id"]) }.map do |backend, group|
+        Shotgun::Clean.plan(
+          group, all: opts[:all],
+                 workspace: backend.method(:workspace_handle),
                  secret_exists: ->(id) { secrets[id] },
-                 volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = !Shotgun::Deliver.mountpoint(v).nil? } },
-                 network_exists: ->(n) { networks.fetch(n) { networks[n] = podman.call(["network", "exists", n])[1] } },
-                 state_dir: ->(id) { existing.call(Shotgun::Paths.state_dir_path(id)) rescue nil },
-                 session_files: ->(id) { existing.call(Shotgun::Paths.session_files_path(id)) rescue nil }
-      )
-      plan += clean_everywhere(entries, podman, networks, secrets) if opts[:everywhere]
-      [plan, scope]
+                 volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = backend.workspace_exists?(v) } },
+                 network_exists: ->(n) { networks.fetch(n) { networks[n] = backend.network_exists?(n) } },
+                 state_dir: state_dir, session_files: session_files
+        )
+      end.reduce(Shotgun::Clean::EMPTY, :+)
+      unswept = []
+      if opts[:everywhere]
+        missing.each { |b| warn "shotgun: backend #{b::NAME} is not available: #{b::NAME} is not installed; its leftovers were not swept" }
+        unswept.concat(missing)
+      end
+      plan += clean_everywhere(entries, refused, available, networks, secrets, unswept) if opts[:everywhere]
+      [plan, scope, refused.size + unswept.size]
     end
 
-    # --everywhere's extras: orphan agent-state and session files dirs, dangling index links,
-    # egress networks a killed launch left (Egress.sweepable), signing key
-    # copies no record names, redundant per-repo image tags.
-    # @param secrets [Hash{String => String}] KeyTransport list
+    # --everywhere's extras: orphan agent-state and session files dirs,
+    # dangling index links, egress networks a killed launch left, signing key
+    # copies no record names, redundant per-repo image tags. Networks and
+    # tags come from each backend not found missing; one found missing on its
+    # first call is skipped with a warning (8b). A refused session still
+    # counts as known, so nothing of it is taken for an orphan.
+    # @param refused [Array<Hash>] records whose backend is unavailable
+    # @param available [Array<Module>] the backends not found missing
+    # @param secrets [Hash{String => String}] their key transports' lists
+    # @param unswept [Array<Module>] collects the backends skipped here
     # @return [Clean::Plan]
-    def self.clean_everywhere(entries, podman, networks, secrets)
+    def self.clean_everywhere(entries, refused, available, networks, secrets, unswept)
       home = Shotgun::Paths.home
-      known = entries.map { |e| e.record["id"] }.to_set
-      orphans = Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::STATE_ROOT), known)
-      orphans += Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::SESSION_FILES_ROOT), known,
-                                                  kind: "session_files")
-      orphans += Shotgun::Clean.orphan_secrets(secrets, known)
+      records = entries.map(&:record) + refused
+      known = records.map { |r| r["id"] }.to_set
+      leftovers = Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::STATE_ROOT), known)
+      leftovers += Shotgun::Clean.orphan_state_dirs(File.join(home, Shotgun::Paths::SESSION_FILES_ROOT), known,
+                                                    kind: "session_files")
+      leftovers += Shotgun::Clean.orphan_secrets(secrets, known)
       # a launch since `entries` was read claimed its record before it made
       # its state dir or key copy, so records read now (after both listings)
       # name every live session's leftovers
       fresh = Shotgun::Session.records_everywhere.map { |r| r["id"] }.to_set
-      actions = orphans.reject { |a| fresh.include?(a.session_id) }
+      actions = leftovers.reject { |a| fresh.include?(a.session_id) }
       actions += Shotgun::Clean.dangling_index(File.join(Shotgun::Session.root(home), Shotgun::Session::INDEX))
       planned = networks.select { |_n, exists| exists }.keys
-      actions += (Shotgun::Egress.sweepable(podman: podman) - planned).map do |name|
+      orphans = []
+      images = []
+      available.each do |backend|
+        found = backend.orphan_networks
+        images += backend.image_tags
+        orphans += found
+      rescue Shotgun::Error
+        raise unless backend.engine_missing?
+
+        warn "shotgun: backend #{backend::NAME} is not available: #{backend::NAME} is not installed; its leftovers were not swept"
+        unswept << backend
+      end
+      actions += (orphans - planned).map do |name|
         Shotgun::Clean::Action.new(kind: "egress", target: name, reason: "orphan")
       end
-      out, ok = podman.call(["images", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"])
-      raise Shotgun::Error, "podman images failed: #{out.strip}" unless ok
-
-      images = out.lines.filter_map do |line|
-        tag, id = line.split
-        [tag, id] if tag && id && !tag.include?("<none>")
-      end
-      repos = entries.map { |e| e.record["repo"] }
+      repos = records.map { |r| r["repo"] }
       repos += Shotgun::Approval.load_store(Shotgun::Approval.store_path).keys
       Shotgun::Clean::Plan.new(actions: actions, kept: []) +
         Shotgun::Clean.image_plan(images, known: Shotgun::Clean.known_tags(repos))
@@ -1017,7 +1053,9 @@ module Shotgun
       end
 
       results = {}
-      failed = Shotgun::Clean.execute(actions) do |action, error|
+      # every action is podman's this cycle; grouping them by backend comes
+      # with the second backend (the bubblewrap pitch)
+      failed = Shotgun::Backend::Podman.execute_cleanup(actions) do |action, error|
         results[action] = {"done" => error.nil?, **({"error" => error} if error)}
         next if opts[:json]
 
@@ -1069,12 +1107,27 @@ module Shotgun
       else
         rows = entries.map do |e|
           ending = e["exit"] && [e["exit"]["reason"], e["exit"]["exit_code"]].compact.join(" ")
-          [e["id"], e["state"], e["git"] == false ? "-" : "git", e["profile"] || "-", e["agent"] || "-",
-           ending || "-", e["started"], e["repo"]]
+          [e["id"], e["state"], e["git"] == false ? "-" : "git", e["profile"] || "-",
+           Shotgun::Backend.name_of(e), e["agent"] || "-", ending || "-", e["started"], e["repo"]]
         end
-        rows.unshift(%w[ID STATE MODE PROFILE AGENT EXIT STARTED REPO])
+        rows.unshift(%w[ID STATE MODE PROFILE BACKEND AGENT EXIT STARTED REPO])
         widths = rows.transpose.map { |col| col.map { |c| c.to_s.size }.max }
         rows.each { |row| puts row.each_with_index.map { |c, i| i == row.size - 1 ? c : c.to_s.ljust(widths[i]) }.join("  ") }
+      end
+      0
+    end
+
+    # backends: every backend this Shotgun has, whether it runs on this host
+    # (with its engine version, or why not) and the guarantees it keeps
+    # (D18). Read-only: availability asks only `podman --version`. An
+    # unavailable backend is listed, not an error.
+    # @return [Integer] 0, or 2 on a usage error
+    def self.backends(argv)
+      return usage_error("backends takes no arguments") unless argv.empty?
+
+      width = Shotgun::Backend.all.map { |b| b::NAME.size }.max
+      Shotgun::Backend.all.each do |backend|
+        puts Shotgun::Backend.listing(backend, backend.availability, width: width)
       end
       0
     end
@@ -1092,8 +1145,13 @@ module Shotgun
     # writes the exit record, marked launcher_gone (with the container id it
     # stopped, if any) so clean never takes it for a session no agent ran
     # in. The session volume stays, as after any exit, for deliver.
+    # Everything goes through the backend the session was started on, never
+    # the current default; when that backend can't run here, nothing is
+    # touched (D9): exit 2, or 3 when it's a backend this Shotgun has but
+    # whose engine is missing, as stop gave for a missing podman before (D23).
     # @return [Integer] 0 (stopped, requested, or already ended), 2 unknown or invalid
-    #   id, 3 podman failure
+    #   id or a backend this Shotgun doesn't have, 3 podman failure or engine
+    #   missing
     def self.stop(argv, mode)
       return usage_error("#{mode} takes one session id") unless argv.size == 1
 
@@ -1108,8 +1166,21 @@ module Shotgun
         warn "shotgun: no session #{id}"
         return Shotgun::Lifecycle::EXIT_REFUSED
       end
+      # by name only: probing the engine first would add a podman call
+      # (D14); a missing engine shows on the first real one, a read
+      begin
+        backend = Shotgun::Backend.for_session!(record)
+      rescue Shotgun::Backend::Unavailable => e
+        warn "shotgun: #{e.message}"
+        return Shotgun::Lifecycle::EXIT_REFUSED
+      end
       lc = Shotgun::Lifecycle
-      containers = lc.containers(id)
+      begin
+        containers = backend.live_handles(id)
+      rescue Shotgun::Backend::Unavailable => e
+        warn "shotgun: #{Shotgun::Backend.unavailable_session(record, e.message)}"
+        return Shotgun::Lifecycle::EXIT_LAUNCH_FAILED
+      end
       if containers.empty? && lc.read_exit(dir, id)
         puts "session #{id} already ended"
         return 0
@@ -1121,11 +1192,11 @@ module Shotgun
         # a launcher still starting may be about to create the container;
         # an exit record ([], truthy) ends the wait too
         containers = wait_for(lc::LAUNCHER_WAIT) do
-          found = lc.containers(id)
+          found = backend.live_handles(id)
           found unless found.empty? && !lc.read_exit(dir, id)
         end || []
       end
-      lc.signal(id, containers, mode)
+      backend.signal(id, containers, mode)
       ended = wait_for(lc::LAUNCHER_WAIT) { lc.read_exit(dir, id) } if launcher
       # a launcher still alive will clean up and write the real exit record
       # itself (first writer wins), so stop must not do either under it
@@ -1138,7 +1209,7 @@ module Shotgun
         return 0
       end
       unless ended
-        cleanup_session(record)
+        cleanup_session(record, backend)
         lc.write_exit(dir, id, lc.exit_record(code: nil, reason: mode == "kill" ? "killed" : "stopped",
                                               message: "ended by shotgun #{mode}; the launcher was gone",
                                               container_id: containers.first, launcher_gone: true))
@@ -1150,25 +1221,23 @@ module Shotgun
       Shotgun::Lifecycle::EXIT_LAUNCH_FAILED
     end
 
-    # What a launcher's exit removes, for when the launcher is gone: the
-    # signing key copy, the egress proxy and network (the container ran with
-    # --rm), the agent-state dir and session files. Idempotent: a session that had no key
+    # What a launcher's exit removes, for when the launcher is gone: what
+    # the backend left (on podman the signing key copy, the egress proxy and
+    # network), the agent-state dir and the session files. Idempotent: a
+    # session that had no key
     # copy (or no egress) just has nothing to remove.
-    def self.cleanup_session(record)
-      # teardown never raises (KeyTransport's contract); a backend that
-      # breaks that fails loudly here
-      Shotgun::KeyTransport::DEFAULT.teardown(record["id"]).each { |line| warn line }
-      # a SIGKILLed launcher leaves its agent-state dir and session files behind
+    # @param record [Hash]  @param backend [Module] the session's backend
+    def self.cleanup_session(record, backend)
+      # the backend never raises here (KeyTransport's and Egress.stop's
+      # contract); one that breaks that fails loudly
+      backend.cleanup_after_lost_launcher(record).each { |line| warn line }
+      # a SIGKILLed launcher leaves its agent-state dir and session files
+      # behind; they're Shotgun's own host paths, not the backend's
       begin
         remove_session_dirs(record["id"])
       rescue Shotgun::Error
         nil
       end
-      network = record.dig("egress", "network")
-      return unless network
-
-      proxy = Shotgun::Egress::Proxy.new(network: network, container: network)
-      Shotgun::Egress.stop(proxy).each { |line| warn line }
     end
 
     # Removes a session's host-side dirs: agent state, session files.
@@ -1199,13 +1268,14 @@ module Shotgun
     # One usage line, shared by --help and every usage error, so the two can
     # never drift apart.
     LAUNCH_FLAGS = "[--yolo|--headless] [--egress] [--git] [--profile <name>] [--agent <name>] [--session-id <id>] " \
-                   "[--events <path>] [--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>]"
+                   "[--events <path>] [--allow-profiles <p,…>] [--memory <size>] [--cpus <n>] [--pids-limit <n>] " \
+                   "[--backend <name>] [--allow-backends <b,…>]"
     USAGE = "shotgun #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun detect <repo> [--paths] | " \
             "shotgun run #{LAUNCH_FLAGS} <repo> [--] [args…] | shotgun deliver [<repo>] [--clean] | " \
             "shotgun clean [<repo>|--everywhere|--session <id>] [--all] [--yes] [--dry-run] [--json] | " \
             "shotgun scaffold [--file <path>] | " \
             "shotgun signing create --name <n> --email <e> [--expires <when>] | shotgun signing status | shotgun signing remove [--yes] | " \
-            "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id> | shotgun skill"
+            "shotgun sessions [<repo>] [--json] | shotgun stop <id> | shotgun kill <id> | shotgun skill | shotgun backends"
 
     # skill: prints a SKILL.md teaching an agent to drive shotgun (Shotgun::SKILL).
     def self.skill(argv)
@@ -1230,9 +1300,12 @@ module Shotgun
       puts "  --session-id <id>         name the session (letters, digits, - and _; refused if taken)"
       puts "  --events <path>           append JSON lines about the session (launch, started, state, exit) to path"
       puts "  --allow-profiles <p,…>    refuse the launch unless its profile is one of these (#{Shotgun::PROFILES.join(", ")}); only restricts"
+      puts "  --allow-backends <b,…>    refuse the launch unless its backend is one of these (#{Shotgun::Backend.registry.keys.join(", ")}); only restricts"
+      puts "  --backend <name>          the sandbox backend (default: #{Shotgun::Backend::DEFAULT}; available: #{Shotgun::Backend.registry.keys.join(", ")}); the host's choice, never .pi-sandbox's"
       puts "  --memory/--cpus/--pids-limit <v>  the sandbox's resource limits (default: half the host's memory, 3/4 of its CPUs, 4096 pids; max lifts one)"
       puts "  sessions [<repo>] [--json]  list sessions and their state"
       puts "  stop|kill <id>            end a session started by any shotgun process"
+      puts "  backends                  list this host's sandbox backends and the guarantees each keeps"
       puts "  clean …                   remove ended sessions' leftovers: delivered volumes, records, egress and state leftovers (--everywhere: also image tags)"
       puts "  deliver --clean           remove the volumes of the sessions just delivered"
       puts "  exit status: the agent's own; 2 refused, 3 launch failed, 75 headless approval needed (--events tells them apart)"

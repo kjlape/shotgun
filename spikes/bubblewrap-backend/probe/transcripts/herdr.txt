@@ -1,0 +1,13 @@
+=== no-hint
+command: /home/kjlape/.local/worktrees/github.com/kjlape/shotgun/spike-bubblewrap-backend/spikes/bubblewrap-backend/probe/bwrap-argv.sh repo --net none -- /workspace/.spike-bin/pi 2>/dev/null
+{"fg_pgid":4115770,"foreground":[{"pid":4115770,"argv0":"bwrap","last_arg":"/workspace/.spike-bin/pi"}]}
+{"error":{"code":"agent_not_found","message":"agent target w1:p1 not found"},"id":"cli:agent:get"}
+=== hint
+command: HERDR_AGENT=pi /home/kjlape/.local/worktrees/github.com/kjlape/shotgun/spike-bubblewrap-backend/spikes/bubblewrap-backend/probe/bwrap-argv.sh repo --net none -- /workspace/.spike-bin/pi 2>/dev/null
+{"fg_pgid":4116822,"foreground":[{"pid":4116822,"argv0":"bwrap","last_arg":"/workspace/.spike-bin/pi"}]}
+{"agent":{"agent":"pi","agent_status":"idle","cwd":"/home/kjlape","focused":true,"foreground_cwd":"/home/kjlape","pane_id":"w2:p1","revision":1,"state_change_seq":1,"tab_id":"w2:t1","terminal_id":"term_661ebe5d7780a2","terminal_title":"kjlape@zion:~","terminal_title_stripped":"kjlape@zion:~","workspace_id":"w2"},"status":"idle"}
+{"agent":"pi","status":"idle"}
+=== no-hint-no-new-session
+command: /home/kjlape/.local/worktrees/github.com/kjlape/shotgun/spike-bubblewrap-backend/spikes/bubblewrap-backend/probe/bwrap-argv.sh repo --net none --no-new-session -- /workspace/.spike-bin/pi 2>/dev/null
+{"fg_pgid":4118706,"foreground":[{"pid":4118706,"argv0":"bwrap","last_arg":"/workspace/.spike-bin/pi"},{"pid":4118712,"argv0":"bwrap","last_arg":"/workspace/.spike-bin/pi"},{"pid":4118713,"argv0":"sleep","last_arg":"600"}]}
+{"error":{"code":"agent_not_found","message":"agent target w3:p1 not found"},"id":"cli:agent:get"}
