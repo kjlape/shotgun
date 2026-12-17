@@ -295,6 +295,34 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
     end
   end
 
+  # The agent commits on a side branch and switches back: deliver reads that
+  # branch through the same fetch and keeps it beside the review branch.
+  def test_deliver_keeps_a_branch_the_agent_switched_away_from
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home, repo = git_repo(tmp)
+      tip = IO.popen(["git", "-C", repo, "rev-parse", "HEAD"], &:read).strip
+      script = "git commit -q --allow-empty -m 'review work' && git switch -q -c experiment && " \
+               "git commit -q --allow-empty -m 'side one' && git commit -q --allow-empty -m 'side two' && git switch -q -"
+      record = launch(repo, home, script)
+      branch = "shotgun/#{record["id"]}"
+
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
+      assert_equal 0, status.exitstatus, out + err
+      assert_equal <<~OUT, out
+        → delivering agent work from 1 completed session:
+            #{branch}  1 commit  "review work"
+              also kept: #{branch}-experiment  (2 commits)
+          delivered 2 branches (1 extra recoverable) to #{repo}
+      OUT
+      log, = Open3.capture2("git", "-C", repo, "log", "--format=%s", "#{branch}..#{branch}-experiment")
+      assert_equal "side two\nside one\n", log
+      assert_equal tip, IO.popen(["git", "-C", repo, "rev-parse", "HEAD"], &:read).strip, "the user's branch is unmoved"
+      assert_empty IO.popen(["git", "-C", repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      assert_owned(repo)
+    end
+  end
+
   # A supervisor hands shotgun a linked worktree (its .git is a file pointing
   # into the main checkout's common dir). The session clones the worktree's
   # checked-out branch, not the main checkout's, and deliver lands the agent's
