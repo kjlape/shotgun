@@ -51,7 +51,7 @@ Each widening was closed by a probed fix. They are mandatory rules for a bwrap b
   2. **Process, network and keyring isolation.** No reach into the host network namespace (abstract unix sockets, loopback-only services), the host kernel keyring or host processes (Q1 S1, probes W1, W3, W4).
   3. **Signing key delivery.** The agent's signing key reaches the sandbox only as a transient, agent-owned, read-only copy, never as a host path (Q1 S1–S5).
 
-  [pitches/backend-seam.md](../../pitches/backend-seam.md) is updated to match.
+  [pitches/archive/backend-seam.md](../../pitches/backend-seam.md) is updated to match.
 
 ## Still open
 

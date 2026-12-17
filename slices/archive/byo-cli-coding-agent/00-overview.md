@@ -1,6 +1,6 @@
 ---
 status: completed
-pitch: pitches/byo-cli-coding-agent.md
+pitch: pitches/archive/byo-cli-coding-agent.md
 cycle_started: 2026-12-05
 cycle_completed: 2026-12-05
 audited: ~

@@ -2,7 +2,7 @@
 
 The user made these decisions on 2026-12-05. They bind every slice. If a slice seems to need something different, flag it and don't decide it.
 
-Evidence: [spikes/bubblewrap-backend/findings.md](../../spikes/bubblewrap-backend/findings.md), with detail in `findings-q1-seam.md` and `findings-probes.md`.
+Evidence: [spikes/bubblewrap-backend/findings.md](../../../spikes/bubblewrap-backend/findings.md), with detail in `findings-q1-seam.md` and `findings-probes.md`.
 
 ## Ordering
 - **D1.** The bubblewrap spike ran before slicing. The seam has to cover every Podman-specific step listed in the spike's Q1 table and in its "Every Podman-specific step bwrap had to replace" list.

@@ -9,7 +9,7 @@ slices: ~
 
 # Recover other session branches
 
-Depends on [recoverable-session-delivery](recoverable-session-delivery.md) having landed. It reuses that pitch's definition of a delivered session, its summary output and its cleanup warning.
+Depends on [recoverable-session-delivery](archive/recoverable-session-delivery.md) having landed (it did, 2026-10-23). It reuses that pitch's definition of a delivered session, its summary output and its cleanup warning.
 
 ## Problem
 

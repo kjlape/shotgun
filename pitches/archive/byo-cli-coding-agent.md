@@ -4,7 +4,7 @@ pitched: 2026-12-05
 started: 2026-12-05
 completed: 2026-12-05
 audited: ~
-slices: slices/byo-cli-coding-agent/
+slices: slices/archive/byo-cli-coding-agent/
 ---
 
 # Bring your own CLI coding agent

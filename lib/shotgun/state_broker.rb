@@ -4,7 +4,7 @@ require "socket"
 require "io/wait"
 require_relative "error"
 
-# The agent-state broker (pitches/herdr-state-broker.md): the one way a
+# The agent-state broker (pitches/archive/herdr-state-broker.md): the one way a
 # sandboxed agent can say what it is doing, and nothing else.
 #
 # The sandbox gets a per-session directory (Paths.state_dir, mounted

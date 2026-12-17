@@ -4,7 +4,7 @@ pitched: 2026-12-05
 started: 2026-12-05
 completed: 2026-12-05
 audited: ~
-slices: slices/backend-seam/
+slices: slices/archive/backend-seam/
 ---
 
 # Sandbox backend seam — pitch
