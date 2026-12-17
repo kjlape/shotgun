@@ -50,6 +50,7 @@ module Shotgun
             inspect) echo '[{"created":"2020-01-01T00:00:00Z","containers":{}}]'; exit 0 ;;
             rm) rm -f "$d/networks/$4" "$d/orphans/$4"; exit 0 ;;
           esac ;;
+        unshare) shift; exec "$@" ;;
         logs|rm) exit 0 ;;
         images) cat "$d/images" 2>/dev/null; exit 0 ;;
         secret)
@@ -96,7 +97,7 @@ module Shotgun
             20260928-080000-kkkk  just now
 
         undelivered — kept unless you run clean --all (discarding may lose uncommitted work and undelivered commits):
-            20260928-070000-uuuu  just now
+            20260928-070000-uuuu  just now  other branches: could not be read
 
         running — never removed:
             20260928-090000-rrrr  just now
@@ -106,6 +107,42 @@ module Shotgun
       assert_match(/\Ashotgun: nothing removed: no terminal to confirm deletion on \(pass --yes\)/, err)
       assert File.exist?(record_path("20260928-060000-gggg")), "nothing pruned"
       assert File.exist?(File.join(@shim, "volumes", volume("20260928-080000-kkkk"))), "nothing deleted"
+    end
+
+    # The undelivered row names the clone's other branches, read through
+    # ls-remote on the vetted upload-pack path: nothing lands in the host repo.
+    def test_undelivered_rows_name_other_branches_without_touching_the_host_repo
+      system("git", "-C", @repo, "init", "-q", "-b", "master", exception: true)
+      git(@repo, "commit", "-q", "--allow-empty", "-m", "host")
+      id = "20260928-070000-bbbb"
+      clone = make_clone(id)
+      before = host_state
+
+      out, err, status = clean(@repo, "--dry-run")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/^undelivered — kept unless you run clean --all.*\n    #{id}  just now  other branches: experiment$/, out)
+      out, err, status = clean(@repo, "--all", "--dry-run")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/^undelivered — removed by --all.*\n    #{id}  just now  other branches: experiment$/, out)
+      assert_equal before, host_state
+      assert File.directory?(clone)
+    end
+
+    def test_a_clone_with_a_commondir_redirect_says_the_branches_could_not_be_read
+      id = "20260928-070000-cccc"
+      clone = make_clone(id)
+      File.write(File.join(clone, ".git", "commondir"), File.join(@tmp, "elsewhere"))
+
+      out, err, status = clean(@repo, "--dry-run")
+      assert_equal 0, status.exitstatus, err
+      assert_match(/^    #{id}  just now  other branches: could not be read$/, out)
+    end
+
+    def test_rows_of_delivered_sessions_carry_no_branch_note
+      make_clone("20260928-070000-dddd", delivered: true)
+      out, err, status = clean(@repo, "--dry-run")
+      assert_equal 0, status.exitstatus, err
+      refute_match(/other branches/, out)
     end
 
     def test_no_sessions_prints_nothing_to_clean
@@ -454,6 +491,32 @@ module Shotgun
       Shotgun::Session.claim(@dir, rec, redraw: false)
       Shotgun::Lifecycle.write_exit(@dir, id, exit) if exit
       rec
+    end
+
+    # a real clone (HEAD on shotgun/<id>, `experiment` past the base,
+    # `master` at it) as the session's volume mountpoint
+    def make_clone(id, delivered: false)
+      clone = File.join(@tmp, "clone-#{id}")
+      system("git", "init", "-q", "-b", "master", clone, exception: true)
+      git(clone, "commit", "-q", "--allow-empty", "-m", "base")
+      base = `git -C #{Shellwords.escape(clone)} rev-parse HEAD`.strip
+      git(clone, "checkout", "-q", "-b", "shotgun/#{id}")
+      git(clone, "checkout", "-q", "-b", "experiment")
+      git(clone, "commit", "-q", "--allow-empty", "-m", "work")
+      git(clone, "checkout", "-q", "shotgun/#{id}")
+      rec = Shotgun::Session.new_record(@repo, id: id, base: base)
+      rec["delivered"] = delivered
+      File.write(File.join(@shim, "volumes", rec["volume"]), clone)
+      Shotgun::Session.claim(@dir, rec, redraw: false)
+      clone
+    end
+
+    def git(dir, *args)
+      system("git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C", dir, *args, exception: true)
+    end
+
+    def host_state
+      [`git -C #{Shellwords.escape(@repo)} count-objects -v`, `git -C #{Shellwords.escape(@repo)} for-each-ref`]
     end
 
     def record_path(id)
