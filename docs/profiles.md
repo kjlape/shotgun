@@ -274,8 +274,10 @@ approval](#overrides-and-approval)).
   verdict) and adds it to the branch's line: `3 commits, all signed by agent
   key`, `2 commits, 1 unsigned`, `4 commits, 1 unsigned, 1 not signed by
   agent key`, and so on. Unsigned commits are reported, never held back. If
-  the host can't verify signatures, delivery says `signatures not checked`
-  and still delivers.
+  the host can't verify signatures, delivery says `signatures not checked
+  (<reason>)`, for example `(ssh-keygen not found)` or `(timed out)`, records
+  the reason with the session, and still delivers. The check gives up after 60
+  seconds.
 
 **What the signature means.** A Verified badge invites more trust than it
 has earned:
