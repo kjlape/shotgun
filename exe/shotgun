@@ -786,7 +786,7 @@ module Shotgun
         width = Shotgun::Deliver.width(items)
         # yielded only once the review branch and every kept extra exist
         Shotgun::Deliver.create_branches(repo, items) do |item|
-          created += 1 + item.extras.size
+          created += (item.review? ? 1 : 0) + item.extras.size
           extra += item.extras.size
           # the branch already landed: a failed mark must not abort the
           # remaining sessions or pose as a failed delivery

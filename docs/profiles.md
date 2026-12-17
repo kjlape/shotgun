@@ -192,8 +192,9 @@ and never touches a running session. Delivery:
   kept. A session is marked delivered only once its `shotgun/<id>` and
   every such branch exist; a branch that lands stays, so a rerun picks up
   where it left off without duplicating anything. A session whose own
-  checked-out branch has no new commits but whose other branches do is not
-  delivered yet and is reported as a failure, keeping its storage.
+  checked-out branch has no new commits but whose other branches do gets no
+  `shotgun/<id>`: its row reads `no commits on the checked-out branch`,
+  followed by the extra branches it kept.
 - **creates branches only.** It never moves an existing branch (a
   `shotgun/<id>` or `shotgun/<id>-<name>` that already exists elsewhere is
   refused, not fast-forwarded, and its session stays pending), and never
@@ -216,7 +217,7 @@ and never touches a running session. Delivery:
   skipped and stays pending while the others still land; every failure and
   every held-back session is listed together and `shotgun deliver` exits 2.
 
-A session whose workspace is clean and that has no commits of its own is
+A session whose workspace is clean and that has no commits on any branch is
 marked delivered without a word, as is one whose volume is gone. Delivery
 makes no promise about history or files beyond what it checks, and it
 never recovers missing storage; it removes storage only with `--clean`, and
