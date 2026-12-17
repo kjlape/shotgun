@@ -1,6 +1,6 @@
 ---
-status: draft
-pitched: ~
+status: pitched
+pitched: 2026-12-17
 started: ~
 completed: ~
 audited: ~
@@ -9,7 +9,7 @@ slices: ~
 
 # Recover other session branches
 
-Depends on [recoverable-session-delivery](recoverable-session-delivery.md) having landed. It reuses that pitch's definition of a delivered session, its summary output and its cleanup warning.
+Depends on [recoverable-session-delivery](archive/recoverable-session-delivery.md) having landed (it did, 2026-10-23). It reuses that pitch's definition of a delivered session, its summary output and its cleanup warning.
 
 ## Problem
 
@@ -52,7 +52,7 @@ Delivery never changes my checked-out branch, never moves an existing branch, an
 
 ## Decisions
 
-Settled 2026-10-23; the pitch stays `draft` until it is stress-tested and moved to `pitched`.
+Settled 2026-10-23. Betted as written on 2026-12-17: the author chose to skip the stress test and move it to `pitched`.
 
 1. **Which branches.** Only those with commits not already on the review branch or the base; the summary counts the skipped ones.
 2. **Naming.** Flat sibling names, `shotgun/<id>-<name>`.
