@@ -194,7 +194,13 @@ and never touches a running session. Delivery:
   where it left off without duplicating anything. A session whose own
   checked-out branch has no new commits but whose other branches do gets no
   `shotgun/<id>`: its row reads `no commits on the checked-out branch`,
-  followed by the extra branches it kept.
+  followed by the extra branches it kept. If any of the clone's branches
+  can't be read (one broken branch ref is enough to make git refuse to
+  list them all), delivery reads only the checked-out commit, still creates
+  `shotgun/<id>` when it has new commits, and prints `other branches could
+  not be read; session left undelivered` under the session: the session
+  stays pending (so `shotgun clean` keeps warning about it and
+  `deliver --clean` keeps its storage) and `shotgun deliver` exits 2.
 - **creates branches only.** It never moves an existing branch (a
   `shotgun/<id>` or `shotgun/<id>-<name>` that already exists elsewhere is
   refused, not fast-forwarded, and its session stays pending), and never

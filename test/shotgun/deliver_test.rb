@@ -892,6 +892,76 @@ class Shotgun::DeliverTest < Minitest::Test
     refute Shotgun::Deliver.delivered_record(plain_item).key?("signatures")
   end
 
+  # --- a clone with a broken branch ref ---------------------------------------
+
+  # One unreadable branch ref makes upload-pack refuse the all-branches fetch
+  # ("not our ref 0000…"); HEAD alone still reads, so the review branch lands
+  # and the item says its other branches weren't read.
+  def test_a_broken_branch_ref_falls_back_to_a_head_only_fetch
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 1)
+    File.write(File.join(s[:clone], ".git", "refs", "heads", "bad"), "zzzz\n")
+    calls = []
+    real = Open3.method(:capture3)
+    items = nil
+    Open3.stub(:capture3, ->(*args, **kw) { calls << args; real.call(*args, **kw) }) do
+      items, empty = prepare([s[:record]])
+      assert_empty empty
+    end
+    fetches = calls.select { |c| c.include?("fetch") }
+    ns = "refs/shotgun-deliver/#{id}-#{Process.pid}"
+    assert_equal 2, fetches.size
+    assert_equal [File.join(s[:clone], ".git"), "+HEAD:#{ns}/HEAD"], fetches.last.last(2)
+    assert_equal "git upload-pack --strict", fetches.last[fetches.last.index("--upload-pack") + 1]
+    assert_includes fetches.last, "transfer.fsckObjects=true"
+
+    item = items.first
+    assert item.branches_unread
+    assert_equal rev(s[:clone], "HEAD"), item.sha
+    assert_equal [], item.extras
+    assert_equal 0, item.skipped
+    assert_equal [["shotgun/#{id}", item.sha]], item.targets
+    assert_equal "      other branches could not be read; session left undelivered", Shotgun::Deliver.unread_line(item)
+
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert_equal rev(s[:clone], "HEAD"), ref(@host, "refs/heads/shotgun/#{id}")
+    assert_empty tmp_namespaces
+
+    # a retry finds the review branch already there at the same SHA: landed again
+    items, = prepare([s[:record]])
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert items.first.branches_unread
+    assert_empty tmp_namespaces
+  end
+
+  def test_a_broken_branch_ref_with_nothing_on_head_is_an_item_that_lands_nothing
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    branch_with(s[:clone], "experiment", commits: 1)
+    File.write(File.join(s[:clone], ".git", "refs", "heads", "bad"), "zzzz\n")
+
+    items, empty = prepare([s[:record]])
+    assert_empty empty, "unread branches may hold work: never taken for an empty session"
+    item = items.first
+    refute item.review?
+    assert item.branches_unread
+    assert_equal [], item.targets
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert_empty shotgun_branches
+    assert_empty tmp_namespaces
+  end
+
+  def test_unread_line_is_nil_when_every_branch_was_read
+    assert_nil Shotgun::Deliver.unread_line(Shotgun::Deliver::Item.new(record: { "id" => "x" }))
+  end
+
   private
 
   # A clone of the host on shotgun/<id> at base with `commits` agent commits,

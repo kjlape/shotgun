@@ -172,7 +172,11 @@ Deliver.prepare          phase 1, no branches:
                          (never fetched, never marked delivered); the clean
                          ones go on
   per session            one fetch: clone HEAD and refs/heads/* into the
-                         namespace refs/shotgun-deliver/<id>-<pid>/{HEAD,heads/*},
+                         namespace refs/shotgun-deliver/<id>-<pid>/{HEAD,heads/*}
+                         (if it fails, e.g. one broken branch ref, HEAD
+                         alone the same way → Item#branches_unread: no
+                         extras, never empty, never marked delivered; the
+                         CLI prints Deliver.unread_line and exits 2),
                          count base..HEAD (gone → empty), Deliver.extras:
                          other branches with commits not reachable from
                          HEAD or base → Item#extras as shotgun/<id>-<name>
