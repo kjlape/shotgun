@@ -11,7 +11,13 @@ class Shotgun::ComposeLaunchTest < Minitest::Test
   end
 
   def base_args
-    Shotgun::Launch.podman_args(launch)
+    Shotgun::Launch.podman_args(launch, hardening: [])
+  end
+
+  # the nested engine's newuidmap/newgidmap are setuid: either flag breaks
+  # every nested podman call ("cannot set up namespace")
+  def test_never_carries_the_flags_that_break_nested_newuidmap
+    refute_match(/cap-drop|no-new-privileges/, Shotgun::ComposeLaunch.compose_args(launch).join(" "))
   end
 
   def test_includes_fuse_device_and_nested_docker_host

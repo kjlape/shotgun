@@ -65,8 +65,9 @@ class Shotgun::Paths
   # and herdr's config/state dirs, which hold its control sockets (a holder can
   # type into any host pane), the agent signing key's store
   # (.local/share/shotgun: the key is host-only, delivered by a transport,
-  # never mounted), and the agent-state channels (STATE_ROOT): a
-  # session sees only its own, through state_dir, never another's.
+  # never mounted), and the agent-state channels (STATE_ROOT) and session
+  # files (SESSION_FILES_ROOT): a session sees only its own, through
+  # state_dir and session_files, never another's.
   PROTECTED_DIRS = %w[
     .ssh .gnupg .aws .azure .kube .docker .password-store .netrc .git-credentials
     .config/gh .config/containers .local/share/keyrings
@@ -82,6 +83,10 @@ class Shotgun::Paths
   # state_dir hands one out. Under ~/.local/state, which no whitelist can
   # name anyway (it holds herdr's state), so protecting it narrows nothing.
   STATE_ROOT = File.join(".local", "state", "shotgun", "agent-state")
+  # Where a session's own small files live (session_files): its writable mask
+  # overlays (Mask) and filtered config copies (Harness), one directory per
+  # session id, protected and handed out like STATE_ROOT's.
+  SESSION_FILES_ROOT = File.join(".local", "state", "shotgun", "session-files")
   # what a state dir's name may be (Session ids, validated before this)
   STATE_ID = /\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/
 
@@ -89,10 +94,22 @@ class Shotgun::Paths
   #   path (nothing is created; the dry run and argv use this)
   # @raise [Shotgun::Error] on an id that could leave STATE_ROOT
   def self.state_dir_path(id)
-    raise Shotgun::Error, "agent state: bad session id #{id.inspect}" unless id.is_a?(String) && id.match?(STATE_ID)
-
-    File.join(home, STATE_ROOT, id)
+    session_dir_path(id, STATE_ROOT, "agent state")
   end
+
+  # @param id [String] the session id  @return [String] the dir its session
+  #   files live in (nothing is created; the dry run and argv use this)
+  # @raise [Shotgun::Error] on an id that could leave SESSION_FILES_ROOT
+  def self.session_files_path(id)
+    session_dir_path(id, SESSION_FILES_ROOT, "session files")
+  end
+
+  def self.session_dir_path(id, root, what)
+    raise Shotgun::Error, "#{what}: bad session id #{id.inspect}" unless id.is_a?(String) && id.match?(STATE_ID)
+
+    File.join(home, root, id)
+  end
+  private_class_method :session_dir_path
 
   # Creates and vets a session's agent-state dir, the one host path the
   # agent-state channel mounts into the sandbox (read-only). It is held to
@@ -105,31 +122,66 @@ class Shotgun::Paths
   # @param id [String]  @return [String] the dir
   # @raise [Shotgun::Error] when it can't be made or fails a check
   def self.state_dir(id, env: ENV)
-    dir = state_dir_path(id)
+    make_session_dir(state_dir_path(id), "agent state", env)
+  end
+
+  # Creates a session's files, the host files bound one by one into its
+  # sandbox: a writable mask overlay, a filtered config copy. Their dir is
+  # held to state_dir's rules (only this session's, no symlink on the way,
+  # fresh, 0700, owned); each file is new, 0600 (a copy may hold what the
+  # user's own config does; the sandbox user is the host user in every uid
+  # map, so it can read it) and sits directly in the dir.
+  # @param id [String]  @param files [Hash{String => String}] name → content
+  # @return [String] the dir
+  # @raise [Shotgun::Error] when they can't be made or fail a check; nothing
+  #   is left behind then
+  def self.session_files(id, files, env: ENV)
+    path = session_files_path(id)
+    files.each_key do |name|
+      raise Shotgun::Error, "session files: bad file name #{name.inspect}" unless name.match?(SESSION_FILE)
+    end
+    dir = make_session_dir(path, "session files", env)
+    begin
+      files.each do |name, content|
+        File.open(File.join(dir, name), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |f|
+          f.write(content)
+        end
+      end
+    rescue SystemCallError => e
+      FileUtils.rm_rf(dir)
+      raise Shotgun::Error, "session files: can't prepare #{dir}: #{e.message}"
+    end
+    dir
+  end
+  # a session file's name: no separators, no dot files
+  SESSION_FILE = /\A[a-z0-9][a-z0-9.-]*\z/
+
+  def self.make_session_dir(dir, what, env)
     root = File.dirname(dir)
     home = self.home
-    raise Shotgun::Error, "agent state: refusing #{root}: a symlink is on its path" unless resolve(root) == root
+    raise Shotgun::Error, "#{what}: refusing #{root}: a symlink is on its path" unless resolve(root) == root
 
     FileUtils.mkdir_p(root, mode: 0o700)
-    raise Shotgun::Error, "agent state: refusing #{root}: a symlink is on its path" unless File.realpath(root) == root
-    raise Shotgun::Error, "agent state: #{dir} is a symlink; remove it" if File.symlink?(dir)
+    raise Shotgun::Error, "#{what}: refusing #{root}: a symlink is on its path" unless File.realpath(root) == root
+    raise Shotgun::Error, "#{what}: #{dir} is a symlink; remove it" if File.symlink?(dir)
 
     FileUtils.rm_rf(dir)
     Dir.mkdir(dir, 0o700)
     stat = File.lstat(dir)
     unless stat.directory? && stat.owned? && File.realpath(dir) == dir
-      raise Shotgun::Error, "agent state: #{dir} must be a directory you own"
+      raise Shotgun::Error, "#{what}: #{dir} must be a directory you own"
     end
 
     reason = home_exposure(dir, home)
-    raise Shotgun::Error, "agent state: refusing #{dir}: it is #{reason}" if reason
-    refuse_herdr_socket(dir, env)
+    raise Shotgun::Error, "#{what}: refusing #{dir}: it is #{reason}" if reason
+    refuse_herdr_socket(dir, what, env)
     dir
   rescue SystemCallError => e
-    raise Shotgun::Error, "agent state: can't prepare #{dir}: #{e.message}"
+    raise Shotgun::Error, "#{what}: can't prepare #{dir}: #{e.message}"
   end
+  private_class_method :make_session_dir
 
-  def self.refuse_herdr_socket(dir, env)
+  def self.refuse_herdr_socket(dir, what, env)
     socket = env["HERDR_SOCKET_PATH"].to_s
     return if socket.empty?
 
@@ -137,7 +189,7 @@ class Shotgun::Paths
     return unless real == dir || inside?(real, dir) || inside?(dir, real)
 
     FileUtils.rm_rf(dir)
-    raise Shotgun::Error, "agent state: refusing #{dir}: herdr's control socket (#{socket}) would reach the sandbox"
+    raise Shotgun::Error, "#{what}: refusing #{dir}: herdr's control socket (#{socket}) would reach the sandbox"
   end
   private_class_method :refuse_herdr_socket
 

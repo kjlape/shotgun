@@ -34,3 +34,7 @@ This is defence in depth, not a host escape. Under rootless podman with `--usern
 
 - Whether `--cap-drop=all` with `no-new-privileges` breaks anything the agents run in `repo`/`gui`. Codex's bubblewrap and Claude Code's own sandbox create unprivileged user namespaces, and that should still work. This was not tested. The integration suite (`state_broker_integration_test.rb`, the gui tests) is the check.
 - The image tested was built 2026-12-05. A rebuild could pull a different set of setuid binaries from Alpine.
+
+## Decision
+
+Fixed on `cycle/sandbox-bug-fixes` (2a0cb9e): the image keeps setuid only on `newuidmap`/`newgidmap`, and `repo`/`gui` launch with `--cap-drop=all` and `no-new-privileges`. `compose`/`gui-compose` can't have those flags. Skipped: the optional image-contract probe; a scaffolded image run under compose still carries its own setuid programs. Verified on the merged branch with a rebuilt default image: 994 unit runs and every integration file green, except three `run_integration_test.rb` tests (HUP, TERM, parallel sessions), not run because they remove other sessions' sandboxes.

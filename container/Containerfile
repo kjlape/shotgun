@@ -59,6 +59,12 @@ RUN echo "dev:1:65534" > /etc/subuid \
  && mkdir -p /run/user/dev/containers/run/networks /run/user/dev/podman \
  && chown -R dev:dev /run/user/dev \
  && chmod 700 /run/user/dev
+# No setuid/setgid binary but the two the nested engine needs: every other one
+# (the shadow tools, fusermount3; vfs storage mounts nothing through fuse) only
+# gives dev a way to act as container root. Root's password is locked too.
+# Keep this after the last package install.
+RUN find / -xdev -type f -perm /6000 ! -name newuidmap ! -name newgidmap -exec chmod ug-s {} + \
+ && passwd -l root
 # podman's rootless netns remounts /run and only carries XDG_RUNTIME_DIR across;
 # unset, netavark can't see the runroot (ipam.db / aardvark-dns dir ENOENT)
 ENV XDG_RUNTIME_DIR=/run/user/dev
@@ -69,6 +75,7 @@ RUN mkdir -p /home/dev/.config/containers
 COPY storage.conf containers.conf /home/dev/.config/containers/
 RUN chown -R dev:dev /home/dev/.config
 COPY entrypoint.sh /usr/local/bin/shotgun-entrypoint
+COPY healthchecks.sh /usr/local/bin/shotgun-healthchecks
 # the egress allowlist proxy (lib/shotgun/egress.rb): shotgun runs it with
 # this image's node in its own container, beside the sandbox, never in it
 COPY egress-proxy.mjs /usr/local/lib/shotgun/egress-proxy.mjs

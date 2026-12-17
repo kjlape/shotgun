@@ -29,6 +29,33 @@ class Shotgun::PlanTest < Minitest::Test
     end
   end
 
+  # repo and gui run nothing setuid, so the sandbox gets no capability and no
+  # way to gain one, whatever the agent; compose and gui-compose need setuid
+  # newuidmap for the nested engine and must never get either flag.
+  def test_privilege_hardening_per_profile_and_agent
+    hardened = ->(plan) do
+      flags = plan.argv[0...plan.argv.index(Shotgun::Launch::DEFAULT_IMAGE)]
+      [flags.include?("--cap-drop=all"), flags.each_cons(2).include?(["--security-opt", "no-new-privileges"])]
+    end
+    with_env("WAYLAND_DISPLAY" => "wayland-0", "XDG_RUNTIME_DIR" => "/run/user/1000") do
+      Shotgun::Agent::BUILTIN.each_key do |agent|
+        {"plain-repo" => true, "gui-repo" => true, "compose-repo" => false, "gui-compose-repo" => false}.each do |fixture, on|
+          plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [], agent: agent)
+          assert_equal [on, on], hardened.(plan), "#{fixture} --agent #{agent}"
+          refute_match(/cap-drop|no-new-priv/, plan.argv.join(" "), fixture) unless on
+        end
+      end
+      # a compose repo narrowed to repo is the repo profile, and so is git mode
+      assert_equal [true, true], hardened.(Shotgun::Plan.for(File.join(FIXTURES, "compose-repo"), [], profile_flag: "repo"))
+    end
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      with_env("HOME" => File.join(tmp, "home")) do
+        assert_equal [true, true], hardened.(Shotgun::Plan.for(git_fixture(tmp), [], git_flag: true))
+      end
+    end
+  end
+
   def test_repo_argv_shape
     plan = Shotgun::Plan.for(File.join(FIXTURES, "plain-repo"), ["echo", "hi"])
     assert_equal "podman", plan.argv.first

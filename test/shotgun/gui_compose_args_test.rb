@@ -40,6 +40,21 @@ class Shotgun::GuiComposeArgsTest < Minitest::Test
     assert_equal ["XDG_RUNTIME_DIR=/run/user/dev"], envs.grep(/\AXDG_RUNTIME_DIR=/)
   end
 
+  # gui carries them; its extras must not bring them along (nested newuidmap)
+  def test_never_carries_the_flags_that_break_nested_newuidmap
+    refute_match(/cap-drop|no-new-privileges/, Shotgun::ComposeLaunch.gui_compose_args(launch).join(" "))
+    assert_equal ["seccomp=unconfined", "unmask=all"],
+                 Shotgun::ComposeLaunch.gui_compose_args(launch).each_cons(2).filter_map { |f, v| v if f == "--security-opt" }
+  end
+
+  # the gui extras land whole, in order, right before the image
+  def test_gui_extras_follow_the_compose_argv
+    args = Shotgun::ComposeLaunch.gui_compose_args(launch)
+    compose = Shotgun::ComposeLaunch.compose_args(launch.repo_launch)
+    at = compose.index(launch.repo_launch.image)
+    assert_equal compose.dup.insert(at, *Shotgun::GUILaunch.extras(launch)), args
+  end
+
   def test_command_tail_preserved
     args = Shotgun::ComposeLaunch.gui_compose_args(launch)
     assert_equal ["echo", "hi"], args[-2..]

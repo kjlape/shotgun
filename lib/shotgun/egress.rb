@@ -1,6 +1,7 @@
 require "ipaddr"
 require "json"
 require "open3"
+require "resolv"
 require "securerandom"
 require "time"
 require_relative "error"
@@ -133,15 +134,25 @@ class Shotgun::Egress
     Config.new(policy: policy, allow: allow.map { |h| host!(h) }.uniq, defaults: defaults)
   end
 
-  # Normalizes and checks one allowlist entry: an exact name, an IPv4
-  # literal, or "*.<name>" with at least two labels after the star (so
-  # "*.com" can't stand in for open egress). Ports, schemes and paths are
-  # refused rather than ignored: the proxy only ever allows 443 and 80.
-  # @param raw [String]  @return [String] lowercased, without a trailing dot
+  # Normalizes and checks one allowlist entry: an exact name, an IPv4 or
+  # IPv6 literal (which also lets allowed names resolve to it when it is a
+  # private address; the proxy refuses them otherwise), or "*.<name>" with at
+  # least two labels after the star (so "*.com" can't stand in for open
+  # egress). Ports, schemes and paths are refused rather than ignored: the
+  # proxy only ever allows 443 and 80.
+  # @param raw [String]  @return [String] lowercased, without a trailing dot;
+  #   an IPv6 literal in its one canonical spelling
   # @raise [Shotgun::Error]
   def self.host!(raw)
     host = raw.strip.downcase.chomp(".")
     bad = ->(why) { raise Shotgun::Error, ".pi-sandbox: egress.allow: #{raw.inspect} #{why}" }
+    if host.match?(Resolv::IPv6::Regex_8Hex) || host.match?(Resolv::IPv6::Regex_CompressedHex)
+      begin
+        return IPAddr.new(host).to_s
+      rescue IPAddr::Error # the regexes let too many groups through
+        bad.call("is not an IP address")
+      end
+    end
     bad.call("has a port; ports are fixed to 443 and 80") if host.match?(/:\d+\z/) && !host.include?("::")
     bad.call("is not a host name (use api.example.com or *.example.com)") unless host.match?(HOST_RE)
     if host.start_with?("*.") && host.count(".") < 2
@@ -283,11 +294,23 @@ class Shotgun::Egress
     ok ? refused_lines(log) : []
   end
 
+  # One line per refused host:port, with what would let it through. A name
+  # that resolved to a private address is on the list already: what's missing
+  # is the address, which the proxy's reason names.
   # @param log [String] the proxy's output  @return [Array<String>]
   def self.refused_lines(log)
     counts = Hash.new(0)
-    log.each_line { |line| counts[Regexp.last_match(1)] += 1 if line =~ /\Adeny (\S+)/ }
-    counts.map { |what, n| "shotgun: egress refused #{what}#{" (#{n}x)" if n > 1} — add it to .pi-sandbox [egress] allow if it is needed" }
+    log.each_line do |line|
+      next unless line =~ /\Adeny (\S+)(?: \(resolves to a private address: .*; (to allow it, .*)\)$)?/
+
+      counts[Regexp.last_match.captures] += 1
+    end
+    counts.map do |(what, opt_in), n|
+      refused = "shotgun: egress refused #{what}#{" (#{n}x)" if n > 1}"
+      next "#{refused}: it resolves to a private address; #{opt_in}" if opt_in
+
+      "#{refused} — add it to .pi-sandbox [egress] allow if it is needed"
+    end
   end
 
   # Removes egress networks (and their proxies) a killed launch left: older

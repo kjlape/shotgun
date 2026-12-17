@@ -31,6 +31,30 @@ class Shotgun::RunIntegrationTest < Minitest::Test
     end
   end
 
+  # no capability, none to gain: a setuid-root program gives dev nothing
+  def test_repo_profile_has_no_privileges_to_gain
+    Dir.mktmpdir do |dir|
+      sandbox_repo(dir)
+      script = "grep -E '^(NoNewPrivs|Cap(Prm|Eff|Bnd|Amb)):' /proc/self/status; " \
+               "unshare -Ur id -u; bwrap --ro-bind / / --dev /dev --unshare-all echo bwrap-ok"
+      out, err, status = Open3.capture3(exe, "run", dir, "--", "sh", "-c", script)
+      assert_equal 0, status.exitstatus, out + err
+      assert_match(/^NoNewPrivs:\s+1$/, out)
+      assert_equal 4, out.scan(/^Cap\w+:\s+0+$/).size, out
+      # unprivileged user namespaces, which the agents' own sandboxes use
+      assert_match(/^0$/, out)
+      assert_match(/^bwrap-ok$/, out)
+    end
+  end
+
+  # the nested engine's id-mapping tools, and nothing else
+  def test_image_has_no_other_setuid_program
+    out, err, status = Open3.capture3("podman", "run", "--rm", "--user", "0", "--entrypoint", "find",
+                                      Shotgun::Launch::DEFAULT_IMAGE, "/", "-xdev", "-type", "f", "-perm", "/6000")
+    assert_equal 0, status.exitstatus, err
+    assert_equal %w[/usr/bin/newgidmap /usr/bin/newuidmap], out.split.sort
+  end
+
   def test_image_ships_the_agent_as_its_default_command
     out, err, status = Open3.capture3("podman", "image", "inspect", "--format", "{{json .Config.Cmd}}", Shotgun::Launch::DEFAULT_IMAGE)
     assert_equal 0, status.exitstatus, err

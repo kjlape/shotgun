@@ -9,7 +9,15 @@ class Shotgun::GUILaunch
   # gui-compose keeps its runroot and netns state there.
   SANDBOX_RUNTIME_DIR = "/run/user/dev"
 
-  # Adds to the base argv:
+  # The base argv (Launch.podman_args, hardening included) plus the extras.
+  # @param launch [GUILaunch]  @return [Array<String>]
+  # @raise [Shotgun::Error] when no Wayland socket is named
+  def self.gui_args(launch)
+    base = Shotgun::Launch.podman_args(launch.repo_launch)
+    base.insert(base.index(launch.repo_launch.image || Shotgun::Launch::DEFAULT_IMAGE), *extras(launch))
+  end
+
+  # What gui adds, as flag, value pairs:
   #   -e WAYLAND_DISPLAY=<name> -e XDG_RUNTIME_DIR=SANDBOX_RUNTIME_DIR
   #   -v <host socket>:SANDBOX_RUNTIME_DIR/<name>
   #   The host socket is $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, or $WAYLAND_DISPLAY
@@ -18,7 +26,8 @@ class Shotgun::GUILaunch
   # The Wayland socket is a documented hole (input/clipboard/surfaces);
   # the guarantee stays "cannot see other repos." Do not attempt brokered isolation.
   # @param launch [GUILaunch]  @return [Array<String>]
-  def self.gui_args(launch)
+  # @raise [Shotgun::Error] when no Wayland socket is named
+  def self.extras(launch)
     wayland = launch.wayland_display || ENV["WAYLAND_DISPLAY"] or
       raise Shotgun::Error, "gui profile: WAYLAND_DISPLAY is not set"
     socket =
@@ -31,17 +40,12 @@ class Shotgun::GUILaunch
       end
     name = File.basename(socket)
 
-    base = Shotgun::Launch.podman_args(launch.repo_launch)
-    image = launch.repo_launch.image || Shotgun::Launch::DEFAULT_IMAGE
-    at = base.index(image)
-
     extra = [
       "-e", "WAYLAND_DISPLAY=#{name}",
       "-e", "XDG_RUNTIME_DIR=#{SANDBOX_RUNTIME_DIR}",
       "-v", "#{socket}:#{File.join(SANDBOX_RUNTIME_DIR, name)}"
     ]
     extra += ["-v", "/tmp/.X11-unix:/tmp/.X11-unix:ro"] if launch.allow_x11
-
-    base.insert(at, *extra)
+    extra
   end
 end

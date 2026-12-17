@@ -25,6 +25,14 @@ class Shotgun::SandboxTest < Minitest::Test
     ], binds
   end
 
+  def test_a_forwarded_file_in_the_sessions_own_dir_is_a_session_file
+    binds = Shotgun::Sandbox.binds(mounts: [], git_mount: nil, guards: [], git: false, session_files: "/s/files/x",
+                                   forward: [["/s/files/x/claude-settings.json", "/home/dev/.claude/settings.json", "ro,z"],
+                                             ["/h/.claude/skills/y", "/home/dev/.claude/skills/y", "ro"]])
+    assert_equal %i[session_file forward], binds.map(&:origin)
+    assert_equal %i[ro ro], binds.map(&:mode)
+  end
+
   def test_git_mode_makes_the_common_dir_read_only
     binds = Shotgun::Sandbox.binds(mounts: [], git_mount: ["/main/.git", "/main/.git"], guards: [], forward: [],
                                    git: true)

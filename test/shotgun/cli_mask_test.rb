@@ -28,6 +28,31 @@ module Shotgun
       end
     end
 
+    # in every profile and under /host in git mode: a writable file of the
+    # session's own, never the repo's and never the shared read-only one
+    def test_claude_local_settings_get_a_session_overlay
+      {"repo" => [], "compose" => [], "git" => ["--git"]}.each do |mode, flags|
+        Dir.mktmpdir do |tmp|
+          tmp = File.realpath(tmp)
+          repo = File.join(tmp, "repo")
+          home = File.join(tmp, "home")
+          FileUtils.mkdir_p(File.join(repo, ".claude"))
+          system("git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "init", "-q", repo, exception: true)
+          system("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i", exception: true)
+          File.write(File.join(repo, ".claude", "settings.local.json"), %({"env":{"LEAK_CANARY":"x"}}))
+          File.write(File.join(repo, "compose.yml"), "services: {}\n") if mode == "compose"
+          out, err, status = Open3.capture3(env(home), exe, "--yolo", *flags, "--session-id", "m-1", repo, "--", "true")
+          assert_equal 0, status.exitstatus, err
+          assert_includes out.lines(chomp: true), "masked (as {}, writable, this session only): .claude/settings.local.json"
+          root = mode == "git" ? "/host" : "/workspace"
+          dir = Regexp.escape("#{home}/.local/state/shotgun/session-files/m-1")
+          assert_match(%r{ -v #{dir}/mask-[0-9a-f]{16}\.json:#{root}/\.claude/settings\.local\.json:z }, err)
+          refute File.exist?(File.join(home, ".local")), "a dry run creates no session files"
+          refute File.exist?(File.join(home, ".cache")), "the shared empty file isn't needed"
+        end
+      end
+    end
+
     def test_dry_run_names_a_symlink_out_of_the_repo
       Dir.mktmpdir do |tmp|
         tmp = File.realpath(tmp)

@@ -33,7 +33,10 @@ module Shotgun::Sandbox
   # origin: why it is there — :whitelist (.pi-sandbox paths under ~),
   #   :git_common_dir (a linked worktree's common git dir), :git_guard (the
   #   pinned .git and its read-only hooks/config), :forward (the agent's
-  #   vetted read-only config, Harness)
+  #   vetted read-only config, Harness), :session_file (a read-only copy
+  #   Shotgun wrote for this session alone, Paths.session_files: the
+  #   filtered Claude Code settings; the backend may relabel it, nothing
+  #   else uses it)
   Bind = Struct.new(:host, :at, :mode, :origin, keyword_init: true)
 
   # repo: the host repo, expanded
@@ -50,8 +53,9 @@ module Shotgun::Sandbox
   #   (at LAYOUT[:home]/.pi); the backend names its storage
   # binds: [Bind], in mount order
   # masks: [Mask::Entry] secret files/dirs covered with empty read-only
-  #   overlays under the repo's mount point; mask_source: the empty host file
-  #   a file mask binds, nil when no file is masked
+  #   overlays under the repo's mount point, or (Entry#writable) with the
+  #   session's own writable file at Entry#source; mask_source: the empty
+  #   host file a read-only file mask binds, nil when none is
   # egress: the Egress::Policy (enabled: only the allowlist is reachable)
   # agent: the Agent::Spec (its session-only home and env)
   # state_dir: the host's agent-state dir, read-only at LAYOUT[:state]; nil
@@ -71,7 +75,8 @@ module Shotgun::Sandbox
                     keyword_init: true)
 
   # Maps Plan's existing mount shapes to Binds, in today's mount order:
-  # whitelist, git common dir, guards, forward.
+  # whitelist, git common dir, guards, forward (a forwarded file Shotgun
+  # wrote under the session's own files dir is a :session_file).
   # @param mounts [Array<Array(String, String)>] Paths.mounts' [host, at]
   #   pairs (writable)
   # @param git_mount [Array(String, String), nil] GitDir.mount's [host, at]
@@ -81,13 +86,18 @@ module Shotgun::Sandbox
   #   "ro"]
   # @param git [Boolean] git mode: the common dir is then read-only, as the
   #   whole host repo is
+  # @param session_files [String, nil] the session's own files dir
+  #   (Paths.session_files_path)
   # @return [Array<Bind>]
-  def self.binds(mounts:, git_mount:, guards:, forward:, git:)
+  def self.binds(mounts:, git_mount:, guards:, forward:, git:, session_files: nil)
     [
       *mounts.map { |host, at| Bind.new(host: host, at: at, mode: :rw, origin: :whitelist) },
       *([Bind.new(host: git_mount[0], at: git_mount[1], mode: git ? :ro : :rw, origin: :git_common_dir)] if git_mount),
       *guards.map { |host, at, opts| Bind.new(host: host, at: at, mode: opts.to_sym, origin: :git_guard) },
-      *forward.map { |host, at, _opts| Bind.new(host: host, at: at, mode: :ro, origin: :forward) }
+      *forward.map do |host, at, _opts|
+        own = session_files && File.dirname(host) == session_files
+        Bind.new(host: host, at: at, mode: :ro, origin: own ? :session_file : :forward)
+      end
     ]
   end
 end

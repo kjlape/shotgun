@@ -48,6 +48,8 @@ class Shotgun::ImagesRecipeFixtureTest < Minitest::Test
   def test_the_rails_app_recipe_embeds_the_default_image_s_companion_files
     written = recipe.scan(/echo '([A-Za-z0-9+\/=]+)' \| base64 -d > (\S+)/).to_h { |(blob, path)| [path, blob.unpack1("m")] }
     assert_equal File.read(File.join(CONTAINER, "entrypoint.sh")).b, written.fetch(Shotgun::Images::ENTRYPOINT).b
+    assert_equal File.read(File.join(CONTAINER, "healthchecks.sh")).b,
+                 written.fetch("/usr/local/bin/shotgun-healthchecks").b
     assert_equal File.read(File.join(CONTAINER, "storage.conf")).b,
                  written.fetch("/home/dev/.config/containers/storage.conf").b
     assert_equal File.read(File.join(CONTAINER, "containers.conf")).b,

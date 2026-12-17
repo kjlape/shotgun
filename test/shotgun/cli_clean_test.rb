@@ -359,7 +359,8 @@ module Shotgun
       rec = Shotgun::Session.workspace_record(other, id: "20260928-010000-oooo")
       Shotgun::Session.claim(Shotgun::Session.dir(other, home: @home), rec)
       orphan = File.join(@home, Shotgun::Paths::STATE_ROOT, "20260101-000000-zzzz")
-      FileUtils.mkdir_p(orphan)
+      orphan_files = File.join(@home, Shotgun::Paths::SESSION_FILES_ROOT, "20260101-000000-zzzz")
+      FileUtils.mkdir_p([orphan, orphan_files])
       index = File.join(Shotgun::Session.root(@home), Shotgun::Session::INDEX)
       FileUtils.mkdir_p(index)
       File.symlink("../shotgun-gone-000000/ghost.json", File.join(index, "ghost"))
@@ -388,6 +389,7 @@ module Shotgun
       planned = report["actions"].map { |a| [a["kind"], a["target"], a["reason"]] }
       assert_includes planned, ["record", File.join(Shotgun::Session.dir(other, home: @home), "20260928-010000-oooo.json"), "ended"]
       assert_includes planned, ["state_dir", orphan, "orphan"]
+      assert_includes planned, ["session_files", orphan_files, "orphan"]
       assert_includes planned, ["index", File.join(index, "ghost"), "dangling"]
       assert_includes planned, ["egress", "shotgun-egress-deadbeef", "orphan"]
       assert_includes planned, ["signing_secret", "shotgun-signing-20260101-000000-yyyy", "orphan"]

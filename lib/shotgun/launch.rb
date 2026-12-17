@@ -35,8 +35,17 @@ class Shotgun::Launch
   # user onto it so repo files keep their ownership
   AGENT_UID = 65535
   KEEP_ID = "--userns=keep-id:uid=#{AGENT_UID},gid=#{AGENT_UID}"
+  # No capability in the sandbox, and no way to gain one: without these, a
+  # setuid-root binary in the image (a repo's own image may ship any) runs as
+  # container root with podman's default bounding set. dev holds no
+  # capability either way, and unprivileged user namespaces (bubblewrap,
+  # Codex's and Claude Code's own sandboxes) need none, so nothing is lost.
+  # Only the profiles without a nested engine can have them: that engine's
+  # rootless setup runs setuid newuidmap/newgidmap (see ComposeLaunch).
+  HARDENING = ["--cap-drop=all", "--security-opt", "no-new-privileges"].freeze
 
   # PodmanArgs emits: podman run --rm -i [-t] --userns=keep-id:uid=65535,gid=65535
+  #   --cap-drop=all --security-opt no-new-privileges
   #   -v <repo_dir>:/workspace:z -v <state_volume>:/home/dev/.pi
   #   [-v <host>:<container>:<options> per extra mount] -w /workspace <image> <command>.
   #   Exactly these mounts — never $HOME, never a socket. The repo gets the
@@ -69,14 +78,16 @@ class Shotgun::Launch
   #   agent's own: every profile's sandbox gets them. They name where the
   #   transport mounts the key, never the key itself.
   # @param launch [RepoLaunch]
+  # @param hardening [Array<String>] on unless the caller drops it, which
+  #   only ComposeLaunch does (with [])
   # @return [Array<String>]
-  def self.podman_args(launch)
+  def self.podman_args(launch, hardening: HARDENING)
     image = launch.image || DEFAULT_IMAGE
     repo = File.expand_path(launch.repo_dir)
     flags = ["--rm", "-i"]
     flags << "-t" if interactive?
     args = [
-      "podman", "run", *flags, KEEP_ID,
+      "podman", "run", *flags, KEEP_ID, *hardening,
       *workspace_args(repo, launch),
       *(launch.labels || {}).flat_map { |k, v| ["--label", "#{k}=#{v}"] },
       "-v", "#{launch.state_volume}:/home/dev/.pi",

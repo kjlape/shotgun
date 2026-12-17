@@ -27,6 +27,9 @@ require_relative "error"
 # state: the agent-state channel is on (StateBroker): argv mounts the
 #   session's state dir, which the CLI creates right before launch
 # limits: the Limits::Set the container runs under
+# session_files: {name => content} of the session's own files argv mounts
+#   (writable mask overlays, filtered config copies), which the CLI creates
+#   right before launch (Paths.session_files)
 # signing: the Signing::Key handed to the session; nil without signing = true
 # allowed_profiles: --allow-profiles' set (Profile.allowed), nil when the
 #   caller gave none; the resolved profile is in it (Plan.for refuses
@@ -41,7 +44,7 @@ require_relative "error"
 Plan = Struct.new(:profile, :argv, :summary, :request, :record, :session, :image, :containerfile,
                   :repo_dir, :profile_change, :egress, :agent, :masked, :mounts, :session_id_given,
                   :state, :allowed_profiles, :limits, :signing, :detected_profile, :profile_source, :git_source,
-                  :backend, keyword_init: true)
+                  :session_files, :backend, keyword_init: true)
 
 class Shotgun::Plan
   # Runs: Scan.repo_facts → Paths.validate_repo → GitTopology.verify! → Profile.detect → Override.load → Override.resolve
@@ -86,6 +89,10 @@ class Shotgun::Plan
   # approval request: masking narrows, exposing a secret is a grant. The empty file
   # they bind is created and vetted here (Paths.mask_source), like
   # GitDir.guards creates missing hooks dirs, so a dry run shows real argv.
+  # The session's own files (a writable overlay over Claude Code's local
+  # settings, the filtered copy of the host's) are only named here, under
+  # Paths.session_files_path(id): their content rides on the Plan, so what
+  # the summary says of it is what the CLI writes after the claim.
   # Ended, undelivered session records add a notice right after the profile
   # line, whether or not git = true is still set: records from earlier git
   # sessions still hold work.
@@ -223,7 +230,9 @@ class Shotgun::Plan
     # a supervisor's narrowing is this launch's, not the repo's new baseline
     profile_change = nil if profile_flag && profile_change && !profile_change.wider?
     mounts, skipped = Shotgun::Paths.mounts(raw_paths, extra_paths)
-    forward = Shotgun::Harness.forwarding(spec.name)
+    files_dir = Shotgun::Paths.session_files_path(id)
+    forward = Shotgun::Harness.forwarding(spec.name, session_dir: files_dir)
+    session_files = forward.files.merge(Shotgun::Mask.place_overlays(masks.masked, files_dir))
     agent_command = Shotgun::Agent.command(spec, args, state: state,
                                                        default_image: override.image.nil? && containerfile.nil?)
     if git
@@ -252,14 +261,14 @@ class Shotgun::Plan
     # before any build happens
     built_image = containerfile && Shotgun::Images.repo_image(abs)
 
-    mask_source = Shotgun::Paths.mask_source if masks.masked.any? { |entry| !entry.dir }
+    mask_source = Shotgun::Paths.mask_source if masks.masked.any? { |entry| !entry.dir && !entry.writable }
 
     sandbox = Shotgun::Sandbox::Spec.new(
       session_id: id,
       workspace: Shotgun::Sandbox::Workspace.new(repo: abs, git: !session.nil?, handle: session&.fetch("volume")),
       agent_state_repo: abs,
       binds: Shotgun::Sandbox.binds(mounts: mounts, git_mount: git_mount, guards: git_guards,
-                                    forward: forward.mounts, git: !session.nil?),
+                                    forward: forward.mounts, git: !session.nil?, session_files: files_dir),
       masks: masks.masked,
       mask_source: mask_source,
       egress: policy,
@@ -327,7 +336,7 @@ class Shotgun::Plan
              mounts: backend.mounts_report(sandbox, argv),
              session_id_given: !session_id.nil?, state: state, allowed_profiles: allow_profiles, limits: resources,
              signing: signing_key, detected_profile: detected, profile_source: profile_source, git_source: git_source,
-             backend: backend)
+             backend: backend, session_files: session_files)
   end
 
   # The agent key a signing launch hands the session.

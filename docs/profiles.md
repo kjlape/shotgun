@@ -12,10 +12,23 @@ what extra reach, if any, the sandbox gets.
 The default. Repo mounted read/write at `/workspace`; agent state in a named
 volume. Nothing else from `$HOME` is writable, no host container socket. TUI
 apps need nothing special beyond a real PTY. Standard container-to-host
-networking reaches host-published ports — use this when a stack already runs
-on the host. Network egress is **unbounded by default** in every profile;
-see [Network egress](#network-egress) for the opt-in allowlist (under it,
-host-published ports are out of reach too).
+networking reaches host ports — use this when a stack already runs on the
+host. That means services bound to all interfaces (`0.0.0.0`, the default
+for `podman run -p` and `docker run -p`), through `host.containers.internal`;
+one bound only to `127.0.0.1` is not reachable. Network egress is
+**unbounded by default** in every profile, and includes the host's private
+networks (LAN, VPN, tailnet), not only the internet; see
+[Network egress](#network-egress) for the opt-in allowlist (under it, host
+ports are out of reach too).
+
+The sandbox runs with no capabilities and no way to gain any
+(`--cap-drop=all`, `--security-opt no-new-privileges`), git mode included,
+for every agent and every image: a setuid-root program in the image runs as
+the plain sandbox user, so `sudo`, `su` and the like don't work in a
+session. Install what the session needs when the image is built. Unprivileged
+user namespaces still work, so an agent's own sandbox (Codex's bubblewrap)
+does too. `gui` is the same; `compose` and `gui-compose` can't be (see
+[`compose`](#compose)).
 
 The git dir's `hooks/` and `config` (and `config.worktree` files, when
 `extensions.worktreeConfig` is on) are mounted read-only, as is a linked
@@ -302,8 +315,20 @@ overlay** before the agent starts:
 `.env.*` (but not `.env.example`, `.env.sample` or `.env.template`),
 `**/config/master.key`, `**/config/credentials/*.key`, private SSH keys
 (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`), `*.p12`, `*.pfx`, `.netrc`,
-`.git-credentials` and `.pgpass`. The defaults match files only, so a Python
+`.git-credentials` and `.pgpass`, and Claude Code's uncommitted project
+settings, `**/.claude/settings.local.json`. The defaults match files only, so a Python
 virtualenv named `.env/` keeps working. Nothing under `.git` is masked.
+
+**Claude Code's `.claude/settings.local.json` is the one exception to
+"empty and read-only".** Claude applies the `env` in it to itself and to every
+command, hook and MCP server it runs, so a token kept there would become the
+sandboxed agent's own. But Claude also saves your choices there (which
+`.mcp.json` servers you approved), and couldn't in a read-only file. So each
+session gets a **writable file of its own** in its place, starting as `{}`:
+what is written there lasts until the session ends and never reaches the
+repo's file. It is listed as `masked (as {}, writable, this session only):
+<path>`. A `.pi-sandbox` `mask` pattern that matches it makes it empty and
+read-only instead; `unmask` exposes the real one, like any default.
 
 `.pi-sandbox` can change the list:
 
@@ -325,6 +350,9 @@ the summary says so (`not masked: <path> (symlink out of the repo…)`).
 The empty file every overlay binds is `~/.cache/shotgun/empty`, created by
 shotgun, kept read-only and checked before every launch: a symlink, a
 non-empty file or one that reaches a protected path refuses the launch.
+The writable overlays are 0600 files in the session's own directory under
+`~/.local/state/shotgun/session-files`, a protected path, removed when the
+session ends (or by `shotgun stop` or `clean` after a killed launcher).
 
 **Limits.** The list is resolved once, at launch:
 
@@ -345,13 +373,30 @@ non-empty file or one that reaches a protected path refuses the launch.
   podman's mount syntax, so the launch is refused, naming the file.
 
 **Guarantee:** a secret file that matches the list when the session starts
-reads as empty inside the sandbox and can't be changed from it.
+reads as empty inside the sandbox (Claude's local settings: as the session's
+own file) and can't be changed from it.
 
 ## Network egress
 
 **By default egress is unbounded:** in every profile the sandbox reaches
 whatever the host's network can, so whatever the agent can read it can send
 anywhere. The allowlist below is **off unless you turn it on**.
+
+That is **not only the internet**. Sandbox traffic leaves through the host's
+own connections, so with no prompt it also reaches:
+
+- **The host's private LAN** (`10.x`, `172.16.x`, `192.168.x`): the router's
+  admin page, other machines' services.
+- **The host's VPN and tailnet** (Tailscale's `100.64.0.0/10`, and whatever
+  else the host has a route to), on any port, SSH included. The sandbox
+  resolves names the way the host does, so MagicDNS and split-DNS names
+  resolve too.
+- **Host services bound to all interfaces or to a non-loopback address**,
+  through `host.containers.internal` or the host's tailnet address. A service
+  bound only to the host's `127.0.0.1` is not reachable.
+
+Shotgun has no way to block only the private networks; the allowlist is what
+closes them.
 
 Turn it on from the host with a flag, or from the repo:
 
@@ -386,8 +431,26 @@ refuses everything else with `403`. The control is the network, not the
   reach the network through the outer sandbox's, so a direct connection or
   DNS query fails there as well, and podman passes the proxy variables into
   them. Image pulls inside the sandbox go through the proxy.
-- The proxy resolves each name once and refuses an allowed name that
-  resolves to loopback, link-local, multicast or one of its own networks.
+- The proxy resolves each name once, connects only to an address it checked,
+  and refuses an allowed name that resolves to loopback, link-local,
+  multicast or one of its own networks, whatever the allowlist says.
+- **An allowed name that resolves to a private address is refused**, under an
+  exact entry or a wildcard: `10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `100.64.0.0/10` (tailnets), `fc00::/7`, and IPv6
+  addresses that carry one of those IPv4 ranges. To let it through, list the
+  address as well, and the proxy allows exactly that one:
+
+  ```toml
+  [egress]
+  policy = "allowlist"
+  allow = ["corp.example", "10.1.2.3"]   # the name, and the address it resolves to
+  ```
+
+  The `403` and the line after the session name the address to add. Under
+  `--egress` the address needs approval like any other added host. It also
+  opens that address by itself, and to every other allowed name that
+  resolves to it. When a name has several addresses, the first permitted one
+  is used.
 
 **Built-in list:** the model APIs (`api.anthropic.com`, `api.openai.com`),
 RubyGems (`rubygems.org`, `index.rubygems.org`), npm and yarn
@@ -409,8 +472,8 @@ reaches for (plugin marketplaces on GitHub, Codex's experiment and asset
 hosts) is refused and named after the session; neither agent needs it to
 work.
 
-**Host syntax:** an exact name (`api.example.com`), an IPv4 address, or
-`*.example.com`, which matches every subdomain but not `example.com` itself.
+**Host syntax:** an exact name (`api.example.com`), an IPv4 or IPv6
+address (no ranges), or `*.example.com`, which matches every subdomain but not `example.com` itself.
 Ports, schemes, paths, `*` and single-label wildcards such as `*.com` are
 refused.
 
@@ -425,7 +488,7 @@ request like a `~/...` path (`egress allow beyond --egress: <host>`), asked
 show `egress: open (unrestricted; …)` or `egress: allowlist via proxy
 (--egress|.pi-sandbox)` and the allowed hosts. When the session ends,
 shotgun names each host the proxy refused
-(`shotgun: egress refused example.com:443`).
+(`shotgun: egress refused example.com:443`) and what to add to allow it.
 
 **Lifecycle.** The network (`shotgun-egress-<hex>`) and the proxy container
 of the same name are created right before the sandbox starts and removed
@@ -665,8 +728,8 @@ which `claude` is signed in). Git mode works the same way. The summary shows
 forwards none of pi's configuration, and the other way round. Each agent's
 list is the vetted one in `lib/shotgun/harness.rb`:
 
-- **Claude Code:** `~/.claude/.credentials.json`, `~/.claude/settings.json`,
-  `~/.claude/CLAUDE.md`, and the entries of `~/.claude/skills`,
+- **Claude Code:** `~/.claude/.credentials.json`, `~/.claude/settings.json`
+  (a filtered copy, see below), `~/.claude/CLAUDE.md`, and the entries of `~/.claude/skills`,
   `~/.claude/agents`, `~/.claude/commands`.
 - **Codex:** `~/.codex/auth.json`, `~/.codex/config.toml`,
   `~/.codex/AGENTS.md`.
@@ -677,6 +740,31 @@ history and its MCP servers' secrets). `~/.claude`, `~/.claude.json` and
 `~/.codex` are protected paths, like `~/.pi`: no `.pi-sandbox` path can
 mount them, and a forwarded symlink that resolves into one refuses the
 launch.
+
+**Claude Code's `settings.json` goes over filtered.** Claude applies that
+file's `env` to itself and to everything it runs, so an operator's token in it
+would act inside the sandbox. The sandbox gets a read-only copy, made for the
+session and removed with it, without:
+
+- every `env` variable except the model and endpoint ones:
+  `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`,
+  `ANTHROPIC_DEFAULT_{FABLE,OPUS,SONNET,HAIKU}_MODEL`,
+  `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL`,
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `MAX_THINKING_TOKENS`, `API_TIMEOUT_MS`,
+  `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS`. One whose value is a
+  URL with a user name or password in it is dropped too;
+- the commands that print credentials: `apiKeyHelper`, `proxyAuthHelper`,
+  `otelHeadersHelper`, `headersHelper`, `policyHelper`, `awsAuthRefresh`,
+  `awsCredentialExport`, `gcpAuthRefresh`, and any other top-level key named
+  like one.
+
+The summary names the keys left out, never their values (`not forwarded from
+~/.claude/settings.json: apiKeyHelper, env.MY_TOKEN`). A file that isn't a
+JSON object isn't forwarded at all, and the summary says so. Your own file is
+never changed. If you sign Claude in through that file (`ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper`, a cloud provider's variables), the
+sandboxed Claude is not signed in that way; sign in on the host with `claude`
+(`/login`), whose `.credentials.json` is forwarded.
 
 **A session-only home.** Claude Code and Codex write to their config
 directories constantly, so each gets a fresh, empty, writable directory
@@ -740,6 +828,10 @@ not before it starts: shotgun never probes a named image.
   the egress allowlist bounds where, not what. Claude Code's credentials
   file also holds your MCP servers' sign-ins; it goes over whole or not at
   all.
+- The filter knows `env` and credential commands. A secret written anywhere
+  else in Claude Code's `settings.json` (an HTTP hook's `headers`, a plugin's
+  options, a token in a URL's path or query) still goes over, and so does
+  everything in a repo's committed `.claude/settings.json`.
 - Hooks, status lines and plugins named in a forwarded `settings.json` point
   at host files that aren't in the sandbox; they fail there.
 
@@ -761,6 +853,16 @@ Detected when the repo root has a compose file (`compose.yml`,
 occasionally flaky file watchers — that trade is in scope, hardening parity
 with a host engine is not.
 
+**Weaker than `repo`:** this profile runs without `--cap-drop=all` and
+`no-new-privileges`. The nested engine maps its user ids through
+`newuidmap` and `newgidmap`, which are setuid root, and either flag makes
+every nested podman call fail. So a setuid-root program in the image can make
+the agent root *inside the sandbox container* (on the host that root is an
+unprivileged subordinate uid, with fewer rights than you have). The default
+image therefore carries no other setuid or setgid program, and root's
+password is locked; an image of your own may carry more, and shotgun doesn't
+check.
+
 ## `gui`
 
 `repo` plus a Wayland socket passthrough. **A Wayland socket is a hole (input,
@@ -768,13 +870,17 @@ clipboard, surfaces). The guarantee is: cannot see other repos — not: cannot
 pester the compositor.** This profile is weaker by design and documented as
 such; brokered compositor isolation is out of scope.
 
+Like `repo`, it runs with no capabilities and `no-new-privileges`.
+
 Optional X11 fallback (`allow_x11`) mounts `/tmp/.X11-unix` read-only when a
 client app needs it.
 
 ## `gui-compose`
 
 GUI client plus compose dependencies. Both of the above — Wayland socket and
-nested engine. The heavy profile; never the default.
+nested engine. The heavy profile; never the default. Like `compose`, it runs
+without `--cap-drop=all` and `no-new-privileges`: the nested engine needs its
+setuid id-mapping tools.
 
 ## Overrides and approval
 

@@ -63,13 +63,17 @@ Approval.request         what .pi-sandbox asks for beyond detection and the
                          a containerfile grant rides with its exact-bytes
                          snapshot (Images.snapshot)
 Paths.mounts             ~/… entries → bind mounts under /home/dev
-Harness.forwarding       the chosen agent's vetted config → read-only mounts
+Harness.forwarding       the chosen agent's vetted config → read-only mounts;
+                         Claude Code's settings.json as a filtered copy
+                         (Harness.claude_settings → Plan#session_files)
+Mask.place_overlays      a writable session file for each Claude local
+                         settings file masked (→ Plan#session_files)
 Agent.command            pi: args untouched; others: default command or args
                          behind a wrapper (binary check, setup, exec); with
                          the agent-state channel on, the agent's state_flags
                          (claude --settings, pi -e) after its binary
 Paths.mask_source        the vetted empty file overlays bind (only when a
-                         file is masked)
+                         file is masked read-only)
 GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
   (git = true or --git: GitDir.mount under /host, read-only; no guards;
    Session.new_record, GitDir.head/identity, Session.setup_command;
@@ -89,7 +93,9 @@ GitDir.mount / .guards   worktree common dir; read-only hooks/config/hooksPath
   (signing: render asks key_transport.args(id) → RepoLaunch#key_args, after
    Agent.args: the --secret flag that mounts the key copy)
 → backend.mounts_report   what argv mounts, for the record and events
-                            (Podman: Lifecycle.mounts)
+                            (Podman: Lifecycle.mounts; mask overlays,
+                            writable session files included, are counted,
+                            not listed)
 → summary lines           (+ the "backend: podman (rootless)" line after the
                             profile line; backend.engine_summary_lines and
                             state_summary_line; Session.pending_counts notice: ended, undelivered
@@ -107,9 +113,16 @@ Every launch is a session. After approval and the image build, `CLI.launch_plan`
 ```
 launch_plan       backend.prepare_image → backend.sandbox_name → claim →
                   "launch" event
-run_session       backend.with_session_resources { <id>.stop present? →
-                  "stopped"/"killed", no container; else attended_run }
+run_session       with_session_files { backend.with_session_resources {
+                  <id>.stop present? → "stopped"/"killed", no container;
+                  else attended_run } }
                   → <id>.exit (first writer wins) → "exit" event
+with_session_files  Plan#session_files, not a dry run: Paths.session_files
+                  writes them under the claimed id
+                  (~/.local/state/shotgun/session-files/<id>/, 0600; argv
+                  binds each one) → block → removed in an ensure. Shotgun's
+                  own host paths, like the agent-state dir: the CLI makes
+                  them, not the backend
 with_session_     Podman, not a dry run: key copy first, then egress.
   resources       Signing plans: KeyTransport.with_session
                   (backend.key_transport, claimed id, plan.signing):
@@ -133,11 +146,11 @@ Agent state (`StateBroker`, [pitches/herdr-state-broker.md](../pitches/herdr-sta
 
 `Lifecycle::Events` writes the `--events` file (JSON lines, flushed, thread-safe; refused inside the repo). Exit statuses: the agent's own, passed through, or 2 refused, 3 launch failed (podman run's 125 included), 75 approval required; the exit record's `reason` (`agent_exited`, `stopped`, `killed`, `interrupted`, `approval_required`, `refused`, `launch_failed`, `dry_run`) tells an agent's 2 from Shotgun's.
 
-State is never written as "running": `Lifecycle.state` derives it from the running ids (`Session.running_ids`, the union of every registered backend's `running_session_ids`; Podman's asks `podman ps` for the label), the `.exit` file and the launcher's pid (`running`, `starting`, `ended`, `delivered`, `unknown`). `shotgun sessions` shows each session's backend in its BACKEND column (`Backend.name_of`: a record without a `backend` object ran on podman, D8; records are never rewritten). `shotgun stop|kill <id>` (`CLI.stop`) resolves the session's backend by name (`Backend.for_session!`, which never asks the engine: an unknown name is refused with exit 2 and D9's message, and a missing engine shows on the first real call, exit 3), writes `<id>.stop` first (a launcher that hasn't started its container won't), signals the session's sandboxes through that backend (`backend.live_handles` and `backend.signal`; Podman: the labelled containers, `podman stop --time 5` or `podman kill --signal KILL`), and waits for the launcher's exit record (a launcher still alive after `LAUNCHER_WAIT` is left to finish: stop reports the request and touches nothing else); when the launcher is gone it has the backend remove what the launcher would have (`cleanup_session` → `backend.cleanup_after_lost_launcher`; Podman: the signing key copy through its key transport's `teardown`, then the egress proxy and network with `Egress.stop`), removes the agent-state dir, and writes the exit record with no status, the container id it stopped (if any) and `launcher_gone`.
+State is never written as "running": `Lifecycle.state` derives it from the running ids (`Session.running_ids`, the union of every registered backend's `running_session_ids`; Podman's asks `podman ps` for the label), the `.exit` file and the launcher's pid (`running`, `starting`, `ended`, `delivered`, `unknown`). `shotgun sessions` shows each session's backend in its BACKEND column (`Backend.name_of`: a record without a `backend` object ran on podman, D8; records are never rewritten). `shotgun stop|kill <id>` (`CLI.stop`) resolves the session's backend by name (`Backend.for_session!`, which never asks the engine: an unknown name is refused with exit 2 and D9's message, and a missing engine shows on the first real call, exit 3), writes `<id>.stop` first (a launcher that hasn't started its container won't), signals the session's sandboxes through that backend (`backend.live_handles` and `backend.signal`; Podman: the labelled containers, `podman stop --time 5` or `podman kill --signal KILL`), and waits for the launcher's exit record (a launcher still alive after `LAUNCHER_WAIT` is left to finish: stop reports the request and touches nothing else); when the launcher is gone it has the backend remove what the launcher would have (`cleanup_session` → `backend.cleanup_after_lost_launcher`; Podman: the signing key copy through its key transport's `teardown`, then the egress proxy and network with `Egress.stop`), removes the agent-state and session files dirs (Shotgun's own host paths, not the backend's), and writes the exit record with no status, the container id it stopped (if any) and `launcher_gone`.
 
 ## Cleanup (`shotgun clean`, `deliver --clean`)
 
-Host-side only. Every podman step goes through the session's backend, resolved by name (`Backend.for_session!`); a session whose backend this Shotgun doesn't have, or whose engine turns out missing, is refused with D9's message and left untouched, the rest go on, and the run exits 2. `CLI.clean` resolves a scope (a repo's records, one `--session`, or `--everywhere`'s `Session.records_everywhere`), asks once for running ids, and builds a `Clean::Entry` per record (record, dir, `Lifecycle.read_exit`, `Lifecycle.state`). `Clean.plan` is pure: per session, nothing when it is `running`/`starting`/`unknown`; else its volume when delivered or never started (`Clean.never_started?`: no container id in the launcher's own record; never one `stop` wrote with `launcher_gone`) or under `--all`; its egress network if it still exists (`backend.network_exists?`); its signing key copy (`backend.key_transport.list`); its agent-state dir; and its record (with `.exit`, `.stop`, index link) once nothing of it is kept. `--everywhere` adds `orphan_state_dirs`, `orphan_secrets` (key copies no record names), `dangling_index`, the backend's `orphan_networks` (Podman: `Egress.sweepable`) and `image_plan` (per-repo tags from `backend.image_tags`: `known_tags` from records and the approval store). The CLI lists the plan (or `--dry-run`/`--json`), gets consent (a terminal y/N; `--yes` for the safe set; undelivered volumes always need the terminal), and the backend runs it in `ORDER` (`backend.execute_cleanup`; Podman: `Clean.execute`; volume before record, so a failed volume keeps its record). Removals are by exact name or by a path checked to sit where Shotgun puts it (`remove_record`, `remove_state_dir`); tags go by `podman untag <tag> <tag>`. `deliver --clean` (`CLI.clean_delivered`) removes the workspaces (`backend.remove_workspaces`; Podman: the volumes) and agent-state dirs of the sessions that deliver run marked delivered.
+Host-side only. Every podman step goes through the session's backend, resolved by name (`Backend.for_session!`); a session whose backend this Shotgun doesn't have, or whose engine turns out missing, is refused with D9's message and left untouched, the rest go on, and the run exits 2. `CLI.clean` resolves a scope (a repo's records, one `--session`, or `--everywhere`'s `Session.records_everywhere`), asks once for running ids, and builds a `Clean::Entry` per record (record, dir, `Lifecycle.read_exit`, `Lifecycle.state`). `Clean.plan` is pure: per session, nothing when it is `running`/`starting`/`unknown`; else its volume when delivered or never started (`Clean.never_started?`: no container id in the launcher's own record; never one `stop` wrote with `launcher_gone`) or under `--all`; its egress network if it still exists (`backend.network_exists?`); its signing key copy (`backend.key_transport.list`); its agent-state dir; its session files; and its record (with `.exit`, `.stop`, index link) once nothing of it is kept. `--everywhere` adds `orphan_state_dirs` (session files too), `orphan_secrets` (key copies no record names), `dangling_index`, the backend's `orphan_networks` (Podman: `Egress.sweepable`) and `image_plan` (per-repo tags from `backend.image_tags`: `known_tags` from records and the approval store). The CLI lists the plan (or `--dry-run`/`--json`), gets consent (a terminal y/N; `--yes` for the safe set; undelivered volumes always need the terminal), and the backend runs it in `ORDER` (`backend.execute_cleanup`; Podman: `Clean.execute`; volume before record, so a failed volume keeps its record). Removals are by exact name or by a path checked to sit where Shotgun puts it (`remove_record`, `remove_state_dir`); tags go by `podman untag <tag> <tag>`. `deliver --clean` (`CLI.clean_delivered`) removes the workspaces (`backend.remove_workspaces`; Podman: the volumes), agent-state dirs and session files of the sessions that deliver run marked delivered.
 
 ## Delivery (`shotgun deliver`)
 
@@ -204,8 +217,8 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/scan.rb` | detection heuristics: compose file names, GUI deps, `.desktop`, bundle and flatpak markers | changing what triggers a profile |
 | `lib/shotgun/profile.rb` | `PROFILES`, `RepoFacts`, the facts → profile mapping, `GRANTS` (what makes a profile change "wider"), `allowed`/`restrict!` (`--allow-profiles`), `narrowing!` (`--profile`) | adding a profile |
 | `lib/shotgun/override.rb` | `.pi-sandbox` parsing and validation | adding an override key |
-| `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS`, `mask_source` (the empty overlay file's checks), `state_dir` (the agent-state dir's checks, never holding herdr's socket) | changing anything a mount can reach |
-| `lib/shotgun/mask.rb` | secret masking: `DEFAULTS`/`DEFAULT_EXCEPTIONS`, pattern matching, the launch-time walk (`resolve`), overlay argv (`args`: read-only empty-file bind, read-only tmpfs for dirs) and summary lines | changing what counts as a secret or how it is covered |
+| `lib/shotgun/paths.rb` | **security core:** home/protected checks, whitelist expansion, `PROTECTED_DIRS`, `mask_source` (the empty overlay file's checks), `state_dir` (the agent-state dir's checks, never holding herdr's socket), `session_files` (the same checks for the session's own 0600 files) | changing anything a mount can reach |
+| `lib/shotgun/mask.rb` | secret masking: `DEFAULTS`/`DEFAULT_EXCEPTIONS`, pattern matching, the launch-time walk (`resolve`), overlay argv (`args`: read-only empty-file bind, read-only tmpfs for dirs, a writable session file for `WRITABLE_DEFAULTS`, placed by `place_overlays`) and summary lines | changing what counts as a secret or how it is covered |
 | `lib/shotgun/egress.rb` | the opt-in egress allowlist: `[egress]` validation, `DEFAULT_HOSTS`, `resolve` (flag vs `.pi-sandbox`, `Policy#grants`), sandbox argv (`args`: internal network, `--dns 127.0.0.1`, proxy variables) and `pin`, summary lines, proxy lifecycle (`start`/`stop`/`sweep`) | changing what the sandbox can reach over the network |
 | `lib/shotgun/limits.rb` | resource limits: host-sized defaults (`host`, `defaults`), value parsing, `[limits]` validation, `resolve` (flags win, `.pi-sandbox` capped), `args` (`--memory`/`--memory-swap`/`--cpus`/`--pids-limit`), summary line and record hash | changing how the sandbox's resources are bounded |
 | `container/egress-proxy.mjs` | the allowlist proxy (CONNECT and plain http, one checked request per http connection with the URL's Host, ports 443/80, resolved-address checks), run with node from the default image beside the sandbox | changing how the allowlist is enforced |
@@ -214,7 +227,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/key_transport/podman_secret.rb` | the podman transport: a `shotgun-signing-<id>` secret per session, created from stdin, mounted 0400 at `/run/secrets/shotgun-signing-<id>` (uid/gid 65535), found by name prefix for `clean` | changing how podman holds the key copy |
 | `lib/shotgun/approval.rb` | approval requests, profile changes since the last launch, the prompt, the `~/.config/shotgun/approvals.json` store | changing what needs user consent |
 | `lib/shotgun/agent.rb` | the built-in agents (pi, Claude Code, Codex) as data: default command, binary, session-only home (`--tmpfs …,U`), env, egress hosts, in-sandbox setup; `command` (the wrapper) and `args` | adding or changing an agent |
-| `lib/shotgun/harness.rb` | per-agent vetted lists of host config forwarded read-only (with audit notes) | forwarding new agent config |
+| `lib/shotgun/harness.rb` | per-agent vetted lists of host config forwarded read-only (with audit notes); the filter over Claude Code's `settings.json` (`claude_settings`, `CLAUDE_ENV`, `CLAUDE_HELPERS`) | forwarding new agent config |
 | `lib/shotgun/images.rb` | `.pi-sandbox` `image`/`containerfile`: `ensure_pulled` (named image, pulled if missing), `repo_image` (deterministic per-repo tag), `snapshot`/`digest`/`validate_contract` (the text preflight of the image contract, heredoc bodies skipped), `build` (rechecks approved bytes, builds via a 0600 tempfile copy, returns the built image ID from `--iidfile`), `verify` (the built image's metadata plus a sealed probe container: no mounts, no network, no capabilities) | changing image naming, the contract check, or podman build/pull |
 | `lib/shotgun/images/containerfile.rb` | `Images::Containerfile`: the text side of a recipe: `instructions` (the approval list, continuations and `# escape=` as podman reads them), `digest`, `validate_contract` (stage-aware, heredoc bodies skipped, exec-form entrypoint only), `contract_user?` | changing how a recipe is read or the text preflight |
 | `lib/shotgun/images/diff.rb` | `Images::Diff`: the `+`/`-` instruction diff, with elided context, that a changed containerfile's re-approval shows | changing the re-approval prompt |
@@ -237,22 +250,23 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `lib/shotgun/slug.rb` | per-repo state volume name (`shotgun-<name>-<sha6>`) | — |
 | `container/Containerfile` | agent image (`localhost/shotgun-agent:latest`): Alpine, podman, pi, Claude Code, Codex (pinned), `dev` user uid 65535 | changing the sandbox userland |
 | `container/{storage,containers}.conf` | nested engine: vfs storage, slirp4netns networking | nested engine config |
-| `container/entrypoint.sh` | starts the nested podman API socket when `DOCKER_HOST` is set | — |
+| `container/entrypoint.sh` | starts the nested podman API socket and the healthcheck scheduler when `DOCKER_HOST` is set | — |
+| `container/healthchecks.sh` | runs nested containers' healthchecks on their intervals (podman leaves that to systemd, which the sandbox lacks) | nested healthchecks |
 
 ## How profiles compose
 
 This is how the Podman backend's `render` builds argv. Each profile layer inserts flags before the image name in the argv the layer below produced:
 
-- `repo`: `Launch.podman_args`
-- `compose`: `repo` with `--userns=keep-id` swapped for explicit `UID_MAPS`, plus devices, seccomp/unmask, and `DOCKER_HOST`
-- `gui`: `repo` plus the Wayland env and socket mount
+- `repo`: `Launch.podman_args`, with `Launch::HARDENING` (no capabilities, `no-new-privileges`)
+- `compose`: `repo` with `--userns=keep-id` swapped for explicit `UID_MAPS` and without `Launch::HARDENING`, plus devices, seccomp/unmask, and `DOCKER_HOST`
+- `gui`: `repo` plus the Wayland env and socket mount (`GUILaunch.extras`)
 - `gui-compose`: `compose` plus the `gui` extras, deduplicated
 
 Tests pin argv shape, so check flag ordering when you change these.
 
 ## Invariants (don't break these)
 
-- The only read/write host mounts are the repo (`/workspace`, shared SELinux label `:z`), the named state volume (`/home/dev/.pi`), and `~/.dotdir` paths the user approved. An agent's writable home (`/home/dev/.claude`, `/home/dev/.codex`) is a tmpfs, not a host path, and is gone when the session ends.
+- The only read/write host mounts are the repo (`/workspace`, shared SELinux label `:z`), the named state volume (`/home/dev/.pi`), `~/.dotdir` paths the user approved, and the session's own overlays over Claude Code's local settings (`Paths.session_files`, deleted with the session). An agent's writable home (`/home/dev/.claude`, `/home/dev/.codex`) is a tmpfs, not a host path, and is gone when the session ends.
 - In git mode the repo is bound read-only at `/host` and `/workspace` is a per-session named volume; nothing of the host repo is writable. The CLI writes every launch's session record after approval and before launch.
 - Host git reads a session volume only after `Deliver.check_clone`, and in exactly two ways: `WorkspaceStatus` reads Git-visible workspace state through a trusted, configuration-isolated temp git dir (inside `podman unshare`, writing only its own temp files), and `git fetch` uses it as upload-pack's source (`--strict`). Everything written into the host repo is written by the host user; delivery creates branches with an empty old value, so it never moves an existing one, and no session volume is mounted anywhere new.
 - No host container socket, ever. Compose talks only to the nested engine.
@@ -268,7 +282,7 @@ Tests pin argv shape, so check flag ordering when you change these.
 - `.pi-sandbox` stays request-only: the agent can edit it, never grant. `deliver` stays human-initiated: no headless variant lands work on the host repo.
 - Anything a supervisor ships through the read-only config forward (hooks, extensions, skills) is not agent-editable but still advisory, since it runs inside the jail. Never forward credentials or host sockets this way.
 - The agent signing key enters a session only through the backend's key transport (`backend.key_transport`, a `KeyTransport` implementation): a transient per-session copy (on Podman a podman secret on a tmpfs at `/run/secrets/shotgun-signing-<id>`), made after approval and claim, removed however the session ends, by `shotgun stop` when the launcher is gone, and by `shotgun clean`. Never through argv, the environment, a host path the sandbox can see, `/workspace`, `/home/dev` or the `.pi` volume; Shotgun's store (`~/.local/share/shotgun`) is a `PROTECTED_DIRS` entry. No host `ssh-agent`/`gpg-agent` socket and none of the user's keys, ever. A new backend implements the transport contract and names it from its `key_transport`; it doesn't change `Plan`, the CLI or `Clean`.
-- Agent credentials enter only as `Harness`'s named files, read-only, for the chosen agent only. The agents' host dirs (`~/.pi`, `~/.claude`, `~/.claude.json`, `~/.codex`) are `PROTECTED_DIRS`, so no `.pi-sandbox` path mounts them; no credential goes through the environment or argv. Choosing an agent from `.pi-sandbox` is an approval-gated grant; `--agent` is the host's own choice.
+- Agent credentials enter only as `Harness`'s named files, read-only, for the chosen agent only. Settings that would set the agent's environment never go over raw: Claude Code's `settings.json` is filtered (`Harness.claude_settings`), a repo's `.claude/settings.local.json` is masked. The agents' host dirs (`~/.pi`, `~/.claude`, `~/.claude.json`, `~/.codex`) are `PROTECTED_DIRS`, so no `.pi-sandbox` path mounts them; no credential goes through the environment or argv. Choosing an agent from `.pi-sandbox` is an approval-gated grant; `--agent` is the host's own choice.
 - The in-sandbox layout is a shared contract every backend reproduces (D10, `Sandbox::LAYOUT`): `/workspace`, `/host` (git mode), `/home/dev`, `/opt/shotgun/state`, `/run/user/dev`. No code outside `lib/shotgun/backend/podman*` starts, stops, lists or cleans podman resources for a session: the CLI and `Plan` go through the plan's or the session's backend, and the modules that speak podman (`Launch`, `ComposeLaunch`, `GUILaunch`, `Runner`, `Images`, `Egress`'s proxy, `Lifecycle.containers`/`signal`, `Deliver.mountpoint`, `Clean.execute`, `KeyTransport::PodmanSecret`) are called for that only from there. A backend declares the guarantees it keeps, and a launch that needs one it lacks is refused (`Backend::Guarantees.check!`), never downgraded. The backend is the host's choice (`--backend`); `.pi-sandbox` has no `backend` key.
 - Errors are raised as `Shotgun::Error` (`lib/shotgun/error.rb`). The CLI prints them as `shotgun: <msg>`. A `Shotgun::Refused` (exit 2) also puts its `refusal` token and details on the `exit` event; a `Shotgun::SigningRefused` (exit 2, never 75) puts its `reason` there and, under `--headless`, a JSON line on stderr.
 

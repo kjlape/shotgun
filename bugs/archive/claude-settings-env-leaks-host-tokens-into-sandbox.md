@@ -38,3 +38,7 @@ H="HOME=$S/home XDG_DATA_HOME=$HOME/.local/share XDG_CONFIG_HOME=$HOME/.config"
 - Linked worktree as the repo: Claude reads a worktree's `settings.local.json` from the main checkout. Shotgun mounts only the main checkout's git common dir (`GitDir.mount`), not its working tree, so that file should be absent in the sandbox. Inferred from code, not tested.
 - The read-only-mask approval loop comes from the sibling project. It wasn't reproduced here: step 5 shows only that Claude starts on the 0-byte mask, not how `.mcp.json` approval behaves with it.
 - Untested: which credential wins when both `apiKeyHelper` and `ANTHROPIC_API_KEY` are present.
+
+## Decision
+
+Fixed on `cycle/sandbox-bug-fixes` (21b509a). `.claude/settings.local.json` is masked by default with a per-session writable `{}`; the host's `~/.claude/settings.json` goes over only as a filtered copy (no credential helpers; `env` cut to a model/endpoint allowlist; the summary names dropped keys). Accepted cost: a Claude sign-in kept in that file's `env` or `apiKeyHelper` no longer reaches the sandbox. Still forwarded, and documented: literal `headers`, plugin options, tokens inside URLs, and a committed `.claude/settings.json`. Not tested: saving a `.mcp.json` approval through the mask. Verified on the merged branch with a rebuilt default image: 994 unit runs and every integration file green, except three `run_integration_test.rb` tests (HUP, TERM, parallel sessions), not run because they remove other sessions' sandboxes.
