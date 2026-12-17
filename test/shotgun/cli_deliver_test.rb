@@ -176,20 +176,67 @@ module Shotgun
       assert_nil ref(@repo, "refs/heads/shotgun/#{id}")
     end
 
-    def test_a_session_with_commits_only_on_other_branches_is_not_delivered_yet
+    def test_a_session_with_commits_only_on_other_branches_keeps_them_and_is_delivered
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      dir = clone(id)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      ["try one", "try two"].each { |s| system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", s, exception: true) }
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal "", err
+      assert_equal <<~OUT, out
+        → delivering agent work from 1 completed session:
+            shotgun/#{id}  no commits on the checked-out branch
+              also kept: shotgun/#{id}-experiment  (2 commits)
+          delivered 1 branch (1 extra recoverable) to #{@repo}
+      OUT
+      assert_equal rev(dir, "experiment"), rev(@repo, "shotgun/#{id}-experiment")
+      assert_nil IO.popen(["git", "-C", @repo, "rev-parse", "--verify", "--quiet", "shotgun/#{id}"], err: File::NULL, &:read).strip.then { |x| x.empty? ? nil : x }
+      assert_equal true, record(id)["delivered"]
+      assert_equal @base, rev(@repo, "master")
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+    end
+
+    def test_deliver_clean_removes_the_volume_only_after_the_extra_landed
       id = "20260927-084215-k3f9"
       session(id, subjects: [])
       dir = clone(id)
       system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
       system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", "try", exception: true)
       system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      volume = File.join(@shim, "volumes", record(id)["volume"])
 
-      out, err, status = deliver(@repo, "--clean")
-      assert_equal 2, status.exitstatus, err
-      assert_equal "", out
-      assert_equal "shotgun: session #{id}: has commits only on other branches; not delivered yet\n", err
+      # blocked: the extra's name is taken elsewhere, so the volume stays
+      system("git", "-C", @repo, "branch", "shotgun/#{id}-experiment", @base, exception: true)
+      _out, _err, status = deliver(@repo, "--clean")
+      assert_equal 2, status.exitstatus
       assert_equal false, record(id)["delivered"]
-      assert File.exist?(File.join(@shim, "volumes", record(id)["volume"]))
+      assert File.exist?(volume)
+
+      system("git", "-C", @repo, "branch", "-q", "-D", "shotgun/#{id}-experiment", exception: true)
+      out, err, status = deliver(@repo, "--clean")
+      assert_equal 0, status.exitstatus, err
+      assert_includes out, "also kept: shotgun/#{id}-experiment  (1 commit)"
+      assert_equal true, record(id)["delivered"]
+      refute File.exist?(volume)
+    end
+
+    def test_a_retry_after_the_extra_already_landed_marks_the_session_delivered
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      dir = clone(id)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", "try", exception: true)
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      system("git", "-C", @repo, "fetch", "-q", dir, "experiment:shotgun/#{id}-experiment", exception: true)
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_includes out, "no commits on the checked-out branch"
+      assert_equal true, record(id)["delivered"]
     end
 
     def test_a_session_that_ran_with_signing_reports_what_arrived

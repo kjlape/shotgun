@@ -193,7 +193,9 @@ Deliver.prepare          phase 1, no branches:
                          and exits 2; they stay pending, and only a
                          `held_back` hint is added to their record (the
                          launch notice words them apart)
-empty sessions           marked delivered silently
+empty sessions           no commits on any branch: marked delivered silently
+                         (HEAD at base but extras: an Item with review: false,
+                         no shotgun/<id>, only the extras)
 Deliver.create_branches  phase 2: update-ref shotgun/<id> <sha> "" (must not
                          exist), then each extra the same way (already at
                          <sha> counts as landed); mark a record delivered

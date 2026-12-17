@@ -725,18 +725,38 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_empty tmp_namespaces
   end
 
-  # Interim guard until slice 03: a session whose HEAD has nothing new but
-  # another branch does is never marked delivered as empty.
-  def test_a_session_with_commits_only_on_other_branches_is_left_pending
+  def test_a_session_with_commits_only_on_other_branches_is_an_item_without_a_review_branch
     id = "20260927-110000-aaaa"
     s = session(id, commits: 0)
-    branch_with(s[:clone], "experiment", commits: 1)
+    branch_with(s[:clone], "experiment", commits: 2)
 
-    failures = []
-    items, empty = Shotgun::Deliver.prepare(@host, [s[:record]], mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: failures)
-    assert_empty items
+    items, empty = prepare([s[:record]])
     assert_empty empty
-    assert_equal ["session #{id}: has commits only on other branches; not delivered yet"], failures
+    assert_equal 1, items.size
+    item = items.first
+    refute item.review?
+    assert_equal 0, item.commits
+    assert_equal ["experiment"], item.extras.map(&:name)
+    assert_equal [["shotgun/#{id}-experiment", item.extras.first.sha]], item.targets
+    assert_equal "    shotgun/#{id}  no commits on the checked-out branch", Shotgun::Deliver.line(item, 12)
+    assert_equal 0, Shotgun::Deliver.width([item])
+
+    landed = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| landed << i }
+    assert_equal [item], landed
+    assert_equal item.extras.first.sha, ref(@host, "refs/heads/shotgun/#{id}-experiment")
+    assert_nil ref(@host, "refs/heads/shotgun/#{id}")
+    assert_empty tmp_namespaces
+  end
+
+  def test_a_session_with_no_commits_on_any_branch_is_empty_and_leaves_no_temp_refs
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    git_in(s[:clone], "branch", "untouched")
+
+    items, empty = prepare([s[:record]])
+    assert_empty items
+    assert_equal [s[:record]], empty
     assert_empty tmp_namespaces
   end
 

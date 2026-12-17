@@ -45,12 +45,17 @@ class Shotgun::Deliver
   # signing, :unchecked when the host couldn't verify, nil otherwise;
   # extras: the other branches to keep (Array<Extra>, sorted by name);
   # skipped: how many other branches were left out as already covered (Integer)
-  Item = Struct.new(:record, :clone, :tmp_ns, :sha, :commits, :subject, :signatures, :extras, :skipped, keyword_init: true) do
+  # review: false when HEAD has no commits past base and only extras are kept
+  Item = Struct.new(:record, :clone, :tmp_ns, :sha, :commits, :subject, :signatures, :extras, :skipped, :review, keyword_init: true) do
     def branch = Shotgun::Session.branch(record["id"])
+
+    # false when the checked-out branch has no commits past the base: no
+    # shotgun/<id> is created, only the extras (nil counts as true)
+    def review? = review != false
 
     # @return [Array<Array(String, String)>] [branch, sha] for the review
     #   branch, then each extra, in the order create_branches lands them
-    def targets = [[branch, sha], *Array(extras).map { |e| [e.branch(record["id"]), e.sha] }]
+    def targets = [*([[branch, sha]] if review?), *Array(extras).map { |e| [e.branch(record["id"]), e.sha] }]
   end
 
   # One reason a session is held back from delivery. kind: :dirty (the workspace has
@@ -133,8 +138,8 @@ class Shotgun::Deliver
   # record in order: gone volume → empty, fetch the clone's HEAD into a temp
   # namespace (HEAD and every branch, in one fetch), count base..HEAD, pick
   # the other branches to keep (see extras), (0 on HEAD and nothing else to
-  # keep → empty; 0 on HEAD with branches to keep is a failure until such a
-  # session can be delivered), read the tip subject, and refuse if
+  # keep → empty; 0 on HEAD with branches to keep → an item with review:
+  # false, whose only branches are the extras), read the tip subject, and refuse if
   # shotgun/<id> or any shotgun/<id>-<name> already exists somewhere else
   # or is a name git refuses. HEAD is what counts for the review branch,
   # whatever branch the agent left checked out.
@@ -186,17 +191,16 @@ class Shotgun::Deliver
         commits = Integer(git(repo_dir, "rev-list", "--count", "#{record["base"]}..#{sha}").strip)
         kept = extras(repo_dir, tmp, sha, record["base"])
         left_out = skipped(repo_dir, tmp, sha, record["base"])
-        if commits.zero?
-          # interim: never pass work on another branch off as an empty session
-          raise Shotgun::Error, "has commits only on other branches; not delivered yet" unless kept.empty?
-
+        if commits.zero? && kept.empty?
           delete_namespace(repo_dir, made.pop)
           next empty << record
         end
-        subject = printable(git(repo_dir, "log", "-1", "--format=%s", sha).chomp)
-        item = Item.new(record: record, clone: clone, tmp_ns: tmp, sha: sha, commits: commits, subject: subject, extras: kept, skipped: left_out)
+        review = !commits.zero?
+        subject = review ? printable(git(repo_dir, "log", "-1", "--format=%s", sha).chomp) : nil
+        item = Item.new(record: record, clone: clone, tmp_ns: tmp, sha: sha, commits: commits, subject: subject,
+                        extras: kept, skipped: left_out, review: review)
         item.targets.each { |branch, target| check_target(repo_dir, branch, target) }
-        item.signatures = signatures(repo_dir, record["base"], sha, record["signing"]) if record["signing"].is_a?(Hash)
+        item.signatures = signatures(repo_dir, record["base"], sha, record["signing"]) if review && record["signing"].is_a?(Hash)
         items << item
       rescue StandardError => e
         # not only Shotgun::Error: Integer() on odd git output or an Errno from
@@ -431,7 +435,7 @@ class Shotgun::Deliver
 
   # @param item [Item]  @param why [String]  @return [String]
   def self.unmarked_line(item, why)
-    session_line(item.record["id"], "#{item.branch} landed, but its session record could not be marked delivered: #{why}")
+    session_line(item.record["id"], "#{item.targets.first.first} landed, but its session record could not be marked delivered: #{why}")
   end
 
   # @param failures [Array<String>] from prepare and Failed
@@ -445,14 +449,17 @@ class Shotgun::Deliver
   end
 
   # @param item [Item]  @param width [Integer] commit-label column width, so rows line up
-  # @return [String] '    shotgun/<id>  3 commits  "subject"'
+  # @return [String] '    shotgun/<id>  3 commits  "subject"', or
+  #   '    shotgun/<id>  no commits on the checked-out branch' without a review branch
   def self.line(item, width = 0)
+    return "    #{item.branch}  no commits on the checked-out branch" unless item.review?
+
     "    #{item.branch}  #{signature_label(item.commits, item.signatures).ljust(width)}  #{item.subject.inspect}"
   end
 
   # @param items [Array<Item>]  @return [Integer] the width line should pad to
   def self.width(items)
-    items.map { |i| signature_label(i.commits, i.signatures).length }.max || 0
+    items.select(&:review?).map { |i| signature_label(i.commits, i.signatures).length }.max || 0
   end
 
   # @param extra [Extra]  @param id [String] the session id
