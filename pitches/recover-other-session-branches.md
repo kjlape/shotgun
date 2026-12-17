@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: in_progress
 pitched: 2026-12-17
-started: ~
+started: 2026-12-17
 completed: ~
 audited: ~
-slices: ~
+slices: slices/recover-other-session-branches/
 ---
 
 # Recover other session branches

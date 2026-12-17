@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-12-17 (backend seam cycle merged to master 2026-12-11; four sandbox bugs fixed on `cycle/sandbox-bug-fixes`, merged with master, landing with that branch)
+**Last updated:** 2026-12-17 (recover-other-session-branches betted and sliced; backend seam cycle merged to master 2026-12-11; four sandbox bugs fixed on `cycle/sandbox-bug-fixes`, merged with master, landing with that branch)
 
 ---
 
@@ -98,7 +98,7 @@ Fixed bugs are in `bugs/archive/`.
 
 ## In progress
 
-None.
+- [recover-other-session-branches](pitches/recover-other-session-branches.md): `shotgun deliver` keeps work the agent left on other branches as `shotgun/<id>-<name>`, and `shotgun clean` names them before a discard. Betted 2026-12-17 as written (stress test skipped by the author's choice), sliced on `cycle/recover-other-session-branches`: [slices/recover-other-session-branches/](slices/recover-other-session-branches/00-overview.md). Nine open product questions in [decisions.md](slices/recover-other-session-branches/decisions.md) block dispatch.
 
 ---
 
@@ -111,7 +111,6 @@ None.
 ## Draft pitches (`pitches/`)
 
 - [extra-socket-mount](pitches/extra-socket-mount.md): single sanctioned extra socket (stub, deferred until the fleetd P1 items work)
-- [recover-other-session-branches](pitches/recover-other-session-branches.md): recover work left on other session branches (builds on the previous pitch)
 
 ---
 
