@@ -185,7 +185,8 @@ Deliver.prepare          phase 1, no branches:
                          refuse a shotgun/<id> or shotgun/<id>-<name>
                          elsewhere or a name git refuses; a record
                          with "signing": Deliver.signatures checks base..HEAD
-                         on the host (git log %G?/%GF against a 0600
+                         and each extra's tip ^HEAD ^base (Extra#signatures,
+                         shown on its also_kept_line) on the host (git log %G?/%GF against a 0600
                          allowed-signers file built from the record's public
                          key) → agent/unsigned/other, or :unchecked when the
                          host can't verify (never fails or holds back); with a

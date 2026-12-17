@@ -311,6 +311,39 @@ module Shotgun
       refute record(plain).key?("signatures")
     end
 
+    def test_a_signing_sessions_extra_branches_show_their_own_verdict
+      skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+      keyhome = File.join(@tmp, "keyhome")
+      key = SigningHelper.with_signing_key(keyhome)
+      sign = ["-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(keyhome)}"]
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      dir = clone(id)
+      system(*GIT, "-C", dir, *sign, "commit", "-q", "--allow-empty", "-S", "-m", "signed work", exception: true)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      system(*GIT, "-C", dir, *sign, "commit", "-q", "--allow-empty", "-S", "-m", "try one", exception: true)
+      system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", "try two", exception: true)
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      Shotgun::Session.write(@dir, record(id).merge("signing" => key.to_record))
+      bare = "20260927-084216-aaaa" # no review branch, one signed extra
+      session(bare, subjects: [])
+      system("git", "-C", clone(bare), "switch", "-q", "-c", "side", exception: true)
+      system(*GIT, "-C", clone(bare), *sign, "commit", "-q", "--allow-empty", "-S", "-m", "side work", exception: true)
+      system("git", "-C", clone(bare), "switch", "-q", "shotgun/#{bare}", exception: true)
+      Shotgun::Session.write(@dir, record(bare).merge("signing" => key.to_record))
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal <<~OUT, out
+        → delivering agent work from 2 completed sessions:
+            shotgun/#{bare}  no commits on the checked-out branch
+              also kept: shotgun/#{bare}-side  (1 commit, signed by agent key)
+            shotgun/#{id}  1 commit, signed by agent key  "signed work"
+              also kept: shotgun/#{id}-experiment  (2 commits, 1 unsigned)
+          delivered 3 branches (2 extra recoverable) to #{@repo}
+      OUT
+    end
+
     def test_delivery_still_lands_when_the_host_cannot_verify
       key = SigningHelper.with_signing_key(File.join(@tmp, "keyhome")) if SigningHelper.ssh_keygen?
       id = "20260927-084215-k3f9"

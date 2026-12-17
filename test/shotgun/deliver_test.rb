@@ -892,6 +892,69 @@ class Shotgun::DeliverTest < Minitest::Test
     refute Shotgun::Deliver.delivered_record(plain_item).key?("signatures")
   end
 
+  # --- signatures on the other branches ---------------------------------------
+
+  # Each extra is checked on its own uncovered commits (tip ^review ^base),
+  # on the host, and its also-kept row carries the review row's wording.
+  def test_a_signing_session_checks_each_extras_uncovered_commits
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    home = File.join(@tmp, "home1")
+    key = SigningHelper.with_signing_key(home)
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    signed_in(s[:clone], home, "review work")
+    git_in(s[:clone], "switch", "-q", "-c", "experiment")
+    signed_in(s[:clone], home, "try one")
+    commit(s[:clone], "try two")
+    git_in(s[:clone], "switch", "-q", "shotgun/#{id}")
+    branch_with(s[:clone], "all-signed", commits: 0)
+    git_in(s[:clone], "switch", "-q", "all-signed")
+    signed_in(s[:clone], home, "signed only")
+    git_in(s[:clone], "switch", "-q", "shotgun/#{id}")
+    s[:record]["signing"] = key.to_record
+
+    item = prepare([s[:record]]).first.first
+    assert_equal({agent: 1, unsigned: 0, other: 0}, item.signatures)
+    by_name = item.extras.to_h { |e| [e.name, e.signatures] }
+    assert_equal({"all-signed" => {agent: 1, unsigned: 0, other: 0},
+                  "experiment" => {agent: 1, unsigned: 1, other: 0}}, by_name)
+    assert_equal ["      also kept: shotgun/#{id}-all-signed  (1 commit, signed by agent key)",
+                  "      also kept: shotgun/#{id}-experiment  (2 commits, 1 unsigned)"],
+                 item.extras.map { |e| Shotgun::Deliver.also_kept_line(e, id) }
+  end
+
+  def test_without_a_review_branch_each_extra_still_gets_its_verdict
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    home = File.join(@tmp, "home1")
+    key = SigningHelper.with_signing_key(home)
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    git_in(s[:clone], "switch", "-q", "-c", "experiment")
+    signed_in(s[:clone], home, "try one")
+    git_in(s[:clone], "switch", "-q", "shotgun/#{id}")
+    s[:record]["signing"] = key.to_record
+
+    item = prepare([s[:record]]).first.first
+    refute item.review?
+    assert_nil item.signatures
+    assert_equal "      also kept: shotgun/#{id}-experiment  (1 commit, signed by agent key)",
+                 Shotgun::Deliver.also_kept_line(item.extras.first, id)
+  end
+
+  def test_extras_of_an_unsigned_session_carry_no_verdict
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 1)
+    item = prepare([s[:record]]).first.first
+    assert_nil item.extras.first.signatures
+    assert_equal "      also kept: shotgun/#{id}-experiment  (1 commit)", Shotgun::Deliver.also_kept_line(item.extras.first, id)
+  end
+
+  def test_also_kept_line_with_an_unchecked_verdict
+    extra = Shotgun::Deliver::Extra.new(name: "experiment", sha: "x", commits: 2, signatures: :unchecked)
+    assert_equal "      also kept: shotgun/x-experiment  (2 commits, signatures not checked)", Shotgun::Deliver.also_kept_line(extra, "x")
+  end
+
   # --- a clone with a broken branch ref ---------------------------------------
 
   # One unreadable branch ref makes upload-pack refuse the all-branches fetch
@@ -968,6 +1031,11 @@ class Shotgun::DeliverTest < Minitest::Test
   # plus the host-side record that points at it.
   def signed(home, message)
     system(*GIT, "-C", @host, "-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(home)}",
+           "commit", "-q", "--allow-empty", "-S", "-m", message, exception: true)
+  end
+
+  def signed_in(dir, home, message)
+    system(*GIT, "-C", dir, "-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(home)}",
            "commit", "-q", "--allow-empty", "-S", "-m", message, exception: true)
   end
 

@@ -30,8 +30,9 @@ class Shotgun::Deliver
   # Another clone branch kept beside the review branch. name: the clone's
   # branch name (agent-chosen, already a valid refname: the fetch checks it);
   # sha: its tip; commits: how many of its commits are on neither the review
-  # tip nor the session's base.
-  Extra = Struct.new(:name, :sha, :commits, keyword_init: true) do
+  # tip nor the session's base; signatures: the verdict on those same commits
+  # for a session that ran with signing (as Item#signatures), nil otherwise.
+  Extra = Struct.new(:name, :sha, :commits, :signatures, keyword_init: true) do
     # The literal rule, no special case: the clone's own shotgun/<id> left
     # behind is kept as shotgun/<id>-shotgun/<id>.
     # @param id [String] session id  @return [String] shotgun/<id>-<name>
@@ -206,7 +207,11 @@ class Shotgun::Deliver
         item = Item.new(record: record, clone: clone, tmp_ns: tmp, sha: sha, commits: commits, subject: subject,
                         extras: kept, skipped: left_out, review: review, branches_unread: unread)
         item.targets.each { |branch, target| check_target(repo_dir, branch, target) }
-        item.signatures = signatures(repo_dir, record["base"], sha, record["signing"]) if review && record["signing"].is_a?(Hash)
+        if (signing = record["signing"]).is_a?(Hash)
+          item.signatures = signatures(repo_dir, record["base"], sha, signing) if review
+          # each extra on its own uncovered commits, the ones its row counts
+          kept.each { |e| e.signatures = signatures(repo_dir, record["base"], e.sha, signing, exclude: [sha]) }
+        end
         items << item
       rescue StandardError => e
         # not only Shotgun::Error: Integer() on odd git output or an Errno from
@@ -469,9 +474,11 @@ class Shotgun::Deliver
   end
 
   # @param extra [Extra]  @param id [String] the session id
-  # @return [String] '      also kept: shotgun/<id>-<name>  (2 commits)'
+  # @return [String] '      also kept: shotgun/<id>-<name>  (2 commits)', with
+  #   the review row's signature wording inside the parentheses for a
+  #   signing session ('(2 commits, 1 unsigned)')
   def self.also_kept_line(extra, id)
-    "      also kept: #{printable(extra.branch(id))}  (#{commit_label(extra.commits)})"
+    "      also kept: #{printable(extra.branch(id))}  (#{signature_label(extra.commits, extra.signatures)})"
   end
 
   # @param item [Item]
@@ -513,13 +520,15 @@ class Shotgun::Deliver
     status.success? && raw.split("\n\n", 2).first.to_s.match?(/^gpgsig(-sha256)? /)
   end
 
-  # Verifies base..sha on the host, against the session record's own public
+  # Verifies base..sha (minus anything reachable from `exclude`, so an extra
+  # branch is judged only on the commits its row counts) on the host, against the session record's own public
   # key (so a later rotation or removal doesn't change the verdict). Reads
   # only objects already in the host repo; never raises: a host that can't
   # verify yields :unchecked and the delivery goes ahead.
   # @param signing [Hash] the record's "signing"
+  # @param exclude [Array<String>] SHAs whose history is left out
   # @return [Hash{Symbol=>Integer}, Symbol] {agent:, unsigned:, other:}, or :unchecked
-  def self.signatures(repo_dir, base, sha, signing, keygen: "ssh-keygen")
+  def self.signatures(repo_dir, base, sha, signing, keygen: "ssh-keygen", exclude: [])
     key = signing["public_key"]
     fingerprint = signing["fingerprint"]
     return :unchecked unless key.is_a?(String) && fingerprint.is_a?(String)
@@ -535,7 +544,7 @@ class Shotgun::Deliver
         # git picks the verifier from the signature's armor, so an agent-written PGP or X.509 gpgsig would
         # otherwise run the host's gpg/gpgsm on attacker bytes. Pin both to a no-op.
         "-c", "gpg.program=#{noop_program}", "-c", "gpg.x509.program=#{noop_program}",
-        "-c", "gpg.ssh.program=#{keygen}", "log", "--no-show-signature", "--format=%H%x09%G?%x09%GF", "#{base}..#{sha}"
+        "-c", "gpg.ssh.program=#{keygen}", "log", "--no-show-signature", "--format=%H%x09%G?%x09%GF", sha, "^#{base}", *exclude.map { |x| "^#{x}" }
       )
       return :unchecked unless status.success?
 

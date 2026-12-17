@@ -336,7 +336,7 @@ The agent starts on a branch `shotgun/<session-id>` at the commit you checked ou
 
 ### Signed commits
 
-Add `signing = true` next to `git = true` and the agent's commits are signed with a dedicated agent key, under the agent's own name and email, never yours. Create the key once with `shotgun signing create --name NAME --email EMAIL [--expires 30d]` and register the public key it prints on your forge as a signing key; `shotgun signing status` and `shotgun signing remove` manage it. A missing or expired key refuses the launch. `shotgun deliver` then reports each branch's signatures (`3 commits, all signed by agent key`). The key is readable inside the session, so see [docs/profiles.md](docs/profiles.md#signed-agent-commits) for what is handed in, how long the copy lives, and what a signature does and does not mean.
+Add `signing = true` next to `git = true` and the agent's commits are signed with a dedicated agent key, under the agent's own name and email, never yours. Create the key once with `shotgun signing create --name NAME --email EMAIL [--expires 30d]` and register the public key it prints on your forge as a signing key; `shotgun signing status` and `shotgun signing remove` manage it. A missing or expired key refuses the launch. `shotgun deliver` then reports each branch's signatures (`3 commits, all signed by agent key`), the other branches it keeps included. The key is readable inside the session, so see [docs/profiles.md](docs/profiles.md#signed-agent-commits) for what is handed in, how long the copy lives, and what a signature does and does not mean.
 
 ### `shotgun deliver`
 

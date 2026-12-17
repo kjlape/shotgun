@@ -302,7 +302,10 @@ approval](#overrides-and-approval)).
   key recorded with the session (so a later rotation doesn't change the
   verdict) and adds it to the branch's line: `3 commits, all signed by agent
   key`, `2 commits, 1 unsigned`, `4 commits, 1 unsigned, 1 not signed by
-  agent key`, and so on. Unsigned commits are reported, never held back. If
+  agent key`, and so on. Each other branch kept as `shotgun/<id>-<name>` is
+  checked the same way on the commits its `also kept:` line counts, and
+  that line carries the same wording (`(2 commits, 1 unsigned)`), even when
+  the session has no `shotgun/<id>`. Unsigned commits are reported, never held back. If
   the host can't verify signatures, delivery says `signatures not checked`
   and still delivers.
 
