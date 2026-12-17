@@ -976,6 +976,27 @@ class Shotgun::DeliverTest < Minitest::Test
                  item.extras.map { |e| Shotgun::Deliver.also_kept_line(e, id) }
   end
 
+  # The 60s bound is per session: the review check and every extra's check
+  # draw on one budget, so an agent can't multiply it by making branches.
+  def test_the_review_and_extra_checks_share_one_session_timeout
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "a", commits: 1)
+    branch_with(s[:clone], "b", commits: 1)
+    s[:record]["signing"] = {"public_key" => "k", "fingerprint" => "f"}
+    timeouts = []
+    spy = lambda do |*_args, timeout:, **_kw|
+      timeouts << timeout
+      sleep 0.05
+      [:unchecked, "timed out"]
+    end
+    Shotgun::Deliver.stub(:signatures, spy) { prepare([s[:record]]) }
+    assert_equal 3, timeouts.size
+    assert_operator timeouts.first, :<=, Shotgun::Deliver::SIGNATURE_TIMEOUT
+    timeouts.each_cons(2) { |a, b| assert_operator b, :<, a }
+    assert_operator timeouts.last, :<=, Shotgun::Deliver::SIGNATURE_TIMEOUT - 0.1
+  end
+
   def test_without_a_review_branch_each_extra_still_gets_its_verdict
     skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
     home = File.join(@tmp, "home1")

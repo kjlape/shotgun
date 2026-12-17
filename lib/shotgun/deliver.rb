@@ -208,9 +208,15 @@ class Shotgun::Deliver
                         extras: kept, skipped: left_out, review: review, branches_unread: unread)
         item.targets.each { |branch, target| check_target(repo_dir, branch, target) }
         if (signing = record["signing"]).is_a?(Hash)
-          item.signatures = signatures(repo_dir, record["base"], sha, signing) if review
+          # one SIGNATURE_TIMEOUT for the whole session, so many extras can't
+          # multiply it: a check that starts with none left reports timed out
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + SIGNATURE_TIMEOUT
+          left = -> { [deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max }
+          item.signatures = signatures(repo_dir, record["base"], sha, signing, timeout: left.call) if review
           # each extra on its own uncovered commits, the ones its row counts
-          kept.each { |e| e.signatures = signatures(repo_dir, record["base"], e.sha, signing, exclude: [sha]) }
+          kept.each do |e|
+            e.signatures = signatures(repo_dir, record["base"], e.sha, signing, exclude: [sha], timeout: left.call)
+          end
         end
         items << item
       rescue StandardError => e

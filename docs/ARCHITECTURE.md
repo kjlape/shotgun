@@ -197,7 +197,8 @@ Deliver.prepare          phase 1, no branches:
                          allowed-signers file built from the record's public
                          key) → agent/unsigned/other, or [:unchecked, reason]
                          when the host can't verify or the 60s timeout
-                         kills git's process group (never fails or holds
+                         (one budget per session, shared by HEAD and
+                         every extra) kills git's process group (never fails or holds
                          back; label "signatures not checked (<reason>)",
                          record "signatures":
                          {"unchecked": reason}); with a
