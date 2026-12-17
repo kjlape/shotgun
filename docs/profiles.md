@@ -185,7 +185,10 @@ and never touches a running session. Delivery:
   becomes `shotgun/<id>-shotgun/<id>`). They are listed under the session as
   `also kept:` and counted in the footer as `extra recoverable`; they are
   never merged into anything. Branches whose commits are all already
-  covered are left out. Tags, stashes and commits on no branch are not
+  covered are left out, and a session with some says so on its own line
+  (`skipped N branches already on shotgun/<id> or the base`); a branch still
+  at the starting commit, like the copy of your branch every clone begins
+  with, is not counted. Tags, stashes and commits on no branch are not
   kept. A session is marked delivered only once its `shotgun/<id>` and
   every such branch exist; a branch that lands stays, so a rerun picks up
   where it left off without duplicating anything. A session whose own

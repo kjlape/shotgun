@@ -6,7 +6,9 @@ require_relative "deliver"
 # is agent-written, so nothing in it may run on the host: after
 # Deliver.check_clone rules out its redirects, `git ls-remote` asks the same
 # wrapped `git upload-pack --strict` delivery uses for the refs. Host git runs
-# in the host repo (never the clone), copies no objects, and writes nothing.
+# from the directory its caller names (shotgun clean passes "/", since
+# ls-remote needs no repo), never in the clone; it copies no objects and
+# writes nothing.
 # Imperative shell, one job.
 module Shotgun::SessionRefs
   # @param repo_dir [String] where git runs (any directory; ls-remote needs no repo, and the clone is never it)

@@ -105,6 +105,28 @@ module Shotgun
       assert_equal branches, IO.popen(["git", "-C", @repo, "for-each-ref", "--format=%(refname)", "refs/heads"], &:read).split
     end
 
+    def test_prints_how_many_covered_branches_were_skipped
+      id = "20260927-084215-k3f9"
+      session(id, subjects: ["Add slugs to route helpers", "second"])
+      dir = clone(id)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      ["try one", "try two"].each { |s| system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", s, exception: true) }
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      system("git", "-C", dir, "branch", "merged-already", "HEAD~1", exception: true)
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal <<~OUT, out
+        → delivering agent work from 1 completed session:
+            shotgun/#{id}  2 commits  "second"
+              also kept: shotgun/#{id}-experiment  (2 commits)
+              skipped 1 branch already on shotgun/#{id} or the base
+          delivered 2 branches (1 extra recoverable) to #{@repo}
+      OUT
+      branches = IO.popen(["git", "-C", @repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"], &:read).split
+      assert_equal ["master", "shotgun/#{id}", "shotgun/#{id}-experiment"].sort, branches.sort
+    end
+
     # An extra that can't land (planted after prepare by a racing writer)
     # leaves the session pending, its volume kept even with --clean, and the
     # review branch that did land in place for the retry.

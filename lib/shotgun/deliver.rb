@@ -43,8 +43,9 @@ class Shotgun::Deliver
   # commits: base..sha count; subject: tip subject (control chars replaced)
   # signatures: {agent:, unsigned:, other:} for a session that ran with
   # signing, :unchecked when the host couldn't verify, nil otherwise;
-  # extras: the other branches to keep (Array<Extra>, sorted by name)
-  Item = Struct.new(:record, :clone, :tmp_ns, :sha, :commits, :subject, :signatures, :extras, keyword_init: true) do
+  # extras: the other branches to keep (Array<Extra>, sorted by name);
+  # skipped: how many other branches were left out as already covered (Integer)
+  Item = Struct.new(:record, :clone, :tmp_ns, :sha, :commits, :subject, :signatures, :extras, :skipped, keyword_init: true) do
     def branch = Shotgun::Session.branch(record["id"])
 
     # @return [Array<Array(String, String)>] [branch, sha] for the review
@@ -184,6 +185,7 @@ class Shotgun::Deliver
         sha = git(repo_dir, "rev-parse", "--verify", "#{tmp}/HEAD^{commit}").strip
         commits = Integer(git(repo_dir, "rev-list", "--count", "#{record["base"]}..#{sha}").strip)
         kept = extras(repo_dir, tmp, sha, record["base"])
+        left_out = skipped(repo_dir, tmp, sha, record["base"])
         if commits.zero?
           # interim: never pass work on another branch off as an empty session
           raise Shotgun::Error, "has commits only on other branches; not delivered yet" unless kept.empty?
@@ -192,7 +194,7 @@ class Shotgun::Deliver
           next empty << record
         end
         subject = printable(git(repo_dir, "log", "-1", "--format=%s", sha).chomp)
-        item = Item.new(record: record, clone: clone, tmp_ns: tmp, sha: sha, commits: commits, subject: subject, extras: kept)
+        item = Item.new(record: record, clone: clone, tmp_ns: tmp, sha: sha, commits: commits, subject: subject, extras: kept, skipped: left_out)
         item.targets.each { |branch, target| check_target(repo_dir, branch, target) }
         item.signatures = signatures(repo_dir, record["base"], sha, record["signing"]) if record["signing"].is_a?(Hash)
         items << item
@@ -234,6 +236,29 @@ class Shotgun::Deliver
       commits = Integer(git(repo_dir, "rev-list", "--count", tip, "^#{review_sha}", "^#{base}").strip)
       Extra.new(name: ref.delete_prefix(prefix), sha: tip, commits: commits) if commits.positive?
     end.sort_by(&:name)
+  end
+
+  # How many other clone branches were left out on purpose: covered (every
+  # commit already on the review tip or the base, so extras skips them) and
+  # moved off the base (a branch still sitting at the base, like the copy of
+  # the host branch every clone starts with, is untouched and not counted).
+  # The branch HEAD points at is the review branch, never a skipped one; the
+  # fetch doesn't record which branch that is (and a second read of the clone
+  # for its symref would be a second look at agent-written state), so it is
+  # told apart by tip SHA, as in extras. A different branch sitting at the
+  # review tip is therefore not counted either.
+  # @param repo_dir [String]  @param tmp_ns [String] the fetch's namespace
+  # @param review_sha [String] the fetched HEAD  @param base [String] the record's base SHA
+  # @return [Integer]
+  # @raise [Shotgun::Error] when git can't read a fetched branch
+  def self.skipped(repo_dir, tmp_ns, review_sha, base)
+    base_sha = git(repo_dir, "rev-parse", "--verify", "#{base}^{commit}").strip
+    git(repo_dir, "for-each-ref", "--format=%(refname)", "#{tmp_ns}/heads").lines.count do |line|
+      tip = git(repo_dir, "rev-parse", "--verify", "#{line.chomp}^{commit}").strip
+      next false if tip == review_sha || tip == base_sha
+
+      Integer(git(repo_dir, "rev-list", "--count", tip, "^#{review_sha}", "^#{base_sha}").strip).zero?
+    end
   end
 
   # A branch delivery will create: absent, or already at the same SHA (a
@@ -434,6 +459,16 @@ class Shotgun::Deliver
   # @return [String] '      also kept: shotgun/<id>-<name>  (2 commits)'
   def self.also_kept_line(extra, id)
     "      also kept: #{printable(extra.branch(id))}  (#{commit_label(extra.commits)})"
+  end
+
+  # @param item [Item]
+  # @return [String, nil] '      skipped 2 branches already on shotgun/<id> or the base';
+  #   nil when none were skipped
+  def self.skipped_line(item)
+    n = item.skipped.to_i
+    return nil unless n.positive?
+
+    "      skipped #{n} branch#{"es" unless n == 1} already on #{printable(item.branch)} or the base"
   end
 
   # @param count [Integer] branches created, extras included  @param repo [String]
