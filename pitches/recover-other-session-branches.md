@@ -1,8 +1,8 @@
 ---
-status: in_progress
+status: completed
 pitched: 2026-12-17
 started: 2026-12-17
-completed: ~
+completed: 2026-12-17
 audited: ~
 slices: slices/recover-other-session-branches/
 ---

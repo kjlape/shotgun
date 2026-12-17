@@ -1,6 +1,6 @@
 ---
-status: planned
-completed: ~
+status: completed
+completed: 2026-12-17
 audited: ~
 wave: 1
 est_loc: 110

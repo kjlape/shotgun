@@ -1,8 +1,8 @@
 ---
-status: planned
+status: completed
 pitch: pitches/recover-other-session-branches.md
 cycle_started: 2026-12-17
-cycle_completed: ~
+cycle_completed: 2026-12-17
 audited: ~
 ---
 

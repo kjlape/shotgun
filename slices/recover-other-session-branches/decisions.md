@@ -124,3 +124,12 @@ When the branch list can't be read (podman missing, a poisoned clone): say so on
 - **(c) Only `clean --json` gains `"branches"`,** so a supervisor can see what a discard would lose; no record change.
 
 **Recommendation:** (a), to stay inside the appetite; file an enhancement if an unattended supervisor needs it.
+
+## Post-review decisions (2026-12-17)
+
+Made after the review of the built cycle; all answered by the human.
+
+- **Broken branch ref in the clone.** Delivery falls back to fetching `HEAD` only, lands the review branch, and leaves the session pending (not marked delivered). Stdout shows `other branches could not be read; session left undelivered` under the session's row; stderr shows `shotgun: session <id>: other branches could not be read; left undelivered`. Exit status is 2.
+- **Footer.** It keeps counting branches created, so a session left pending after its review branch landed still counts in `delivered N branches`. Unchanged.
+- **Signatures on extra branches.** In a signing session each extra branch is signature-checked and its verdict shown on its `also kept:` row, in the same wording as the review row. Display only: nothing is saved in the session record, in line with Q9 (no JSON or record changes).
+- **Second branch at exactly the review tip.** It is not counted as skipped, because counting it would need an extra read of the clone.

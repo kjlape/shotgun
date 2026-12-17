@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-12-17 (recover-other-session-branches betted and sliced; backend seam cycle merged to master 2026-12-11; four sandbox bugs fixed on `cycle/sandbox-bug-fixes`, merged with master, landing with that branch)
+**Last updated:** 2026-12-17 (recover-other-session-branches built and completed on `cycle/recover-other-session-branches`, awaiting landing; backend seam cycle merged to master 2026-12-11; four sandbox bugs fixed on `cycle/sandbox-bug-fixes`, merged with master, landing with that branch)
 
 ---
 
@@ -32,6 +32,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [backend seam](pitches/backend-seam.md) | ✅ completed 2026-12-05 on `cycle/backend-seam` (lands with that branch) | [slices/backend-seam/](slices/backend-seam/00-overview.md); decisions D1–D25 in [decisions.md](slices/backend-seam/decisions.md) |
 | [unattended app readiness](enhancements/unattended-app-readiness-roadmap.md) (roadmap cycle) | ✅ completed 2026-12-05 on `cycle/unattended-app-readiness` (lands with that branch) | pitches [byo-cli-coding-agent](pitches/byo-cli-coding-agent.md) and [herdr-state-broker](pitches/herdr-state-broker.md); enhancements [workspace-secret-masking](enhancements/archive/workspace-secret-masking.md), [network-egress-policy](enhancements/archive/network-egress-policy.md), [machine-readable-session-lifecycle](enhancements/archive/machine-readable-session-lifecycle.md), [unattended-profile-restriction](enhancements/archive/unattended-profile-restriction.md), [resource-limits](enhancements/archive/resource-limits.md), [session-volume-cleanup](enhancements/archive/session-volume-cleanup.md); [docs/services.md](docs/services.md); acceptance test `test/shotgun/unattended_acceptance_integration_test.rb` |
 | [agent commit signing](pitches/agent-commit-signing.md) | ✅ completed 2026-12-05 on `cycle/agent-commit-signing` (lands with that branch) | [slices/agent-commit-signing/](slices/agent-commit-signing/) |
+| [recover other session branches](pitches/recover-other-session-branches.md) | ✅ completed 2026-12-17 on `cycle/recover-other-session-branches` (awaiting landing; lands with that branch) | [slices/recover-other-session-branches/](slices/recover-other-session-branches/00-overview.md); decisions Q1–Q9 and post-review decisions in [decisions.md](slices/recover-other-session-branches/decisions.md); slice 05 dropped (Q9); follow-up bugs in `bugs/` |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 
@@ -104,7 +105,6 @@ Fixed bugs are in `bugs/archive/`.
 
 ## In progress
 
-- [recover-other-session-branches](pitches/recover-other-session-branches.md): `shotgun deliver` keeps work the agent left on other branches as `shotgun/<id>-<name>`, and `shotgun clean` names them before a discard. Betted 2026-12-17 as written (stress test skipped by the author's choice), sliced on `cycle/recover-other-session-branches`: [slices/recover-other-session-branches/](slices/recover-other-session-branches/00-overview.md). Nine open product questions in [decisions.md](slices/recover-other-session-branches/decisions.md) block dispatch.
 
 ---
 
