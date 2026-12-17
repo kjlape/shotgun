@@ -268,7 +268,7 @@ class Shotgun::Plan
       workspace: Shotgun::Sandbox::Workspace.new(repo: abs, git: !session.nil?, handle: session&.fetch("volume")),
       agent_state_repo: abs,
       binds: Shotgun::Sandbox.binds(mounts: mounts, git_mount: git_mount, guards: git_guards,
-                                    forward: forward.mounts, git: !session.nil?),
+                                    forward: forward.mounts, git: !session.nil?, session_files: files_dir),
       masks: masks.masked,
       mask_source: mask_source,
       egress: policy,

@@ -151,6 +151,25 @@ class Shotgun::BackendPodmanRenderTest < Minitest::Test
     end
   end
 
+  def test_mounts_report_counts_writable_session_overlays_not_lists_them
+    writable = Shotgun::Mask::Entry.new(rel: ".claude/settings.local.json", dir: false, writable: true,
+                                        source: "/s/files/s1/mask-0123456789abcdef.json")
+    spec = sandbox(facts(masks: [writable, Shotgun::Mask::Entry.new(rel: ".env", dir: false)], mask_source: "/e"))
+    argv = Shotgun::Launch.stub(:interactive?, false) { Podman.render(spec) }
+    assert(argv.any? { |a| a.start_with?("#{writable.source}:") }, "the overlay is bound")
+    sources = Podman.mounts_report(spec, argv).map { |m| m["source"] }
+    refute_includes sources, writable.source
+    refute_includes sources, "/e"
+  end
+
+  def test_a_session_file_is_relabelled_read_only
+    spec = sandbox(facts)
+    spec.binds = [Shotgun::Sandbox::Bind.new(host: "/s/files/s1/claude-settings.json",
+                                             at: "/home/dev/.claude/settings.json", mode: :ro, origin: :session_file)]
+    argv = Shotgun::Launch.stub(:interactive?, false) { Podman.render(spec) }
+    assert_includes argv, "/s/files/s1/claude-settings.json:/home/dev/.claude/settings.json:ro,z"
+  end
+
   def test_an_unknown_bind_origin_is_a_bug
     spec = sandbox(facts)
     spec.binds = [Shotgun::Sandbox::Bind.new(host: "/x", at: "/y", mode: :ro, origin: :mystery)]

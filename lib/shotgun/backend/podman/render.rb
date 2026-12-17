@@ -78,7 +78,10 @@ module Shotgun::Backend::Podman
   # podman's SELinux labelling: whitelisted paths and a writable git common
   # dir take Launch's shared "z" default (other sandboxes and the host keep
   # using them); git mode's read-only common dir is relabelled shared like
-  # /host ("ro,z"); guards and forwarded config bind without a relabel.
+  # /host ("ro,z"); guards and forwarded config bind without a relabel; a
+  # session's own file is relabelled ("ro,z"): Shotgun owns it, so that
+  # costs nothing, and without it SELinux keeps the sandbox out of
+  # ~/.local/state.
   # @param bind [Shotgun::Sandbox::Bind]
   # @return [Array<String>]
   def self.extra_mount(bind)
@@ -86,6 +89,7 @@ module Shotgun::Backend::Podman
     when :whitelist then [bind.host, bind.at]
     when :git_common_dir then bind.mode == :ro ? [bind.host, bind.at, "ro,z"] : [bind.host, bind.at]
     when :git_guard, :forward then [bind.host, bind.at, bind.mode.to_s]
+    when :session_file then [bind.host, bind.at, "#{bind.mode},z"]
     else raise ArgumentError, "unknown bind origin #{bind.origin.inspect}"
     end
   end

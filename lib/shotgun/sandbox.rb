@@ -33,7 +33,10 @@ module Shotgun::Sandbox
   # origin: why it is there — :whitelist (.pi-sandbox paths under ~),
   #   :git_common_dir (a linked worktree's common git dir), :git_guard (the
   #   pinned .git and its read-only hooks/config), :forward (the agent's
-  #   vetted read-only config, Harness)
+  #   vetted read-only config, Harness), :session_file (a read-only copy
+  #   Shotgun wrote for this session alone, Paths.session_files: the
+  #   filtered Claude Code settings; the backend may relabel it, nothing
+  #   else uses it)
   Bind = Struct.new(:host, :at, :mode, :origin, keyword_init: true)
 
   # repo: the host repo, expanded
@@ -72,7 +75,8 @@ module Shotgun::Sandbox
                     keyword_init: true)
 
   # Maps Plan's existing mount shapes to Binds, in today's mount order:
-  # whitelist, git common dir, guards, forward.
+  # whitelist, git common dir, guards, forward (a forwarded file Shotgun
+  # wrote under the session's own files dir is a :session_file).
   # @param mounts [Array<Array(String, String)>] Paths.mounts' [host, at]
   #   pairs (writable)
   # @param git_mount [Array(String, String), nil] GitDir.mount's [host, at]
@@ -82,13 +86,18 @@ module Shotgun::Sandbox
   #   "ro"]
   # @param git [Boolean] git mode: the common dir is then read-only, as the
   #   whole host repo is
+  # @param session_files [String, nil] the session's own files dir
+  #   (Paths.session_files_path)
   # @return [Array<Bind>]
-  def self.binds(mounts:, git_mount:, guards:, forward:, git:)
+  def self.binds(mounts:, git_mount:, guards:, forward:, git:, session_files: nil)
     [
       *mounts.map { |host, at| Bind.new(host: host, at: at, mode: :rw, origin: :whitelist) },
       *([Bind.new(host: git_mount[0], at: git_mount[1], mode: git ? :ro : :rw, origin: :git_common_dir)] if git_mount),
       *guards.map { |host, at, opts| Bind.new(host: host, at: at, mode: opts.to_sym, origin: :git_guard) },
-      *forward.map { |host, at, _opts| Bind.new(host: host, at: at, mode: :ro, origin: :forward) }
+      *forward.map do |host, at, _opts|
+        own = session_files && File.dirname(host) == session_files
+        Bind.new(host: host, at: at, mode: :ro, origin: own ? :session_file : :forward)
+      end
     ]
   end
 end
