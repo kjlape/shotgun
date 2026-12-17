@@ -1023,6 +1023,8 @@ class Shotgun::DeliverTest < Minitest::Test
 
   def test_unread_line_is_nil_when_every_branch_was_read
     assert_nil Shotgun::Deliver.unread_line(Shotgun::Deliver::Item.new(record: { "id" => "x" }))
+    assert_equal "session x\e: other branches could not be read; left undelivered".sub("\e", "?"),
+                 Shotgun::Deliver.unread_failure(Shotgun::Deliver::Item.new(record: { "id" => "x\e" }))
   end
 
   private

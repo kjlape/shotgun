@@ -200,7 +200,9 @@ and never touches a running session. Delivery:
   `shotgun/<id>` when it has new commits, and prints `other branches could
   not be read; session left undelivered` under the session: the session
   stays pending (so `shotgun clean` keeps warning about it and
-  `deliver --clean` keeps its storage) and `shotgun deliver` exits 2.
+  `deliver --clean` keeps its storage), the failure is named on stderr like
+  any other (`shotgun: session <id>: other branches could not be read; left
+  undelivered`) and `shotgun deliver` exits 2.
 - **creates branches only.** It never moves an existing branch (a
   `shotgun/<id>` or `shotgun/<id>-<name>` that already exists elsewhere is
   refused, not fast-forwarded, and its session stays pending), and never

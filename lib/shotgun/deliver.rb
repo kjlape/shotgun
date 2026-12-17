@@ -498,6 +498,11 @@ class Shotgun::Deliver
     "      other branches could not be read; session left undelivered" if item.branches_unread
   end
 
+  # @param item [Item]
+  # @return [String] the per-session failure for a session left pending
+  #   because its other branches couldn't be read (stderr, like the rest)
+  def self.unread_failure(item) = session_line(item.record["id"], "other branches could not be read; left undelivered")
+
   # @param count [Integer] branches created, extras included  @param repo [String]
   # @param extra [Integer] how many of them are extras
   # @return [String] "  delivered 3 branches (1 extra recoverable) to <repo>"

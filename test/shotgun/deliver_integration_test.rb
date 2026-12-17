@@ -337,7 +337,7 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
 
       out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
       assert_equal 2, status.exitstatus, out + err
-      assert_equal "", err
+      assert_equal "shotgun: session #{record["id"]}: other branches could not be read; left undelivered\n", err
       assert_equal <<~OUT, out
         → delivering agent work from 1 completed session:
             #{branch}  1 commit  "review work"

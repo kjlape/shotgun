@@ -719,7 +719,6 @@ module Shotgun
       held = [] # dirty or uninspectable sessions: left pending, record untouched
       unmarked = [] # branches that landed but whose record write failed
       failures = [] # per-session prepare failures: those stay pending, the rest land
-      unread = 0 # sessions whose other branches couldn't be read: they land HEAD but stay pending
       # one failure report for every arm: footer for what landed, then the
       # prepare failures, the cause, and the landed-but-unmarked branches
       report = lambda do |cause|
@@ -797,7 +796,7 @@ module Shotgun
           # pending, so clean keeps warning and --clean keeps its volume
           begin
             if item.branches_unread
-              unread += 1
+              failures << Shotgun::Deliver.unread_failure(item)
             else
               Shotgun::Session.write(dir, Shotgun::Deliver.delivered_record(item))
               delivered << item.record
@@ -810,7 +809,7 @@ module Shotgun
           (skipped = Shotgun::Deliver.skipped_line(item)) && puts(skipped)
           (unread_line = Shotgun::Deliver.unread_line(item)) && puts(unread_line)
         end
-        return report.call([]) unless failures.empty? && unmarked.empty? && unread.zero?
+        return report.call([]) unless failures.empty? && unmarked.empty?
 
         puts Shotgun::Deliver.footer(created, repo, extra: extra)
         held.empty? ? 0 : 2

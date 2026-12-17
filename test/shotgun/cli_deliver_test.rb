@@ -261,7 +261,7 @@ module Shotgun
       2.times do
         out, err, status = deliver(@repo, "--clean")
         assert_equal 2, status.exitstatus, err
-        assert_equal "", err
+        assert_equal "shotgun: session #{id}: other branches could not be read; left undelivered\n", err
         assert_equal expected, out
         assert_equal rev(dir, "HEAD"), rev(@repo, "shotgun/#{id}")
         assert_nil ref(@repo, "refs/heads/shotgun/#{id}-experiment")
@@ -282,7 +282,7 @@ module Shotgun
 
       out, err, status = deliver(@repo)
       assert_equal 2, status.exitstatus, err
-      assert_equal "", err
+      assert_equal "shotgun: session #{id}: other branches could not be read; left undelivered\n", err
       assert_equal <<~OUT, out
         → delivering agent work from 1 completed session:
             shotgun/#{id}  no commits on the checked-out branch
