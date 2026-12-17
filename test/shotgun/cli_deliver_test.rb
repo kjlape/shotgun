@@ -74,6 +74,102 @@ module Shotgun
       assert_equal "nothing to deliver\n", out
     end
 
+    def test_keeps_a_branch_the_agent_switched_away_from
+      id = "20260927-084215-k3f9"
+      session(id, subjects: ["Add slugs to route helpers"])
+      dir = clone(id)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      ["try one", "try two"].each { |s| system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", s, exception: true) }
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      head_before = File.read(File.join(@repo, ".git", "HEAD"))
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal <<~OUT, out
+        → delivering agent work from 1 completed session:
+            shotgun/#{id}  1 commit  "Add slugs to route helpers"
+              also kept: shotgun/#{id}-experiment  (2 commits)
+          delivered 2 branches (1 extra recoverable) to #{@repo}
+      OUT
+      assert_equal rev(dir, "HEAD"), rev(@repo, "shotgun/#{id}")
+      assert_equal rev(dir, "experiment"), rev(@repo, "shotgun/#{id}-experiment")
+      assert_equal head_before, File.read(File.join(@repo, ".git", "HEAD"))
+      assert_equal @base, rev(@repo, "master"), "the checked-out branch never moves"
+      assert_equal true, record(id)["delivered"]
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      branches = IO.popen(["git", "-C", @repo, "for-each-ref", "--format=%(refname)", "refs/heads"], &:read).split
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal "nothing to deliver\n", out
+      assert_equal branches, IO.popen(["git", "-C", @repo, "for-each-ref", "--format=%(refname)", "refs/heads"], &:read).split
+    end
+
+    # An extra that can't land (planted after prepare by a racing writer)
+    # leaves the session pending, its volume kept even with --clean, and the
+    # review branch that did land in place for the retry.
+    def test_a_session_whose_extra_cannot_land_stays_pending
+      id = "20260927-084215-k3f9"
+      session(id, subjects: ["work"])
+      dir = clone(id)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", "try", exception: true)
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      hook = File.join(@repo, ".git", "hooks", "reference-transaction")
+      File.write(hook, <<~SH)
+        #!/bin/sh
+        [ "$1" = committed ] || exit 0
+        grep -q ' refs/heads/shotgun/#{id}$' || exit 0
+        git update-ref refs/heads/shotgun/#{id}-experiment #{@base}
+      SH
+      File.chmod(0o755, hook)
+
+      out, err, status = deliver(@repo, "--clean")
+      assert_equal 2, status.exitstatus, err
+      refute_match(/delivered/, out)
+      assert_equal "shotgun: session #{id}: shotgun/#{id}-experiment already exists at #{@base[0, 12]}; not moving it\n", err
+      assert_equal false, record(id)["delivered"]
+      assert_equal rev(dir, "HEAD"), rev(@repo, "shotgun/#{id}")
+      assert_equal @base, rev(@repo, "shotgun/#{id}-experiment"), "a planted branch is never moved"
+      assert File.exist?(File.join(@shim, "volumes", record(id)["volume"])), "not delivered: volume kept"
+      refute File.exist?(File.join(@shim, "removed"))
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+    end
+
+    # A branch already planted before deliver runs fails the session in prepare.
+    def test_an_extra_target_that_exists_elsewhere_fails_the_session
+      id = "20260927-084215-k3f9"
+      session(id, subjects: ["work"])
+      dir = clone(id)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", "try", exception: true)
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      system("git", "-C", @repo, "branch", "shotgun/#{id}-experiment", @base, exception: true)
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_equal "", out
+      assert_equal "shotgun: session #{id}: shotgun/#{id}-experiment already exists at #{@base[0, 12]}; not moving it\n", err
+      assert_equal false, record(id)["delivered"]
+      assert_nil ref(@repo, "refs/heads/shotgun/#{id}")
+    end
+
+    def test_a_session_with_commits_only_on_other_branches_is_not_delivered_yet
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      dir = clone(id)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", "try", exception: true)
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+
+      out, err, status = deliver(@repo, "--clean")
+      assert_equal 2, status.exitstatus, err
+      assert_equal "", out
+      assert_equal "shotgun: session #{id}: has commits only on other branches; not delivered yet\n", err
+      assert_equal false, record(id)["delivered"]
+      assert File.exist?(File.join(@shim, "volumes", record(id)["volume"]))
+    end
+
     def test_a_session_that_ran_with_signing_reports_what_arrived
       skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
       key = SigningHelper.with_signing_key(File.join(@tmp, "keyhome"))

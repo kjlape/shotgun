@@ -712,14 +712,15 @@ module Shotgun
     #   delivered
     # @return [Integer] deliver's status
     def self.deliver_repo(repo, delivered)
-      created = 0
+      created = 0 # branches created, extras included
+      extra = 0 # of those, the other branches kept beside review branches
       held = [] # dirty or uninspectable sessions: left pending, record untouched
       unmarked = [] # branches that landed but whose record write failed
       failures = [] # per-session prepare failures: those stay pending, the rest land
       # one failure report for every arm: footer for what landed, then the
       # prepare failures, the cause, and the landed-but-unmarked branches
       report = lambda do |cause|
-        puts Shotgun::Deliver.footer(created, repo) if created.positive?
+        puts Shotgun::Deliver.footer(created, repo, extra: extra) if created.positive?
         Shotgun::Deliver.failure_lines([*failures, *cause, *unmarked]).each { |line| warn line }
         2
       end
@@ -783,8 +784,10 @@ module Shotgun
 
         puts Shotgun::Deliver.header(items.size)
         width = Shotgun::Deliver.width(items)
+        # yielded only once the review branch and every kept extra exist
         Shotgun::Deliver.create_branches(repo, items) do |item|
-          created += 1
+          created += 1 + item.extras.size
+          extra += item.extras.size
           # the branch already landed: a failed mark must not abort the
           # remaining sessions or pose as a failed delivery
           begin
@@ -794,10 +797,11 @@ module Shotgun
             unmarked << Shotgun::Deliver.unmarked_line(item, e.message)
           end
           puts Shotgun::Deliver.line(item, width)
+          item.extras.each { |e| puts Shotgun::Deliver.also_kept_line(e, item.record["id"]) }
         end
         return report.call([]) unless failures.empty? && unmarked.empty?
 
-        puts Shotgun::Deliver.footer(created, repo)
+        puts Shotgun::Deliver.footer(created, repo, extra: extra)
         held.empty? ? 0 : 2
       rescue Shotgun::Error => e
         report.call(e.respond_to?(:failures) ? e.failures : [e.message])
