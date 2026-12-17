@@ -104,7 +104,7 @@ None.
 
 ## Pitched (`pitches/`, awaiting stress test and betting)
 
-- none
+- [host-project-config](pitches/host-project-config.md): per-repo sandbox settings kept on the developer's machine under `~/.config/shotgun/projects/`, matched by origin remote, so repos need no Shotgun files and fresh worktrees need no approval
 
 ---
 
