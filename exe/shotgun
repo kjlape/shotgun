@@ -555,7 +555,10 @@ module Shotgun
     end
 
     # remove [--yes]: deletes the key after a y/N on a terminal (D6). No key
-    # is not an error (D21). Running sessions keep the copy they were given.
+    # is not an error (D21), but it still sweeps ended sessions' leftover key
+    # copies: a SIGKILLed launcher can leave one behind after the key was
+    # removed, and someone rotating a compromised key runs this again to be
+    # sure nothing is left. Running sessions keep the copy they were given.
     def self.signing_remove(argv)
       yes = argv.delete("--yes")
       return usage_error("signing remove takes only --yes") unless argv.empty?
@@ -564,6 +567,8 @@ module Shotgun
         key = Shotgun::Signing.stored
         if key.nil?
           puts "no agent key"
+          swept = signing_sweep_secrets
+          puts "  removed #{swept} leftover key #{swept == 1 ? "copy" : "copies"} of ended sessions" unless swept.nil?
           return 0
         end
         unless yes

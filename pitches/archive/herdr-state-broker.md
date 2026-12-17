@@ -4,7 +4,7 @@ pitched: 2026-11-02
 started: 2026-12-05
 completed: 2026-12-05
 audited: ~
-slices: slices/herdr-state-broker/
+slices: slices/archive/herdr-state-broker/
 ---
 
 # In-band agent state for herdr — pitch

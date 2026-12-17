@@ -812,7 +812,7 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal "3 commits, none signed by agent key", label.(3, 0, 0, 3)
     assert_equal "3 commits, 2 not signed by agent key", label.(3, 1, 0, 2)
     assert_equal "1 commit", Shotgun::Deliver.signature_label(1, nil)
-    assert_equal "2 commits, signatures not checked", Shotgun::Deliver.signature_label(2, :unchecked)
+    assert_equal "2 commits, signatures not checked (timed out)", Shotgun::Deliver.signature_label(2, [:unchecked, "timed out"])
   end
 
   def test_signatures_classify_against_the_records_key
@@ -868,13 +868,66 @@ class Shotgun::DeliverTest < Minitest::Test
     refute File.exist?(marker), "host gpg ran on an agent-written signature"
   end
 
-  def test_signatures_are_unchecked_when_the_host_cannot_verify
+  def test_signatures_are_unchecked_with_a_reason_when_the_host_cannot_verify
     skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
     key = SigningHelper.with_signing_key(File.join(@tmp, "home1"))
     commit(@host, "plain")
-    assert_equal :unchecked, Shotgun::Deliver.signatures(@host, @base, rev(@host, "HEAD"), key.to_record, keygen: "/nonexistent")
-    assert_equal :unchecked, Shotgun::Deliver.signatures(@host, @base, "0" * 40, key.to_record)
-    assert_equal :unchecked, Shotgun::Deliver.signatures(@host, @base, rev(@host, "HEAD"), key.to_record.merge("public_key" => "x\ny"))
+    head = rev(@host, "HEAD")
+    record = key.to_record
+    check = ->(want, *args, **kw) { assert_equal [:unchecked, want], Shotgun::Deliver.signatures(@host, @base, *args, **kw) }
+
+    check.("ssh-keygen not found", head, record, keygen: "/nonexistent")
+    check.("key has control characters", head, record.merge("public_key" => "x\ny"))
+    check.("no key recorded", head, record.merge("public_key" => nil))
+    check.("no key recorded", head, record.merge("fingerprint" => 5))
+    verdict = Shotgun::Deliver.signatures(@host, @base, "0" * 40, record)
+    assert_equal :unchecked, verdict[0]
+    assert_match(/\Agit log failed \(.{1,80}\)\z/, verdict[1])
+  end
+
+  def test_git_failure_reason_is_sanitized_and_capped
+    reason = Shotgun::Deliver.git_failure_reason("fatal: bad \e[31mobject\n" + "x" * 500)
+    assert_equal "git log failed (fatal: bad ?[31mobject)", reason
+    assert_equal "git log failed", Shotgun::Deliver.git_failure_reason("")
+    assert_operator Shotgun::Deliver.git_failure_reason("y" * 500).length, :<=, "git log failed ()".length + 80
+  end
+
+  def test_signatures_report_an_io_error_as_unchecked
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    key = SigningHelper.with_signing_key(File.join(@tmp, "home1"))
+    boom = ->(*) { raise Errno::EIO }
+    Shotgun::Deliver.stub(:capture_bounded, boom) do
+      assert_equal [:unchecked, "i/o error (EIO)"], Shotgun::Deliver.signatures(@host, @base, "HEAD", key.to_record)
+    end
+  end
+
+  def test_a_slow_signature_check_times_out_and_leaves_no_process_behind
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    home = File.join(@tmp, "home1")
+    key = SigningHelper.with_signing_key(home)
+    signed(home, "a1")
+    pidfile = File.join(@tmp, "keygen.pid")
+    slow = File.join(@tmp, "slow-keygen")
+    File.write(slow, "#!/bin/sh\necho $$ > #{pidfile}\nsleep 30\n")
+    File.chmod(0o755, slow)
+
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    verdict = Shotgun::Deliver.signatures(@host, @base, rev(@host, "HEAD"), key.to_record, keygen: slow, timeout: 1)
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 10
+    assert_equal [:unchecked, "timed out"], verdict
+    pid = Integer(File.read(pidfile).strip)
+    gone = 50.times.any? do
+      Process.kill(0, pid)
+      sleep 0.1
+      false
+    rescue Errno::ESRCH
+      true
+    end
+    assert gone, "the verifier child outlived the timeout"
+  end
+
+  def test_the_signature_timeout_is_sixty_seconds
+    assert_equal 60, Shotgun::Deliver::SIGNATURE_TIMEOUT
   end
 
   def test_prepare_and_delivered_record_carry_the_verdict
@@ -923,6 +976,27 @@ class Shotgun::DeliverTest < Minitest::Test
                  item.extras.map { |e| Shotgun::Deliver.also_kept_line(e, id) }
   end
 
+  # The 60s bound is per session: the review check and every extra's check
+  # draw on one budget, so an agent can't multiply it by making branches.
+  def test_the_review_and_extra_checks_share_one_session_timeout
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "a", commits: 1)
+    branch_with(s[:clone], "b", commits: 1)
+    s[:record]["signing"] = {"public_key" => "k", "fingerprint" => "f"}
+    timeouts = []
+    spy = lambda do |*_args, timeout:, **_kw|
+      timeouts << timeout
+      sleep 0.05
+      [:unchecked, "timed out"]
+    end
+    Shotgun::Deliver.stub(:signatures, spy) { prepare([s[:record]]) }
+    assert_equal 3, timeouts.size
+    assert_operator timeouts.first, :<=, Shotgun::Deliver::SIGNATURE_TIMEOUT
+    timeouts.each_cons(2) { |a, b| assert_operator b, :<, a }
+    assert_operator timeouts.last, :<=, Shotgun::Deliver::SIGNATURE_TIMEOUT - 0.1
+  end
+
   def test_without_a_review_branch_each_extra_still_gets_its_verdict
     skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
     home = File.join(@tmp, "home1")
@@ -951,8 +1025,8 @@ class Shotgun::DeliverTest < Minitest::Test
   end
 
   def test_also_kept_line_with_an_unchecked_verdict
-    extra = Shotgun::Deliver::Extra.new(name: "experiment", sha: "x", commits: 2, signatures: :unchecked)
-    assert_equal "      also kept: shotgun/x-experiment  (2 commits, signatures not checked)", Shotgun::Deliver.also_kept_line(extra, "x")
+    extra = Shotgun::Deliver::Extra.new(name: "experiment", sha: "x", commits: 2, signatures: [:unchecked, "timed out"])
+    assert_equal "      also kept: shotgun/x-experiment  (2 commits, signatures not checked (timed out))", Shotgun::Deliver.also_kept_line(extra, "x")
   end
 
   # --- a clone with a broken branch ref ---------------------------------------
@@ -1025,6 +1099,14 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_nil Shotgun::Deliver.unread_line(Shotgun::Deliver::Item.new(record: { "id" => "x" }))
     assert_equal "session x\e: other branches could not be read; left undelivered".sub("\e", "?"),
                  Shotgun::Deliver.unread_failure(Shotgun::Deliver::Item.new(record: { "id" => "x\e" }))
+  end
+
+  def test_delivered_record_stores_the_unchecked_reason
+    item = Shotgun::Deliver::Item.new(record: Shotgun::Session.new_record(@host, id: "20260927-110000-cccc", base: @base),
+                                      commits: 1, signatures: [:unchecked, "ssh-keygen not found"])
+    record = Shotgun::Deliver.delivered_record(item)
+    assert_equal({"unchecked" => "ssh-keygen not found"}, record["signatures"])
+    assert_equal "1 commit, signatures not checked (ssh-keygen not found)", Shotgun::Deliver.signature_label(1, item.signatures)
   end
 
   private

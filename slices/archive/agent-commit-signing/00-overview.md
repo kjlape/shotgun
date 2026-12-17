@@ -1,6 +1,6 @@
 ---
 status: completed
-pitch: pitches/agent-commit-signing.md
+pitch: pitches/archive/agent-commit-signing.md
 cycle_started: 2026-12-05
 cycle_completed: 2026-12-05
 audited: ~
@@ -26,7 +26,7 @@ audited: ~
 | Fix-tail rate | n/a | |
 | Team norm | not established (<5 PRs; the 1.5× default is used) | |
 
-Every estimate is bottom-up × 1.5 with `analogue: none (team norm not established)`. For a sense of scale, the previous cycle (`slices/byo-cli-coding-agent/00-overview.md`, Size review) came in at 403 actual LOC against 495 estimated (0.81×), so these estimates probably err high.
+Every estimate is bottom-up × 1.5 with `analogue: none (team norm not established)`. For a sense of scale, the previous cycle (`slices/archive/byo-cli-coding-agent/00-overview.md`, Size review) came in at 403 actual LOC against 495 estimated (0.81×), so these estimates probably err high.
 
 ## Prerequisites
 
@@ -80,7 +80,7 @@ Total estimate: ~700 LOC (non-test, non-doc). Median `est_loc`: 90.
 |---|---|---|---|
 | `exe/shotgun` | 01 (W1); 02, 03, 04, 05 (W2); 07 (W3) | 01: the `when "signing"` dispatch line, `signing`/`signing_create`/`signing_status` (new methods placed right after `scaffold`, before `deliver`), `USAGE`/`help` lines. 02: the `when "remove"` arm inside `signing` and a new `signing_remove` method placed after `signing_status`; the `USAGE`/`help` text for remove. 03: one new `rescue Shotgun::SigningRefused` clause in `launch_command` between the `Profile::NotAllowed` and `Shotgun::Error` rescues (`:120-131`). 04: `cleanup_session` (`:897-908`) body, `clean_plan` (`:650-689`) and `clean_everywhere` (`:695-716`) additions. 05: the one `mark_delivered` call in `deliver_repo` (`:559`), only if D15's optional record is kept. 07: `run_session` (`:264-283`). | Different methods, at least ~40 lines apart, so git's 3-way merge is clean. In wave 2 only 02 touches `USAGE`/`help`. The Manager merges wave-2 branches one at a time and runs `bundle exec rake` after each. If a hunk still conflicts, keep both sides; no slice deletes another's lines. |
 | `lib/shotgun/plan.rb` | 03 (W2), 07 (W3) | 03: `Plan` struct field `signing`, the key check before `Approval.request`, the request argument, summary lines, `Plan.new`. 07: `RepoLaunch` `key_args`, the identity/`setup_command(signing:)` branch at `:163-175`. | Serialized: 07 depends on 03. |
-| `test/shotgun/plan_test.rb` | 03, 07 | each appends its own tests above `private` (see the note in `slices/byo-cli-coding-agent/00-overview.md` Build notes about tests below `private` never running) | Serialized. |
+| `test/shotgun/plan_test.rb` | 03, 07 | each appends its own tests above `private` (see the note in `slices/archive/byo-cli-coding-agent/00-overview.md` Build notes about tests below `private` never running) | Serialized. |
 | `lib/shotgun/signing.rb` | 01 (owner), 02 | 02 appends `Signing.remove` after `Signing.create` | Only 02 touches it in wave 2. 03 puts its refusal error in `lib/shotgun/error.rb` and its check in `plan.rb`, so it does not touch this file. |
 | `test/shotgun/cli_signing_test.rb` | 01 (owner), 02 | 02 appends remove tests | Only 02 in wave 2. |
 | `lib/shotgun.rb` | 01, 04 | 01 adds `require_relative "shotgun/signing"` right after `"shotgun/approval"`. 04 adds `require_relative "shotgun/key_transport"` right after `"shotgun/egress"` | Different anchor lines, and 01 merges first. |

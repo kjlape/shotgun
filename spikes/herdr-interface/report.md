@@ -10,7 +10,7 @@ This report summarises the whole investigation. The evidence of record is `findi
 
 - Everything that works was verified with pi, the build workflow's agent.
 - `blocked` (approval prompts) was never observed, so it cannot be promised to users of other agents.
-- herdr must not become a dependency or a definition input for `pitches/byo-cli-coding-agent.md`.
+- herdr must not become a dependency or a definition input for `pitches/archive/byo-cli-coding-agent.md`.
 - Sandbox containers must be cleaned up on pane close before any unattended run (see Findings against Shotgun).
 
 ## Verdicts

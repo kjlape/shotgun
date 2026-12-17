@@ -12,7 +12,7 @@ An agent can create any number of branches in its clone. `extras` and `skipped` 
 
 **Impact:**
 - A slow deliver and a long list of host branches in the repo and in the summary. The agent already controls the clone, so this is self-inflicted noise rather than a boundary break. The host branches are plain refs the user can delete.
-- Similar to the existing `deliver-signature-check-has-no-cap-or-timeout` bug.
+- Similar to the archived `deliver-signature-check-has-no-cap-or-timeout` bug. Its 60s signature-check timeout covers the review branch and every extra together, so many branches can't stretch it.
 
 **Fix direction:**
 - Cap the extras kept (for example 20), say how many were dropped, and count the rest as skipped. The cap and wording are a product decision for the human.

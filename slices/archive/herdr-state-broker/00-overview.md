@@ -1,6 +1,6 @@
 ---
 status: completed
-pitch: pitches/herdr-state-broker.md
+pitch: pitches/archive/herdr-state-broker.md
 cycle_started: 2026-12-05
 cycle_completed: 2026-12-05
 audited: ~

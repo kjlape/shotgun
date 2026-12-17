@@ -1,6 +1,6 @@
 # agent-commit-signing — decisions made by the user (2026-12-05)
 
-Pitch: pitches/agent-commit-signing.md (SSH signing key, as pitched; no GPG). Pitch review (stress-test-pitch) explicitly SKIPPED: user approves the bet.
+Pitch: pitches/archive/agent-commit-signing.md (SSH signing key, as pitched; no GPG). Pitch review (stress-test-pitch) explicitly SKIPPED: user approves the bet.
 
 | # | Decision |
 |---|---|

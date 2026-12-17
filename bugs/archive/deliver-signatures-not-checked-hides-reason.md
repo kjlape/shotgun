@@ -9,3 +9,7 @@
 **Impact:** low. The verdict is advisory and the delivery proceeds, as D14 requires. The cost is diagnosis time. The adversary reviewer also noted the agent controls the commit objects `git log` walks, so input that makes it exit non-zero turns a `none signed by agent key` result into the neutral `signatures not checked`. The auditor challenged the warning rating (no verdict is computed wrongly, D14 is followed) and put it at info at most.
 
 **Fix direction:** the user chose not to fix this in the agent commit signing cycle (disputed review finding); the human decides later. If taken up: return `[:unchecked, reason]`, print the reason once per deliver on stderr, and optionally record `"signatures" => "unchecked"`.
+
+## Decision
+
+2026-12-17: Fixed on `cycle/signing-bug-fixes` (7411f1d, 1a0735b). The human chose inline plus record over a stderr note. The label now reads `signatures not checked (<reason>)`, and the delivered record stores `"signatures" => {"unchecked" => reason}`, so the field is always an object (a checked session still records the counts object).

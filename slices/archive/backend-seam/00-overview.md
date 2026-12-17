@@ -1,6 +1,6 @@
 ---
 status: completed
-pitch: pitches/backend-seam.md
+pitch: pitches/archive/backend-seam.md
 cycle_started: 2026-12-05
 cycle_completed: ~
 audited: ~
@@ -20,7 +20,7 @@ audited: ~
 |---|---|---|
 | PRs sampled | 0 PRs. Used instead: the previous cycle's 7 slice commits | This repo has no PR flow: cycles land as branches. `git log --shortstat -- lib exe` on `db53a81`, `13e5cbd`, `ef38258`, `60ad507`, `7dc87d4`, `e804cc0`, `a27c0c2` |
 | Passed screen / failed | n/a | commits have no review rounds to screen |
-| Estimate vs actual, previous cycle (lib+exe insertions+deletions, comments included) | 01 195→287, 02 55→59, 03 120→113, 04 180→237, 05 90→92, 06 30→33, 07 30→59 | `slices/agent-commit-signing/` `est_loc` against the commits above |
+| Estimate vs actual, previous cycle (lib+exe insertions+deletions, comments included) | 01 195→287, 02 55→59, 03 120→113, 04 180→237, 05 90→92, 06 30→33, 07 30→59 | `slices/archive/agent-commit-signing/` `est_loc` against the commits above |
 | Median actual/estimate | ≈1.05× (spread 0.94–1.97×) | same |
 | Inflation factor (passing) | 1.5× (default) | |
 | Fix-tail rate | review-fix commits followed that cycle (`f27a643`, `507fe4f`, `2f8bdd1`, `9c624a2`, `ba8af73`) | `git log` |

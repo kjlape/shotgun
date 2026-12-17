@@ -43,7 +43,7 @@ class Shotgun::Deliver
   # wrote (<ns>/HEAD, <ns>/heads/*); sha: the fetched clone HEAD;
   # commits: base..sha count; subject: tip subject (control chars replaced)
   # signatures: {agent:, unsigned:, other:} for a session that ran with
-  # signing, :unchecked when the host couldn't verify, nil otherwise;
+  # signing, [:unchecked, reason] when the host couldn't verify, nil otherwise;
   # extras: the other branches to keep (Array<Extra>, sorted by name);
   # skipped: how many other branches were left out as already covered (Integer)
   # review: false when HEAD has no commits past base and only extras are kept
@@ -208,9 +208,15 @@ class Shotgun::Deliver
                         extras: kept, skipped: left_out, review: review, branches_unread: unread)
         item.targets.each { |branch, target| check_target(repo_dir, branch, target) }
         if (signing = record["signing"]).is_a?(Hash)
-          item.signatures = signatures(repo_dir, record["base"], sha, signing) if review
+          # one SIGNATURE_TIMEOUT for the whole session, so many extras can't
+          # multiply it: a check that starts with none left reports timed out
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + SIGNATURE_TIMEOUT
+          left = -> { [deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max }
+          item.signatures = signatures(repo_dir, record["base"], sha, signing, timeout: left.call) if review
           # each extra on its own uncovered commits, the ones its row counts
-          kept.each { |e| e.signatures = signatures(repo_dir, record["base"], e.sha, signing, exclude: [sha]) }
+          kept.each do |e|
+            e.signatures = signatures(repo_dir, record["base"], e.sha, signing, exclude: [sha], timeout: left.call)
+          end
         end
         items << item
       rescue StandardError => e
@@ -525,33 +531,50 @@ class Shotgun::Deliver
     status.success? && raw.split("\n\n", 2).first.to_s.match?(/^gpgsig(-sha256)? /)
   end
 
+  # Longest the per-session signature check may run. The agent decides how
+  # many commits base..sha holds and git runs ssh-keygen for each signed one,
+  # so a runaway session must not hold up every other session's delivery.
+  SIGNATURE_TIMEOUT = 60
+
+  # Longest an unchecked reason that quotes git's stderr may be. The agent
+  # controls the commit objects git complains about.
+  REASON_LIMIT = 80
+
   # Verifies base..sha (minus anything reachable from `exclude`, so an extra
   # branch is judged only on the commits its row counts) on the host, against the session record's own public
   # key (so a later rotation or removal doesn't change the verdict). Reads
   # only objects already in the host repo; never raises: a host that can't
-  # verify yields :unchecked and the delivery goes ahead.
+  # verify yields [:unchecked, reason] and the delivery goes ahead (D14: the
+  # verdict is advisory). The reason is a short lowercase phrase that is safe
+  # to print and store.
   # @param signing [Hash] the record's "signing"
   # @param exclude [Array<String>] SHAs whose history is left out
-  # @return [Hash{Symbol=>Integer}, Symbol] {agent:, unsigned:, other:}, or :unchecked
-  def self.signatures(repo_dir, base, sha, signing, keygen: "ssh-keygen", exclude: [])
+  # @param timeout [Numeric] seconds before git and its children are killed
+  # @return [Hash{Symbol=>Integer}, Array(Symbol, String)] {agent:, unsigned:, other:},
+  #   or [:unchecked, reason]
+  def self.signatures(repo_dir, base, sha, signing, keygen: "ssh-keygen", exclude: [], timeout: SIGNATURE_TIMEOUT)
     key = signing["public_key"]
     fingerprint = signing["fingerprint"]
-    return :unchecked unless key.is_a?(String) && fingerprint.is_a?(String)
-    return :unchecked unless executable?(keygen)
-    return :unchecked if key.empty? || key.match?(/[[:cntrl:]]/) || fingerprint.match?(/[[:cntrl:]]/)
+    return [:unchecked, "no key recorded"] unless key.is_a?(String) && fingerprint.is_a?(String)
+    return [:unchecked, "ssh-keygen not found"] unless executable?(keygen)
+    return [:unchecked, "key has control characters"] if key.empty? || key.match?(/[[:cntrl:]]/) || fingerprint.match?(/[[:cntrl:]]/)
 
     Tempfile.create("shotgun-signers", Dir.tmpdir) do |f|
       f.chmod(0o600)
       f.write("* #{key}\n")
       f.flush
-      out, _err, status = Open3.capture3(
+      result = capture_bounded(
         "git", "-C", repo_dir, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile=#{f.path}",
         # git picks the verifier from the signature's armor, so an agent-written PGP or X.509 gpgsig would
         # otherwise run the host's gpg/gpgsm on attacker bytes. Pin both to a no-op.
         "-c", "gpg.program=#{noop_program}", "-c", "gpg.x509.program=#{noop_program}",
-        "-c", "gpg.ssh.program=#{keygen}", "log", "--no-show-signature", "--format=%H%x09%G?%x09%GF", sha, "^#{base}", *exclude.map { |x| "^#{x}" }
+        "-c", "gpg.ssh.program=#{keygen}", "log", "--no-show-signature", "--format=%H%x09%G?%x09%GF", sha, "^#{base}", *exclude.map { |x| "^#{x}" },
+        timeout: timeout
       )
-      return :unchecked unless status.success?
+      return [:unchecked, "timed out"] if result.nil?
+
+      out, err, status = result
+      return [:unchecked, git_failure_reason(err)] unless status.success?
 
       counts = {agent: 0, unsigned: 0, other: 0}
       out.each_line do |l|
@@ -563,8 +586,51 @@ class Shotgun::Deliver
       end
       counts
     end
-  rescue SystemCallError, IOError
-    :unchecked
+  rescue SystemCallError, IOError => e
+    [:unchecked, "i/o error (#{e.class.name.split("::").last})"]
+  end
+
+  # Open3.capture3 with a deadline. The child leads its own process group so
+  # a timeout can take git's ssh-keygen children down with it: TERM to the
+  # group, KILL if it lingers, then reap so nothing is left a zombie.
+  # @return [Array(String, String, Process::Status), nil] nil on timeout
+  def self.capture_bounded(*argv, timeout:)
+    Open3.popen3(*argv, pgroup: true) do |stdin, stdout, stderr, waiter|
+      stdin.close
+      readers = [stdout, stderr].map do |io|
+        Thread.new { io.read }.tap { |t| t.report_on_exception = false }
+      end
+      if waiter.join(timeout)
+        [readers[0].value, readers[1].value, waiter.value]
+      else
+        kill_group(waiter)
+        nil
+      end
+    end
+  end
+
+  # @param waiter [Process::Waiter] a pgroup leader's wait thread
+  def self.kill_group(waiter)
+    pgid = waiter.pid
+    # git exiting on TERM says nothing about its children, so KILL the group
+    # either way; ESRCH just means nobody is left.
+    %w[TERM KILL].each do |sig|
+      begin
+        Process.kill(sig, -pgid)
+      rescue Errno::ESRCH, Errno::EPERM
+        break
+      end
+      waiter.join(2) if sig == "TERM"
+    end
+    waiter.join
+  end
+
+  # @param err [String] git's stderr  @return [String] "git log failed", plus
+  #   its first line when there is one, with control characters replaced and
+  #   the length capped
+  def self.git_failure_reason(err)
+    line = printable(err.to_s.lines.first.to_s.strip)[0, REASON_LIMIT].strip
+    line.empty? ? "git log failed" : "git log failed (#{line})"
   end
 
   # git reports a commit it can't verify as unsigned-or-bad without failing
@@ -573,12 +639,14 @@ class Shotgun::Deliver
     Shotgun::Signing.runnable?(program)
   end
 
-  # @param commits [Integer]  @param signatures [Hash, Symbol, nil]
+  def self.unchecked?(signatures) = signatures.is_a?(Array) && signatures.first == :unchecked
+
+  # @param commits [Integer]  @param signatures [Hash, Array, nil]
   # @return [String] "3 commits, all signed by agent key" and the like; nil
   #   signatures is today's bare commit label
   def self.signature_label(commits, signatures)
     return commit_label(commits) if signatures.nil?
-    return "#{commit_label(commits)}, signatures not checked" if signatures == :unchecked
+    return "#{commit_label(commits)}, signatures not checked (#{signatures[1]})" if unchecked?(signatures)
 
     agent, unsigned, other = signatures.values_at(:agent, :unsigned, :other)
     one = commits == 1
@@ -592,10 +660,14 @@ class Shotgun::Deliver
   end
 
   # What deliver writes when a session's branch lands: Session.mark_delivered,
-  # plus the verdict counts when the item has one.
+  # plus the verdict counts when the item has one, or {"unchecked" => reason}
+  # (so "signatures" is always an object) when the host couldn't verify.
   # @param item [Item]  @return [Hash]
   def self.delivered_record(item)
     record = Shotgun::Session.mark_delivered(item.record)
+    if unchecked?(item.signatures)
+      return record.merge("signatures" => {"unchecked" => item.signatures[1]})
+    end
     return record unless item.signatures.is_a?(Hash)
 
     record.merge("signatures" => item.signatures.transform_keys(&:to_s))

@@ -22,7 +22,7 @@ Q5 states whether herdr's host-side integrations reach the agent inside the sand
 
 ### Recommendation — `spikes/herdr-interface/findings.md`
 
-A short section with the recommendation, the evidence it rests on, and what it implies for `pitches/byo-cli-coding-agent.md` and the build-workflow replacement. It states plainly if the spike could not answer a question.
+A short section with the recommendation, the evidence it rests on, and what it implies for `pitches/archive/byo-cli-coding-agent.md` and the build-workflow replacement. It states plainly if the spike could not answer a question.
 
 ### Evidence checker — `spikes/herdr-interface/check-findings`
 

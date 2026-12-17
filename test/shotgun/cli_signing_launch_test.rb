@@ -197,7 +197,14 @@ module Shotgun
         Shotgun::Session.singleton_class.prepend(Module.new do
           def claim(*args, **opts)
             super.tap do
-              Shotgun::Signing.remove
+              #{case change
+                when :expire
+                  'meta = File.join(Shotgun::Signing.dir, Shotgun::Signing::META); File.write(meta, JSON.generate(JSON.parse(File.read(meta)).merge("expires" => (Date.today - 1).iso8601)))'
+                when :corrupt
+                  'File.write(File.join(Shotgun::Signing.dir, Shotgun::Signing::META), "{ truncated")'
+                else
+                  'Shotgun::Signing.remove'
+                end}
               #{change == :rotate ? 'Shotgun::Signing.create(name: "New", email: "new@x", expires: "30d", today: Date.today)' : ""}
             end
           end
@@ -210,11 +217,11 @@ module Shotgun
       [err, st, File.readlines(events).map { |l| JSON.parse(l) }]
     end
 
-    def assert_refused_at_handover(err, st, stream, reason)
+    def assert_refused_at_handover(err, st, stream, reason, extra = {})
       assert_equal 2, st.exitstatus, err
       refute_match(/usage:/, err)
       json = JSON.parse(err.lines.reverse.find { |l| l.start_with?("{") })
-      assert_equal({"headless" => "refused", "reason" => reason, "repo" => @repo, "exit_code" => 2}, json)
+      assert_equal({"headless" => "refused", "reason" => reason, "repo" => @repo}.merge(extra).merge("exit_code" => 2), json)
       id = claimed_ids.fetch(0)
       exit_event = stream.find { |e| e["event"] == "exit" }
       assert_equal [id, 2, "refused", reason], exit_event.values_at("session_id", "exit_code", "reason", "refusal")
@@ -241,6 +248,22 @@ module Shotgun
       err, st, stream = launch_with_key_changed_after_claim(:remove)
       assert_refused_at_handover(err, st, stream, "signing_key_missing")
       assert_match(/^shotgun: the agent signing key was removed after this launch was planned/, err)
+    end
+
+    def test_a_key_expired_after_planning_is_refused_at_handover
+      need_keygen
+      SigningHelper.with_signing_key(@home)
+      err, st, stream = launch_with_key_changed_after_claim(:expire)
+      assert_refused_at_handover(err, st, stream, "signing_key_expired", "expires" => (Date.today - 1).iso8601)
+      assert_match(/^shotgun: the agent signing key expired on \S+ after this launch was planned/, err)
+    end
+
+    def test_a_key_record_malformed_after_planning_is_refused_at_handover
+      need_keygen
+      SigningHelper.with_signing_key(@home)
+      err, st, stream = launch_with_key_changed_after_claim(:corrupt)
+      assert_refused_at_handover(err, st, stream, "signing_key_malformed")
+      assert_match(/^shotgun: the agent signing key store became malformed after this launch was planned/, err)
     end
 
     def test_signing_without_git_exits_2
