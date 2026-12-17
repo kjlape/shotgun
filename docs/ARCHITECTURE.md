@@ -177,8 +177,12 @@ Deliver.prepare          phase 1, no branches:
                          with "signing": Deliver.signatures checks base..HEAD
                          on the host (git log %G?/%GF against a 0600
                          allowed-signers file built from the record's public
-                         key) → agent/unsigned/other, or :unchecked when the
-                         host can't verify (never fails or holds back); with a
+                         key) → agent/unsigned/other, or [:unchecked, reason]
+                         when the host can't verify or the 60s timeout
+                         kills git's process group (never fails or holds
+                         back; label "signatures not checked (<reason>)",
+                         record "signatures": "unchecked" plus
+                         "signatures_unchecked_reason"); with a
                          `failures` collector a failing session is isolated
                          (its temp ref removed, one line collected, the rest
                          still prepare); without one the first error removes
