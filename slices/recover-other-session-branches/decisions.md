@@ -2,7 +2,7 @@
 
 The pitch settles which branches are kept (only those with commits not already on the review branch or the session's base), the flat `shotgun/<id>-<name>` naming, the "also kept" summary line and footer shape, that a session counts as delivered only once its extra branches are kept or deliberately left out, that retries never duplicate or move a branch, and that the cleanup warning names the branches.
 
-Everything below is left open by the pitch and changes what the user sees or is a significant design choice. Each is **OPEN** until the human answers. Slices that depend on one carry a marked placeholder (`⟦Qn⟧`) where the answer goes; a Builder must not start a blocked slice until its questions are answered here.
+Everything below is left open by the pitch and changes what the user sees or is a significant design choice. All nine were answered by the human on 2026-12-17; each heading below records the decision, and the slice files carry the decided behavior directly.
 
 Background a reader needs for several questions: the session clone is made by `git clone /host` and then `git switch -c shotgun/<id> <base>` (`lib/shotgun/session.rb:407-418`). So every clone starts with two local branches: the host's checked-out branch copied at launch (for example `master`, at `base`) and `shotgun/<id>` (at `base`). Delivery today fetches only the clone's `HEAD` (`lib/shotgun/deliver.rb:470-475`) and creates `shotgun/<id>` at it. "Review branch" below means that delivered `shotgun/<id>`.
 
@@ -10,7 +10,7 @@ Note on the pitch's example: its summary row says `checkpoint only` because the 
 
 ---
 
-## Q1. Name for the clone's own `shotgun/<id>` branch when the agent switched away from it — OPEN
+## Q1. Name for the clone's own `shotgun/<id>` branch when the agent switched away from it — DECIDED 2026-12-17: literal rule (a): `shotgun/<id>-shotgun/<id>`, no special case.
 
 **Blocks:** `01-keep-extra-branches-on-delivery`
 
@@ -22,7 +22,7 @@ If the agent ends on another branch (say `experiment`), the review branch is cre
 
 **Recommendation:** (a). It needs no special case and no collision rule, and the case only arises when the agent abandoned its starting branch with commits still on it.
 
-## Q2. An extra branch's name already exists in the host repo, or git refuses it — OPEN
+## Q2. An extra branch's name already exists in the host repo, or git refuses it — DECIDED 2026-12-17: (a): fail the session like the review branch today: `session <id>: shotgun/<id>-<name> already exists at <sha12>; not moving it`; left undelivered, exit 2.
 
 **Blocks:** `01-keep-extra-branches-on-delivery`
 
@@ -36,7 +36,7 @@ Same SHA as what we would create is settled by the pitch: it counts as kept (tha
 
 **Recommendation:** (a). It matches today's review-branch rule (`deliver.rb:170-172`, `:315`), keeps retry idempotent, and never risks marking work delivered that was not kept.
 
-## Q3. Which covered branches count as "skipped" — OPEN
+## Q3. Which covered branches count as "skipped" — DECIDED 2026-12-17: (b): count only covered branches whose tip differs from `base`.
 
 **Blocks:** `02-count-skipped-branches`
 
@@ -48,7 +48,7 @@ The pitch says the summary counts branches left out because their commits are al
 
 **Recommendation:** (b). It reports only branches the agent actually did something with, and needs no new record data.
 
-## Q4. Wording and placement of the skipped count — OPEN
+## Q4. Wording and placement of the skipped count — DECIDED 2026-12-17: (a): own line per session, only when non-zero, indented under its rows, exact text `skipped N branches already on shotgun/<id> or the base` (singular `branch` when N is 1).
 
 **Blocks:** `02-count-skipped-branches`
 
@@ -60,7 +60,7 @@ The pitch says the summary says how many were skipped but its example shows no s
 
 **Recommendation:** (a), worded however the human prefers. It stays next to the session it belongs to, like `also kept:`, and leaves the settled review row and footer untouched.
 
-## Q5. What "already covered" is measured against — OPEN
+## Q5. What "already covered" is measured against — DECIDED 2026-12-17: (a): covered = reachable from the review tip or the recorded base SHA.
 
 **Blocks:** `01-keep-extra-branches-on-delivery` (also the commit count shown on the `also kept:` row)
 
@@ -71,7 +71,7 @@ The session's base is a fixed SHA in the record (`lib/shotgun/session.rb:128-141
 
 **Recommendation:** (a). It is the settled rule and is deterministic; revisit only if the noise shows up in real use.
 
-## Q6. A session whose checked-out branch has no new commits but another branch does — OPEN
+## Q6. A session whose checked-out branch has no new commits but another branch does — DECIDED 2026-12-17: (a): no review branch; row text exactly `no commits on the checked-out branch`, `also kept:` rows beneath; footer counts only branches created.
 
 **Blocks:** `03-deliver-a-session-with-work-only-on-other-branches`
 
@@ -83,7 +83,7 @@ Today a session whose `HEAD` has no commits past `base` is marked delivered sile
 
 **Recommendation:** (a). It creates no empty branch and keeps the settled row/`also kept:` layout. The exact row wording is the human's call.
 
-## Q7. Detached `HEAD` at session end — OPEN (confirmation only)
+## Q7. Detached `HEAD` at session end — DECIDED 2026-12-17: (a): no special case for a detached `HEAD`.
 
 **Blocks:** none (slice 01 implements the recommendation unless told otherwise)
 
@@ -94,7 +94,7 @@ Delivery already handles a detached `HEAD`: it fetches `HEAD` whatever it points
 
 **Recommendation:** (a).
 
-## Q8. The cleanup warning: which branches, where, and what it says — OPEN
+## Q8. The cleanup warning: which branches, where, and what it says — DECIDED 2026-12-17: (a)+(i): name every non-HEAD branch whose tip is not `base`, read from the branch list only; on each undelivered row as `other branches: <comma-separated names>`; when unreadable `other branches: could not be read`. Prompt unchanged.
 
 **Blocks:** `04-name-other-branches-in-clean-warning`
 
@@ -113,7 +113,7 @@ When the branch list can't be read (podman missing, a poisoned clone): say so on
 
 **Recommendation:** (a) with (i), and say `could not be read` rather than nothing, so a missing name is never mistaken for "no branches". Exact wording is the human's call.
 
-## Q9. Machine-readable output — OPEN
+## Q9. Machine-readable output — DECIDED 2026-12-17: (a): no JSON changes this cycle; slice 05 dropped.
 
 **Blocks:** `05-report-kept-branches-in-json` (exists only if the answer is (b) or (c))
 

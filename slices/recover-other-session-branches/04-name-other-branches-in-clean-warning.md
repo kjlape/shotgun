@@ -8,7 +8,7 @@ axis: entry method (clean's discard warning vs deliver)
 analogue: 85506f8 (recoverable-session-delivery 03, clean wording) 16 + d92f52e (signature read on delivery) 92; bottom-up ~75 × 1.5
 pr: ~
 commits: ~
-blocked_by: [Q8]
+blocked_by: []   # Q8 decided 2026-12-17
 ---
 
 # Slice 04 — Name Other Branches in the Clean Warning
@@ -18,7 +18,7 @@ blocked_by: [Q8]
 
 **Job:** When I'm about to discard an undelivered git-mode session with `shotgun clean` / `clean --all`, I (end user) can see which other branches it holds, observed via that session's row in the "undelivered" sections of the listing.
 
-**Done when:** a CLI test with one undelivered session whose clone has `HEAD` on `shotgun/<id>` and branches `experiment` (moved past base) and `master` (at base) prints the undelivered row as ⟦Q8 wording, recommended `    <id>  <age>  other branches: experiment`⟧, the same with `--all` in the "removed by --all" section, and ⟦Q8: unreadable wording, recommended `other branches: could not be read`⟧ for a session whose clone has a `commondir` redirect. No git command runs with the clone as its repository, and nothing is written to the host repo.
+**Done when:** a CLI test with one undelivered session whose clone has `HEAD` on `shotgun/<id>` and branches `experiment` (moved past base) and `master` (at base) prints the undelivered row as `    <id>  <age>  other branches: experiment`, the same with `--all` in the "removed by --all" section, and `other branches: could not be read` for a session whose clone has a `commondir` redirect. No git command runs with the clone as its repository, and nothing is written to the host repo.
 
 ---
 
@@ -43,7 +43,7 @@ end
 
 ### Which branches to name, and the row note — `lib/shotgun/clean.rb`
 
-`Action` gains an optional `branches` (Array<String>, or `:unreadable`, or nil when not asked); `to_json_h` is unchanged (JSON is Q9 / slice 05). `session_plan`/`plan` take a `branches:` probe (`record → Array<String> | :unreadable`) and set it on undelivered volume entries only (kept "undelivered" and actions with reason "undelivered"). Pure selection, ⟦Q8 (a) recommended⟧: every branch except `HEAD`'s target whose tip differs from `record["base"]`, sorted. `listing`'s two undelivered sections pass a note block that renders ⟦Q8 wording⟧ with names through a `printable` equivalent. The y/N prompt (`Clean.confirm`, `clean.rb:448`) changes only if Q8 picks (ii) or (iii).
+`Action` gains an optional `branches` (Array<String>, or `:unreadable`, or nil when not asked); `to_json_h` is unchanged (no JSON changes this cycle). `session_plan`/`plan` take a `branches:` probe (`record → Array<String> | :unreadable`) and set it on undelivered volume entries only (kept "undelivered" and actions with reason "undelivered"). Pure selection, read from the clone's branch list only (no object fetch): every branch except `HEAD`'s target whose tip differs from `record["base"]`, sorted. `listing`'s two undelivered sections pass a note block that renders `other branches: <comma-separated names>` (or `other branches: could not be read`) with names through a `printable` equivalent. The y/N prompt (`Clean.confirm`, `clean.rb:448`) is unchanged (no branch count or names in the prompt).
 
 ### Probe wiring — `exe/shotgun` (`CLI.clean_plan`, `:889-973`)
 

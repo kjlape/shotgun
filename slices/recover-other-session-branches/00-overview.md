@@ -12,7 +12,7 @@ audited: ~
 
 **Scope:** Git-mode session delivery, its summary, and the clean warning. It does not merge or rank branches, add browse/restore commands, recover deleted or rewritten history, read tags, stashes or other non-branch refs, push, or move or check out any host branch.
 
-**Open decisions:** nine product/design questions are recorded in [decisions.md](decisions.md) with options and a recommendation each. Slices carry `⟦Qn⟧` placeholders where an answer goes. Blocking map: `01` ← Q1, Q2, Q5 (Q7 confirm); `02` ← Q3, Q4; `03` ← Q6; `04` ← Q8; `05` ← Q9 (exists only if Q9 is (b) or (c)).
+**Decisions:** all nine product/design questions in [decisions.md](decisions.md) were answered 2026-12-17 and folded into the slices. Slice 05 (JSON) was dropped per Q9 (a): no JSON changes this cycle.
 
 **Review exception:** no `pitches/.reviews/recover-other-session-branches.md` exists and no stress test was run. The author explicitly bypassed the stress test and approved the bet on 2026-12-17 ("mark pitched, slice now"); the pitch's Decisions section records it. No review is claimed to have passed.
 
@@ -37,8 +37,8 @@ Estimates below are bottom-up × 1.5, cross-checked against the closest deliver/
 | recoverable-session-delivery landed (held-back sessions, `held:`/`failures:` collectors) | Every slice extends that `prepare`/`deliver_repo` shape | outside this cycle | already present, `deliver.rb:142-191`, `exe/shotgun:714-818` |
 | `git fetch` with `+HEAD:<tmp>/HEAD` and `+refs/heads/*:<tmp>/heads/*` in one call through the vetted `--upload-pack` | `01` reads every clone branch in the same safe path as today's HEAD fetch | `01` | probed 2026-12-17 on git 2.54.0 in a scratch repo: both refspecs land, `update-ref refs/heads/shotgun/X-feature/exp` from the temp ref works |
 | `git ls-remote --symref --upload-pack '<wrap> git upload-pack --strict' <clone>/.git` | `04` lists a clone's branches and its `HEAD` target without copying objects | `04` | same probe: prints `ref: refs/heads/shotgun/X HEAD` and every `refs/heads/*`; under `podman unshare` is an **assumption** until checked against a real subuid-owned volume |
-| Answers to Q1–Q9 in `decisions.md` | Placeholders in every slice | the human | **open** |
-| New libraries, tools, config, migrations | none | n/a | none; session records gain no field unless Q9 is (b) |
+| Answers to Q1–Q9 in `decisions.md` | Behavior and wording in every slice | the human | decided 2026-12-17 |
+| New libraries, tools, config, migrations | none | n/a | none; session records gain no field |
 
 ## Dependency Graph
 
@@ -50,9 +50,8 @@ Estimates below are bottom-up × 1.5, cross-checked against the closest deliver/
         │
         ▼
 03-deliver-a-session-with-work-only-on-other-branches
-        │
-        ▼
-05-report-kept-branches-in-json           (only if Q9 = b or c; also needs 04 for clean --json)
+
+(05-report-kept-branches-in-json was dropped per Q9 (a): no JSON changes this cycle.)
 ```
 
 ## Waves
@@ -60,7 +59,7 @@ Estimates below are bottom-up × 1.5, cross-checked against the closest deliver/
 - **Wave 1 (2 in parallel):** `01` (deliver keeps extra branches, end to end, with retry and partial-failure rules) and `04` (clean names a session's other branches). Disjoint functions; they share `exe/shotgun` (`deliver_repo` vs `clean_plan`/`clean_run`) and `docs/profiles.md` (delivery vs cleanup paragraphs), so expect a trivial merge.
 - **Wave 2:** `02` (skipped count). Touches `01`'s extras computation and summary rows.
 - **Wave 3:** `03` (session with work only on other branches). Touches `prepare`'s empty path and the same summary rows, so it follows `02`.
-- **Wave 4 (conditional):** `05` (JSON), only if Q9 calls for it.
+- Slice `05` (JSON) was dropped per Q9 (a); there is no wave 4.
 
 ## Ship Sequence
 
@@ -68,9 +67,8 @@ Estimates below are bottom-up × 1.5, cross-checked against the closest deliver/
 |---|---|---|---|---|
 | 1 | `01-keep-extra-branches-on-delivery` | ~150 | `b348747` 137 (hold-back slice: prepare + CLI + docs) | When a session ends with commits on a branch it switched away from, I (end user) can run `shotgun deliver` and get that work as `shotgun/<id>-<name>`, observed via the `also kept:` row, the footer count and `git branch` |
 | 1 | `04-name-other-branches-in-clean-warning` | ~110 | `85506f8` 16 + `d92f52e` 92 (clean wording + a host-side read of session data) | When I'm about to discard an undelivered session with `shotgun clean --all`, I (end user) can see which other branches it holds, observed via the listing row |
-| 2 | `02-count-skipped-branches` | ~40 | `72f2c32` 39 (one more summary line) | When a session's other branches are all covered, I (end user) see how many were left out, observed via the summary ⟦Q4⟧ line |
+| 2 | `02-count-skipped-branches` | ~40 | `72f2c32` 39 (one more summary line) | When a session's other branches are all covered, I (end user) see how many were left out, observed via the `skipped N branches ...` line |
 | 3 | `03-deliver-a-session-with-work-only-on-other-branches` | ~60 | `72f2c32` 39 | When the agent's checked-out branch has nothing new but another branch does, I (end user) still get that branch and the session is marked delivered, observed via the summary and `shotgun sessions` |
-| 4 | `05-report-kept-branches-in-json` (conditional) | ~50 | `d92f52e` 92 (record gains verdict counts) | When a supervisor reads `shotgun sessions --json` / `clean --json`, it (system) sees kept and at-risk branch names without running git, observed via the JSON fields |
 
 ## Slice Audit
 
@@ -80,7 +78,6 @@ Estimates below are bottom-up × 1.5, cross-checked against the closest deliver/
 | `04` | one read of the clone's branch list, one pure listing note, docs | independent of `01`: reads branch tips, compares to `base` (Q8 (a)); uses `Deliver.check_clone` that already exists (`deliver.rb:71`) | ~110 | end user before `clean --all` / entry method (clean vs deliver) / parallel, droppable without losing `01` | New file `lib/shotgun/session_refs.rb` keeps it off `deliver.rb` so it can run beside `01` |
 | `02` | a counter and one line | needs `01`'s extras computation | ~40 | end user reading the summary / business rule (covered branches) / droppable, reorderable after `01` | Kept separate: it is blocked by two open questions (Q3, Q4) that must not hold up `01` |
 | `03` | `prepare`'s empty path and one summary variant | needs `01` (extras) and `02` (row layout settled) | ~60 | end user whose agent ended on an untouched branch / data variant / replaces `01`'s interim guard | Blocked by Q6 |
-| `05` | JSON fields only | needs `01`–`04` | ~50 | supervisor (system) / entry method / droppable | Dropped if Q9 = (a) |
 
 **Procedure departures:**
 - Waves: AGENTS.md asks for a wave graph (foundation → parallel → wiring); the `draft-slices` skill forbids foundation/wiring waves. Waves here are only an ordering of vertical slices; there is no foundation or wiring slice, and each slice ships its own CLI behavior and docs.
@@ -88,9 +85,9 @@ Estimates below are bottom-up × 1.5, cross-checked against the closest deliver/
 - `01` and `04` both touch `exe/shotgun` and `docs/profiles.md` yet run in parallel (in different functions/paragraphs), against the skill's "shared files mean sequence". The Manager merges `04` after `01` and resolves any textual overlap.
 - Calibration uses merge commits, not PRs, and does not measure inflation; 1.5× default applied.
 - No stress-test review (see Review exception above).
-- Slices are drafted before nine open decisions are answered, at the coordinator's direction; each is marked with `⟦Qn⟧` and must not be dispatched until its questions are answered.
+- Slices were drafted before the nine decisions were answered; the answers were folded in on 2026-12-17.
 
-**Verdict:** five slices (four if Q9 = (a)), each ≤150 LOC and observable on its own; minimal and sufficient for the pitch once the open questions are answered.
+**Verdict:** four slices (05 dropped per Q9 (a)), each ≤150 LOC and observable on its own; minimal and sufficient for the pitch.
 
 ## Risks & Checkpoints
 
@@ -106,7 +103,7 @@ Estimates below are bottom-up × 1.5, cross-checked against the closest deliver/
 
 ### Ship checkpoints
 
-- [ ] Before any dispatch: Q1–Q9 answered in `decisions.md`; placeholders replaced
+- [x] Before any dispatch: Q1–Q9 answered in `decisions.md`; placeholders replaced (2026-12-17)
 - [ ] After wave 1: `bundle exec rake` passes; `SHOTGUN_INTEGRATION=1 bundle exec ruby -Itest test/shotgun/deliver_integration_test.rb` shows a real session's extra branch landing as `shotgun/<id>-<name>`; `shotgun clean` lists the other branches of an undelivered session
 - [ ] After wave 2: summary shows the skipped count per Q3/Q4
 - [ ] After wave 3: a session with work only on another branch delivers and is marked delivered
