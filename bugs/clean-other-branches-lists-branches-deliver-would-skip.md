@@ -10,4 +10,4 @@
 
 **Impact:** an over-cautious warning. The list is advisory and never deletes anything.
 
-**Fix direction:** a known limitation, not an oversight. It follows decision Q8 in `slices/recover-other-session-branches/decisions.md`: the row is list-only, with no fetch, so clean can't do deliver's coverage check. For the human to weigh: accept it, soften the wording ("branches not at the base"), or fetch to compute coverage (against the decision).
+**Fix direction:** a known limitation, not an oversight. It follows decision Q8 in `slices/archive/recover-other-session-branches/decisions.md`: the row is list-only, with no fetch, so clean can't do deliver's coverage check. For the human to weigh: accept it, soften the wording ("branches not at the base"), or fetch to compute coverage (against the decision).

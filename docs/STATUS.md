@@ -1,6 +1,6 @@
 # Status
 
-**Last updated:** 2026-12-17 (recover-other-session-branches built and completed on `cycle/recover-other-session-branches`, merged with master, awaiting landing; pitches groomed: the 2026-12-05 cycles are on master and archived; sandbox bug fixes merged to master)
+**Last updated:** 2026-12-17 (recover-other-session-branches landed on master and archived; the 2026-12-05 cycles are on master and archived; sandbox bug fixes merged to master)
 
 ---
 
@@ -32,7 +32,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full pipeline.
 | [backend seam](pitches/archive/backend-seam.md) | ✅ completed 2026-12-05, merged to master | [slices/archive/backend-seam/](slices/archive/backend-seam/00-overview.md); decisions D1–D25 in [decisions.md](slices/archive/backend-seam/decisions.md) |
 | [unattended app readiness](enhancements/unattended-app-readiness-roadmap.md) (roadmap cycle) | ✅ completed 2026-12-05, merged to master | pitches [byo-cli-coding-agent](pitches/archive/byo-cli-coding-agent.md) and [herdr-state-broker](pitches/archive/herdr-state-broker.md); enhancements [workspace-secret-masking](enhancements/archive/workspace-secret-masking.md), [network-egress-policy](enhancements/archive/network-egress-policy.md), [machine-readable-session-lifecycle](enhancements/archive/machine-readable-session-lifecycle.md), [unattended-profile-restriction](enhancements/archive/unattended-profile-restriction.md), [resource-limits](enhancements/archive/resource-limits.md), [session-volume-cleanup](enhancements/archive/session-volume-cleanup.md); [docs/services.md](docs/services.md); acceptance test `test/shotgun/unattended_acceptance_integration_test.rb` |
 | [agent commit signing](pitches/archive/agent-commit-signing.md) | ✅ completed 2026-12-05, merged to master | [slices/archive/agent-commit-signing/](slices/archive/agent-commit-signing/) |
-| [recover other session branches](pitches/recover-other-session-branches.md) | ✅ completed 2026-12-17 on `cycle/recover-other-session-branches` (awaiting landing; lands with that branch) | [slices/recover-other-session-branches/](slices/recover-other-session-branches/00-overview.md); decisions Q1–Q9 and post-review decisions in [decisions.md](slices/recover-other-session-branches/decisions.md); slice 05 dropped (Q9); follow-up bugs in `bugs/` |
+| [recover other session branches](pitches/archive/recover-other-session-branches.md) | ✅ completed 2026-12-17, merged to master | [slices/archive/recover-other-session-branches/](slices/archive/recover-other-session-branches/00-overview.md); decisions Q1–Q9 and post-review decisions in [decisions.md](slices/archive/recover-other-session-branches/decisions.md); slice 05 dropped (Q9); follow-up bugs in `bugs/` |
 
 The herdr spike's output is in `spikes/herdr-interface/`; its report is [spikes/herdr-interface/report.md](spikes/herdr-interface/report.md).
 

@@ -4,12 +4,12 @@ pitched: 2026-12-17
 started: 2026-12-17
 completed: 2026-12-17
 audited: ~
-slices: slices/recover-other-session-branches/
+slices: slices/archive/recover-other-session-branches/
 ---
 
 # Recover other session branches
 
-Depends on [recoverable-session-delivery](archive/recoverable-session-delivery.md) having landed (it did, 2026-10-23). It reuses that pitch's definition of a delivered session, its summary output and its cleanup warning.
+Depends on [recoverable-session-delivery](recoverable-session-delivery.md) having landed (it did, 2026-10-23). It reuses that pitch's definition of a delivered session, its summary output and its cleanup warning.
 
 ## Problem
 
