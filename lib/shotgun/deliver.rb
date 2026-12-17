@@ -30,8 +30,9 @@ class Shotgun::Deliver
   # Another clone branch kept beside the review branch. name: the clone's
   # branch name (agent-chosen, already a valid refname: the fetch checks it);
   # sha: its tip; commits: how many of its commits are on neither the review
-  # tip nor the session's base.
-  Extra = Struct.new(:name, :sha, :commits, keyword_init: true) do
+  # tip nor the session's base; signatures: the verdict on those same commits
+  # for a session that ran with signing (as Item#signatures), nil otherwise.
+  Extra = Struct.new(:name, :sha, :commits, :signatures, keyword_init: true) do
     # The literal rule, no special case: the clone's own shotgun/<id> left
     # behind is kept as shotgun/<id>-shotgun/<id>.
     # @param id [String] session id  @return [String] shotgun/<id>-<name>
@@ -46,7 +47,11 @@ class Shotgun::Deliver
   # extras: the other branches to keep (Array<Extra>, sorted by name);
   # skipped: how many other branches were left out as already covered (Integer)
   # review: false when HEAD has no commits past base and only extras are kept
-  Item = Struct.new(:record, :clone, :tmp_ns, :sha, :commits, :subject, :signatures, :extras, :skipped, :review, keyword_init: true) do
+  # branches_unread: true when the all-branches fetch failed and only HEAD
+  # could be read (one broken branch ref fails the whole fetch): extras and
+  # skipped are then empty, and the session must stay pending
+  Item = Struct.new(:record, :clone, :tmp_ns, :sha, :commits, :subject, :signatures, :extras, :skipped, :review,
+                    :branches_unread, keyword_init: true) do
     def branch = Shotgun::Session.branch(record["id"])
 
     # false when the checked-out branch has no commits past the base: no
@@ -136,7 +141,8 @@ class Shotgun::Deliver
   # never marks it delivered, so its record and storage stay as they were
   # and it is reported again on every run. The others go on. Then, per clean
   # record in order: gone volume → empty, fetch the clone's HEAD into a temp
-  # namespace (HEAD and every branch, in one fetch), count base..HEAD, pick
+  # namespace (HEAD and every branch, in one fetch; if that fails, HEAD alone
+  # and the item is marked branches_unread), count base..HEAD, pick
   # the other branches to keep (see extras), (0 on HEAD and nothing else to
   # keep → empty; 0 on HEAD with branches to keep → an item with review:
   # false, whose only branches are the extras), read the tip subject, and refuse if
@@ -186,21 +192,26 @@ class Shotgun::Deliver
       begin
         tmp = "#{TMP}/#{id}-#{Process.pid}"
         made << tmp
-        fetch(repo_dir, clone, tmp, wrap)
+        unread = !fetch(repo_dir, clone, tmp, wrap)
         sha = git(repo_dir, "rev-parse", "--verify", "#{tmp}/HEAD^{commit}").strip
         commits = Integer(git(repo_dir, "rev-list", "--count", "#{record["base"]}..#{sha}").strip)
-        kept = extras(repo_dir, tmp, sha, record["base"])
-        left_out = skipped(repo_dir, tmp, sha, record["base"])
-        if commits.zero? && kept.empty?
+        kept = unread ? [] : extras(repo_dir, tmp, sha, record["base"])
+        left_out = unread ? 0 : skipped(repo_dir, tmp, sha, record["base"])
+        # unread branches may hold work, so such a session is never empty
+        if commits.zero? && kept.empty? && !unread
           delete_namespace(repo_dir, made.pop)
           next empty << record
         end
         review = !commits.zero?
         subject = review ? printable(git(repo_dir, "log", "-1", "--format=%s", sha).chomp) : nil
         item = Item.new(record: record, clone: clone, tmp_ns: tmp, sha: sha, commits: commits, subject: subject,
-                        extras: kept, skipped: left_out, review: review)
+                        extras: kept, skipped: left_out, review: review, branches_unread: unread)
         item.targets.each { |branch, target| check_target(repo_dir, branch, target) }
-        item.signatures = signatures(repo_dir, record["base"], sha, record["signing"]) if review && record["signing"].is_a?(Hash)
+        if (signing = record["signing"]).is_a?(Hash)
+          item.signatures = signatures(repo_dir, record["base"], sha, signing) if review
+          # each extra on its own uncovered commits, the ones its row counts
+          kept.each { |e| e.signatures = signatures(repo_dir, record["base"], e.sha, signing, exclude: [sha]) }
+        end
         items << item
       rescue StandardError => e
         # not only Shotgun::Error: Integer() on odd git output or an Errno from
@@ -463,9 +474,11 @@ class Shotgun::Deliver
   end
 
   # @param extra [Extra]  @param id [String] the session id
-  # @return [String] '      also kept: shotgun/<id>-<name>  (2 commits)'
+  # @return [String] '      also kept: shotgun/<id>-<name>  (2 commits)', with
+  #   the review row's signature wording inside the parentheses for a
+  #   signing session ('(2 commits, 1 unsigned)')
   def self.also_kept_line(extra, id)
-    "      also kept: #{printable(extra.branch(id))}  (#{commit_label(extra.commits)})"
+    "      also kept: #{printable(extra.branch(id))}  (#{signature_label(extra.commits, extra.signatures)})"
   end
 
   # @param item [Item]
@@ -477,6 +490,18 @@ class Shotgun::Deliver
 
     "      skipped #{n} branch#{"es" unless n == 1} already on #{printable(item.branch)} or the base"
   end
+
+  # @param item [Item]
+  # @return [String, nil] the line under a session whose other branches
+  #   couldn't be fetched; nil when every branch was read
+  def self.unread_line(item)
+    "      other branches could not be read; session left undelivered" if item.branches_unread
+  end
+
+  # @param item [Item]
+  # @return [String] the per-session failure for a session left pending
+  #   because its other branches couldn't be read (stderr, like the rest)
+  def self.unread_failure(item) = session_line(item.record["id"], "other branches could not be read; left undelivered")
 
   # @param count [Integer] branches created, extras included  @param repo [String]
   # @param extra [Integer] how many of them are extras
@@ -500,13 +525,15 @@ class Shotgun::Deliver
     status.success? && raw.split("\n\n", 2).first.to_s.match?(/^gpgsig(-sha256)? /)
   end
 
-  # Verifies base..sha on the host, against the session record's own public
+  # Verifies base..sha (minus anything reachable from `exclude`, so an extra
+  # branch is judged only on the commits its row counts) on the host, against the session record's own public
   # key (so a later rotation or removal doesn't change the verdict). Reads
   # only objects already in the host repo; never raises: a host that can't
   # verify yields :unchecked and the delivery goes ahead.
   # @param signing [Hash] the record's "signing"
+  # @param exclude [Array<String>] SHAs whose history is left out
   # @return [Hash{Symbol=>Integer}, Symbol] {agent:, unsigned:, other:}, or :unchecked
-  def self.signatures(repo_dir, base, sha, signing, keygen: "ssh-keygen")
+  def self.signatures(repo_dir, base, sha, signing, keygen: "ssh-keygen", exclude: [])
     key = signing["public_key"]
     fingerprint = signing["fingerprint"]
     return :unchecked unless key.is_a?(String) && fingerprint.is_a?(String)
@@ -522,7 +549,7 @@ class Shotgun::Deliver
         # git picks the verifier from the signature's armor, so an agent-written PGP or X.509 gpgsig would
         # otherwise run the host's gpg/gpgsm on attacker bytes. Pin both to a no-op.
         "-c", "gpg.program=#{noop_program}", "-c", "gpg.x509.program=#{noop_program}",
-        "-c", "gpg.ssh.program=#{keygen}", "log", "--no-show-signature", "--format=%H%x09%G?%x09%GF", "#{base}..#{sha}"
+        "-c", "gpg.ssh.program=#{keygen}", "log", "--no-show-signature", "--format=%H%x09%G?%x09%GF", sha, "^#{base}", *exclude.map { |x| "^#{x}" }
       )
       return :unchecked unless status.success?
 
@@ -586,11 +613,26 @@ class Shotgun::Deliver
   # transfer.fsckObjects checks every object the agent wrote.
   # One fetch copies HEAD and every branch into the session's namespace
   # (<ns>/HEAD, <ns>/heads/*); tags, stashes and other refs are never read.
+  # A single broken branch ref (unparseable loose ref, say) makes upload-pack
+  # refuse the whole glob ("not our ref 0000…", which doesn't name the
+  # branch), so on any failure the namespace is cleared and HEAD alone is
+  # fetched the same way: the review branch still lands.
+  # @return [Boolean] true when every branch was read, false when only HEAD was
+  # @raise [Shotgun::Error] when even HEAD can't be fetched
   def self.fetch(repo_dir, clone, tmp_ns, wrap)
+    fetch_refs(repo_dir, clone, wrap, "+HEAD:#{tmp_ns}/HEAD", "+refs/heads/*:#{tmp_ns}/heads/*")
+    true
+  rescue Shotgun::Error
+    delete_namespace(repo_dir, tmp_ns)
+    fetch_refs(repo_dir, clone, wrap, "+HEAD:#{tmp_ns}/HEAD")
+    false
+  end
+
+  def self.fetch_refs(repo_dir, clone, wrap, *refspecs)
     upload_pack = Shellwords.join([*wrap, "git", "upload-pack", "--strict"])
     git(repo_dir, "-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--no-tags",
         "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack", upload_pack,
-        File.join(clone, ".git"), "+HEAD:#{tmp_ns}/HEAD", "+refs/heads/*:#{tmp_ns}/heads/*")
+        File.join(clone, ".git"), *refspecs)
   end
 
   # @return [String, nil] the SHA ref points at, nil when it doesn't exist
@@ -618,5 +660,5 @@ class Shotgun::Deliver
     out
   end
 
-  private_class_method :preflight, :commit_label, :executable?, :shared_lookup_failure, :normalise_volume, :printable, :fetch, :ref_sha, :delete_namespace, :land, :check_target, :git
+  private_class_method :preflight, :commit_label, :executable?, :shared_lookup_failure, :normalise_volume, :printable, :fetch, :fetch_refs, :ref_sha, :delete_namespace, :land, :check_target, :git
 end

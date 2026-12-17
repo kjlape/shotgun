@@ -892,12 +892,152 @@ class Shotgun::DeliverTest < Minitest::Test
     refute Shotgun::Deliver.delivered_record(plain_item).key?("signatures")
   end
 
+  # --- signatures on the other branches ---------------------------------------
+
+  # Each extra is checked on its own uncovered commits (tip ^review ^base),
+  # on the host, and its also-kept row carries the review row's wording.
+  def test_a_signing_session_checks_each_extras_uncovered_commits
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    home = File.join(@tmp, "home1")
+    key = SigningHelper.with_signing_key(home)
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    signed_in(s[:clone], home, "review work")
+    git_in(s[:clone], "switch", "-q", "-c", "experiment")
+    signed_in(s[:clone], home, "try one")
+    commit(s[:clone], "try two")
+    git_in(s[:clone], "switch", "-q", "shotgun/#{id}")
+    branch_with(s[:clone], "all-signed", commits: 0)
+    git_in(s[:clone], "switch", "-q", "all-signed")
+    signed_in(s[:clone], home, "signed only")
+    git_in(s[:clone], "switch", "-q", "shotgun/#{id}")
+    s[:record]["signing"] = key.to_record
+
+    item = prepare([s[:record]]).first.first
+    assert_equal({agent: 1, unsigned: 0, other: 0}, item.signatures)
+    by_name = item.extras.to_h { |e| [e.name, e.signatures] }
+    assert_equal({"all-signed" => {agent: 1, unsigned: 0, other: 0},
+                  "experiment" => {agent: 1, unsigned: 1, other: 0}}, by_name)
+    assert_equal ["      also kept: shotgun/#{id}-all-signed  (1 commit, signed by agent key)",
+                  "      also kept: shotgun/#{id}-experiment  (2 commits, 1 unsigned)"],
+                 item.extras.map { |e| Shotgun::Deliver.also_kept_line(e, id) }
+  end
+
+  def test_without_a_review_branch_each_extra_still_gets_its_verdict
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    home = File.join(@tmp, "home1")
+    key = SigningHelper.with_signing_key(home)
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    git_in(s[:clone], "switch", "-q", "-c", "experiment")
+    signed_in(s[:clone], home, "try one")
+    git_in(s[:clone], "switch", "-q", "shotgun/#{id}")
+    s[:record]["signing"] = key.to_record
+
+    item = prepare([s[:record]]).first.first
+    refute item.review?
+    assert_nil item.signatures
+    assert_equal "      also kept: shotgun/#{id}-experiment  (1 commit, signed by agent key)",
+                 Shotgun::Deliver.also_kept_line(item.extras.first, id)
+  end
+
+  def test_extras_of_an_unsigned_session_carry_no_verdict
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 1)
+    item = prepare([s[:record]]).first.first
+    assert_nil item.extras.first.signatures
+    assert_equal "      also kept: shotgun/#{id}-experiment  (1 commit)", Shotgun::Deliver.also_kept_line(item.extras.first, id)
+  end
+
+  def test_also_kept_line_with_an_unchecked_verdict
+    extra = Shotgun::Deliver::Extra.new(name: "experiment", sha: "x", commits: 2, signatures: :unchecked)
+    assert_equal "      also kept: shotgun/x-experiment  (2 commits, signatures not checked)", Shotgun::Deliver.also_kept_line(extra, "x")
+  end
+
+  # --- a clone with a broken branch ref ---------------------------------------
+
+  # One unreadable branch ref makes upload-pack refuse the all-branches fetch
+  # ("not our ref 0000…"); HEAD alone still reads, so the review branch lands
+  # and the item says its other branches weren't read.
+  def test_a_broken_branch_ref_falls_back_to_a_head_only_fetch
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 1)
+    File.write(File.join(s[:clone], ".git", "refs", "heads", "bad"), "zzzz\n")
+    calls = []
+    real = Open3.method(:capture3)
+    items = nil
+    Open3.stub(:capture3, ->(*args, **kw) { calls << args; real.call(*args, **kw) }) do
+      items, empty = prepare([s[:record]])
+      assert_empty empty
+    end
+    fetches = calls.select { |c| c.include?("fetch") }
+    ns = "refs/shotgun-deliver/#{id}-#{Process.pid}"
+    assert_equal 2, fetches.size
+    assert_equal [File.join(s[:clone], ".git"), "+HEAD:#{ns}/HEAD"], fetches.last.last(2)
+    assert_equal "git upload-pack --strict", fetches.last[fetches.last.index("--upload-pack") + 1]
+    assert_includes fetches.last, "transfer.fsckObjects=true"
+
+    item = items.first
+    assert item.branches_unread
+    assert_equal rev(s[:clone], "HEAD"), item.sha
+    assert_equal [], item.extras
+    assert_equal 0, item.skipped
+    assert_equal [["shotgun/#{id}", item.sha]], item.targets
+    assert_equal "      other branches could not be read; session left undelivered", Shotgun::Deliver.unread_line(item)
+
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert_equal rev(s[:clone], "HEAD"), ref(@host, "refs/heads/shotgun/#{id}")
+    assert_empty tmp_namespaces
+
+    # a retry finds the review branch already there at the same SHA: landed again
+    items, = prepare([s[:record]])
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert items.first.branches_unread
+    assert_empty tmp_namespaces
+  end
+
+  def test_a_broken_branch_ref_with_nothing_on_head_is_an_item_that_lands_nothing
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    branch_with(s[:clone], "experiment", commits: 1)
+    File.write(File.join(s[:clone], ".git", "refs", "heads", "bad"), "zzzz\n")
+
+    items, empty = prepare([s[:record]])
+    assert_empty empty, "unread branches may hold work: never taken for an empty session"
+    item = items.first
+    refute item.review?
+    assert item.branches_unread
+    assert_equal [], item.targets
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert_empty shotgun_branches
+    assert_empty tmp_namespaces
+  end
+
+  def test_unread_line_is_nil_when_every_branch_was_read
+    assert_nil Shotgun::Deliver.unread_line(Shotgun::Deliver::Item.new(record: { "id" => "x" }))
+    assert_equal "session x\e: other branches could not be read; left undelivered".sub("\e", "?"),
+                 Shotgun::Deliver.unread_failure(Shotgun::Deliver::Item.new(record: { "id" => "x\e" }))
+  end
+
   private
 
   # A clone of the host on shotgun/<id> at base with `commits` agent commits,
   # plus the host-side record that points at it.
   def signed(home, message)
     system(*GIT, "-C", @host, "-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(home)}",
+           "commit", "-q", "--allow-empty", "-S", "-m", message, exception: true)
+  end
+
+  def signed_in(dir, home, message)
+    system(*GIT, "-C", dir, "-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(home)}",
            "commit", "-q", "--allow-empty", "-S", "-m", message, exception: true)
   end
 

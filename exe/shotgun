@@ -656,7 +656,9 @@ module Shotgun
     # @return [Integer] 0, or 2 when anything was held back (a session that is
     #   dirty or uninspectable stays pending, its record untouched, while the
     #   clean ones deliver) or failed, including a landed branch whose record
-    #   could not be marked delivered (reported as landed; the run continues)
+    #   could not be marked delivered (reported as landed; the run continues),
+    #   or a session whose other branches could not be read (its review
+    #   branch lands, the session stays pending)
     def self.deliver(argv)
       argv = argv.reject { |a| a == "--yolo" }
       clean = argv.delete("--clean") ? true : false
@@ -789,16 +791,23 @@ module Shotgun
           created += (item.review? ? 1 : 0) + item.extras.size
           extra += item.extras.size
           # the branch already landed: a failed mark must not abort the
-          # remaining sessions or pose as a failed delivery
+          # remaining sessions or pose as a failed delivery. A session whose
+          # other branches couldn't be read is never marked: it stays
+          # pending, so clean keeps warning and --clean keeps its volume
           begin
-            Shotgun::Session.write(dir, Shotgun::Deliver.delivered_record(item))
-            delivered << item.record
+            if item.branches_unread
+              failures << Shotgun::Deliver.unread_failure(item)
+            else
+              Shotgun::Session.write(dir, Shotgun::Deliver.delivered_record(item))
+              delivered << item.record
+            end
           rescue StandardError => e
             unmarked << Shotgun::Deliver.unmarked_line(item, e.message)
           end
           puts Shotgun::Deliver.line(item, width)
           item.extras.each { |e| puts Shotgun::Deliver.also_kept_line(e, item.record["id"]) }
           (skipped = Shotgun::Deliver.skipped_line(item)) && puts(skipped)
+          (unread_line = Shotgun::Deliver.unread_line(item)) && puts(unread_line)
         end
         return report.call([]) unless failures.empty? && unmarked.empty?
 

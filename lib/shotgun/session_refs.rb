@@ -1,6 +1,7 @@
 require "open3"
 require "shellwords"
 require_relative "deliver"
+require_relative "git_dir"
 
 # A safe read of a session clone's branch list for `shotgun clean`. The clone
 # is agent-written, so nothing in it may run on the host: after
@@ -20,7 +21,8 @@ module Shotgun::SessionRefs
   def self.list(repo_dir, clone, wrap: [])
     Shotgun::Deliver.check_clone(clone, wrap: wrap)
     upload_pack = Shellwords.join([*wrap, "git", "upload-pack", "--strict"])
-    out, err, status = Open3.capture3("git", "-C", repo_dir, "ls-remote", "--symref",
+    # CLEAN_ENV: an inherited GIT_DIR/GIT_WORK_TREE never steers host git
+    out, err, status = Open3.capture3(Shotgun::GitDir::CLEAN_ENV, "git", "-C", repo_dir, "ls-remote", "--symref",
                                       "--upload-pack", upload_pack, File.join(clone, ".git"))
     raise Shotgun::Error, "cannot list branches of #{clone}: #{err.strip}" unless status.success?
 

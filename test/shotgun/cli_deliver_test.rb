@@ -239,6 +239,59 @@ module Shotgun
       assert_equal true, record(id)["delivered"]
     end
 
+    # One broken branch ref in the clone: the review branch still lands, but
+    # the session stays pending (clean keeps warning, --clean keeps the
+    # volume) and a retry is idempotent.
+    def test_a_broken_branch_ref_lands_the_review_branch_and_leaves_the_session_pending
+      id = "20260927-084215-k3f9"
+      session(id, subjects: ["work"])
+      dir = clone(id)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", "try", exception: true)
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      File.write(File.join(dir, ".git", "refs", "heads", "bad"), "zzzz\n")
+      volume = File.join(@shim, "volumes", record(id)["volume"])
+      expected = <<~OUT
+        → delivering agent work from 1 completed session:
+            shotgun/#{id}  1 commit  "work"
+              other branches could not be read; session left undelivered
+          delivered 1 branch to #{@repo}
+      OUT
+
+      2.times do
+        out, err, status = deliver(@repo, "--clean")
+        assert_equal 2, status.exitstatus, err
+        assert_equal "shotgun: session #{id}: other branches could not be read; left undelivered\n", err
+        assert_equal expected, out
+        assert_equal rev(dir, "HEAD"), rev(@repo, "shotgun/#{id}")
+        assert_nil ref(@repo, "refs/heads/shotgun/#{id}-experiment")
+        assert_equal false, record(id)["delivered"]
+        assert File.exist?(volume), "not delivered: volume kept"
+        assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      end
+    end
+
+    def test_a_broken_branch_ref_with_nothing_on_head_lands_nothing_and_stays_pending
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      dir = clone(id)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", "try", exception: true)
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      File.write(File.join(dir, ".git", "refs", "heads", "bad"), "zzzz\n")
+
+      out, err, status = deliver(@repo)
+      assert_equal 2, status.exitstatus, err
+      assert_equal "shotgun: session #{id}: other branches could not be read; left undelivered\n", err
+      assert_equal <<~OUT, out
+        → delivering agent work from 1 completed session:
+            shotgun/#{id}  no commits on the checked-out branch
+              other branches could not be read; session left undelivered
+      OUT
+      assert_equal false, record(id)["delivered"]
+      assert_empty IO.popen(["git", "-C", @repo, "for-each-ref", "refs/heads/shotgun"], &:read)
+    end
+
     def test_a_session_that_ran_with_signing_reports_what_arrived
       skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
       key = SigningHelper.with_signing_key(File.join(@tmp, "keyhome"))
@@ -256,6 +309,39 @@ module Shotgun
       assert_includes out, "shotgun/#{plain}  1 commit   "
       assert_equal({"agent" => 1, "unsigned" => 0, "other" => 0}, record(id)["signatures"])
       refute record(plain).key?("signatures")
+    end
+
+    def test_a_signing_sessions_extra_branches_show_their_own_verdict
+      skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+      keyhome = File.join(@tmp, "keyhome")
+      key = SigningHelper.with_signing_key(keyhome)
+      sign = ["-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(keyhome)}"]
+      id = "20260927-084215-k3f9"
+      session(id, subjects: [])
+      dir = clone(id)
+      system(*GIT, "-C", dir, *sign, "commit", "-q", "--allow-empty", "-S", "-m", "signed work", exception: true)
+      system("git", "-C", dir, "switch", "-q", "-c", "experiment", exception: true)
+      system(*GIT, "-C", dir, *sign, "commit", "-q", "--allow-empty", "-S", "-m", "try one", exception: true)
+      system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", "try two", exception: true)
+      system("git", "-C", dir, "switch", "-q", "shotgun/#{id}", exception: true)
+      Shotgun::Session.write(@dir, record(id).merge("signing" => key.to_record))
+      bare = "20260927-084216-aaaa" # no review branch, one signed extra
+      session(bare, subjects: [])
+      system("git", "-C", clone(bare), "switch", "-q", "-c", "side", exception: true)
+      system(*GIT, "-C", clone(bare), *sign, "commit", "-q", "--allow-empty", "-S", "-m", "side work", exception: true)
+      system("git", "-C", clone(bare), "switch", "-q", "shotgun/#{bare}", exception: true)
+      Shotgun::Session.write(@dir, record(bare).merge("signing" => key.to_record))
+
+      out, err, status = deliver(@repo)
+      assert_equal 0, status.exitstatus, err
+      assert_equal <<~OUT, out
+        → delivering agent work from 2 completed sessions:
+            shotgun/#{bare}  no commits on the checked-out branch
+              also kept: shotgun/#{bare}-side  (1 commit, signed by agent key)
+            shotgun/#{id}  1 commit, signed by agent key  "signed work"
+              also kept: shotgun/#{id}-experiment  (2 commits, 1 unsigned)
+          delivered 3 branches (2 extra recoverable) to #{@repo}
+      OUT
     end
 
     def test_delivery_still_lands_when_the_host_cannot_verify

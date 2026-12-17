@@ -323,6 +323,36 @@ class Shotgun::DeliverIntegrationTest < Minitest::Test
     end
   end
 
+  # The agent leaves one unreadable branch ref: the all-branches fetch fails,
+  # HEAD alone still lands through the same unshare'd upload-pack, and the
+  # session stays pending.
+  def test_a_broken_branch_ref_lands_the_review_branch_and_leaves_the_session_pending
+    Dir.mktmpdir do |tmp|
+      tmp = File.realpath(tmp)
+      home, repo = git_repo(tmp)
+      script = "git commit -q --allow-empty -m 'review work' && git switch -q -c experiment && " \
+               "git commit -q --allow-empty -m 'side one' && git switch -q - && echo zzzz > .git/refs/heads/bad"
+      record = launch(repo, home, script)
+      branch = "shotgun/#{record["id"]}"
+
+      out, err, status = Open3.capture3({"HOME" => home, **podman_engine_env}, exe, "deliver", repo)
+      assert_equal 2, status.exitstatus, out + err
+      assert_equal "shotgun: session #{record["id"]}: other branches could not be read; left undelivered\n", err
+      assert_equal <<~OUT, out
+        → delivering agent work from 1 completed session:
+            #{branch}  1 commit  "review work"
+              other branches could not be read; session left undelivered
+          delivered 1 branch to #{repo}
+      OUT
+      again = Shotgun::Session.all(Shotgun::Session.dir(repo, home: home)).find { |r| r["id"] == record["id"] }
+      refute again["delivered"], "the session stays pending"
+      assert_equal "review work\n", IO.popen(["git", "-C", repo, "log", "-1", "--format=%s", branch], &:read)
+      assert volume?(record), "a pending session keeps its volume"
+      assert_empty IO.popen(["git", "-C", repo, "for-each-ref", "refs/shotgun-deliver"], &:read)
+      assert_owned(repo)
+    end
+  end
+
   # A supervisor hands shotgun a linked worktree (its .git is a file pointing
   # into the main checkout's common dir). The session clones the worktree's
   # checked-out branch, not the main checkout's, and deliver lands the agent's
