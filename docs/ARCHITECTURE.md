@@ -128,7 +128,9 @@ with_session_     Podman, not a dry run: key copy first, then egress.
                   (backend.key_transport, claimed id, plan.signing):
                   Signing.load again; gone → SigningRefused
                   signing_key_missing, another fingerprint →
-                  signing_key_changed (exit 2, recorded as a refused exit,
+                  signing_key_changed, past its expiry →
+                  signing_key_expired, unreadable key.json →
+                  signing_key_malformed (exit 2, recorded as a refused exit,
                   nothing created); else read the key bytes → prepare (stale
                   same-named secret removed, podman secret create, bytes on
                   stdin) → block → teardown in an ensure (warns, never

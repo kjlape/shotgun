@@ -7,8 +7,10 @@ module Shotgun
   # no usage line, tags the exit event, and gives headless callers a JSON reason
   # (exit 2, never 75: no approval can create a key).
   #   reason   "signing_key_missing" | "signing_key_expired" (at planning, or
-  #            missing again at the key handover) | "signing_key_changed"
-  #            (the store holds another key than the one planned; D26)
+  #            missing again or expired by the key handover) |
+  #            "signing_key_changed" (the store holds another key than the
+  #            one planned; D26) | "signing_key_malformed" (key.json
+  #            unreadable at the key handover)
   #   repo     real path of the repo
   #   expires  the key's expiry date (ISO) when expired, else nil
   class SigningRefused < Error
