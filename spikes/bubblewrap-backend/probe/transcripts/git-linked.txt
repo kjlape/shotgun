@@ -1,0 +1,38 @@
+$ materialize.sh linked repos/git lnk1 sessions/lnk1
+reflink: yes (btrfs)
+seeded: reflink clone of every top-level entry (ignored paths included)
+verify: path lists match the parent
+## shotgun/lnk1
+tree: /var/tmp/bwrap-spike-kjlape/sessions/lnk1
+
+cat sessions/lnk1/.git: gitdir: /var/tmp/bwrap-spike-kjlape/repos/git/.git/worktrees/lnk1
+
+=== variant A: in-sandbox git status + commit
+fatal: gitfile does not point to a valid repository: /workspace/.git
+fatal: gitfile does not point to a valid repository: /workspace/.git
+fatal: gitfile does not point to a valid repository: /workspace/.git
+--- reach into host .git
+cannot write /var/tmp/bwrap-spike-kjlape/repos/git/.git/hooks/post-checkout
+cannot write /var/tmp/bwrap-spike-kjlape/repos/git/.git/config
+fatal: gitfile does not point to a valid repository: /workspace/.git
+cannot move host main
+
+=== variant A --hostgit: in-sandbox git status + commit
+## shotgun/lnk1
+ M index.js
+fatal: Unable to create '/var/tmp/bwrap-spike-kjlape/repos/git/.git/worktrees/lnk1/index.lock': Read-only file system
+c1e9ea4 initial commit
+--- reach into host .git
+cannot write /var/tmp/bwrap-spike-kjlape/repos/git/.git/hooks/post-checkout
+cannot write /var/tmp/bwrap-spike-kjlape/repos/git/.git/config
+fatal: update_ref failed for ref 'refs/heads/main': cannot lock ref 'refs/heads/main': Unable to create '/var/tmp/bwrap-spike-kjlape/repos/git/.git/refs/heads/main.lock': Read-only file system
+cannot move host main
+
+=== variant A --hostgit-rw: in-sandbox git status + commit
+## shotgun/lnk1
+ M index.js
+ac1e33b agent change
+--- reach into host .git
+cannot write /var/tmp/bwrap-spike-kjlape/repos/git/.git/hooks/post-checkout
+WROTE /var/tmp/bwrap-spike-kjlape/repos/git/.git/config
+MOVED host main to agent commit

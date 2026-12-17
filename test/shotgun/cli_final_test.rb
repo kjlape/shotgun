@@ -18,6 +18,7 @@ module Shotgun
       # runner fails without podman → runtime exit 3, but transcript must be exact first
       assert_equal <<~EXPECTED, out
         detected profile: repo
+        backend: podman (rootless)
         session: transcript
         mounting: #{File.expand_path(File.join(FIXTURES, "plain-repo"))} → /workspace
         egress: open (unrestricted; --egress or .pi-sandbox [egress] policy = "allowlist" limits it)

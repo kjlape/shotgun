@@ -139,4 +139,24 @@ class ProfilesDocTest < Minitest::Test
     assert_match(/refusal:\s+"git_needs_repo_profile"/, doc)
     assert_match(/still needs an earlier yes\s+for that path/, doc)
   end
+
+  # The per-backend guarantee table (D20): every guarantee a backend can keep
+  # as a row, one column per backend (Podman alone for now), the refusal
+  # rule, and that the repo can never choose the backend.
+  def test_backends_section_names_every_guarantee_and_the_refusal_rule
+    doc = File.read(File.expand_path("../../docs/profiles.md", __dir__))
+    section = doc[/^## Backends and their guarantees$.*/m]
+    refute_nil section
+    assert_match(/^\| Guarantee \| What it promises \| Required when \| Podman \|$/, section)
+    Shotgun::Backend::GUARANTEES.each_value do |phrase|
+      assert_match(/^\| #{Regexp.escape(phrase)} \|.*\| kept \|$/, section, phrase)
+    end
+    assert_equal Shotgun::Backend::GUARANTEES.size, section.scan(/^\| (?!Guarantee|---).*\| kept \|$/).size
+    assert_match(/\*\*refused, never\s+downgraded\*\*/, section)
+    assert_match(/refusal:\s+"backend_lacks_guarantee"/, section)
+    assert_match(/`\.pi-sandbox` can never choose a\s+backend/, section)
+    assert_match(/Podman's promise, not Shotgun's in general/, section)
+    assert_match(/`backend` is not a `\.pi-sandbox` key/, doc)
+    assert_match(/refusal:\s+"backend_not_allowed"/, doc)
+  end
 end

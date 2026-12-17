@@ -24,6 +24,7 @@ require_relative "limits"
 #   set (podman's defaults; Plan always sets them)
 # key_args: the key transport's run flags for the agent signing key
 #   (KeyTransport args(id)); nil without signing
+# Podman-internal: built by `Backend::Podman.render`
 RepoLaunch = Struct.new(:repo_dir, :state_volume, :image, :command, :extra_mounts,
                         :workspace_volume, :labels, :masks, :mask_source, :egress, :agent, :state,
                         :limits, :key_args, keyword_init: true)

@@ -1,0 +1,3 @@
+sh: line 1: /proc/keys: Permission denied
+sh: line 1: /proc/timer_list: Permission denied
+/proc/keys lines: ; /proc/timer_list lines: 

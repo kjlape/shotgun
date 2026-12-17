@@ -44,7 +44,7 @@ module Shotgun
       fixture = File.expand_path("../fixtures/image-repo", __dir__)
       out, err, status = Open3.capture3(no_launch_env, exe, "run", fixture)
       assert_equal 0, status.exitstatus, err
-      assert_match(/detected profile: repo\nimage: localhost\/foo:1/, out)
+      assert_match(/detected profile: repo\nbackend: podman \(rootless\)\nimage: localhost\/foo:1/, out)
       refute_match(/podman pull/, err)
       assert_match(/would run: .* localhost\/foo:1$/, err)
     end

@@ -283,7 +283,8 @@ class Shotgun::DeliverTest < Minitest::Test
     held = []
     Shotgun::Deliver.prepare(@host, [dirty[:record]], mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: [], held: held)
     entries = held.map { |h| Shotgun::Clean::Entry.new(record: h.record, dir: @tmp, exit: nil, state: "ended") }
-    plan = Shotgun::Clean.plan(entries, all: false, volume_exists: ->(_) { true }, network_exists: ->(_) { false })
+    plan = Shotgun::Clean.plan(entries, all: false, workspace: Shotgun::Backend::Podman.method(:workspace_handle),
+                                        volume_exists: ->(_) { true }, network_exists: ->(_) { false })
     assert_equal [[dirty[:record]["volume"], "undelivered"]], plan.kept.map { |k| [k.target, k.reason] }
     assert_empty plan.actions
   end

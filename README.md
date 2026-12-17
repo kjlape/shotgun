@@ -151,6 +151,12 @@ bundle exec exe/shotgun stop run-42
 # Launch without asking for approvals (use with caution):
 bundle exec exe/shotgun --yolo path/to/repo
 
+# Which sandbox backends this host has, and the guarantees each keeps:
+bundle exec exe/shotgun backends
+
+# Pick the backend (the host's choice; podman is the default and only one today):
+bundle exec exe/shotgun --backend podman path/to/repo
+
 # See the podman command WITHOUT launching:
 SHOTGUN_NO_LAUNCH=1 bundle exec exe/shotgun path/to/repo
 ```
@@ -465,11 +471,16 @@ shotgun --headless --git --profile repo --session-id run-43 path/to/run-worktree
 shotgun sessions [path/to/repo] [--json]   # running, starting, ended, delivered (or unknown when podman can't be asked)
 shotgun stop run-42                        # SIGTERM, then SIGKILL after 5s
 shotgun kill run-42                        # SIGKILL now
+shotgun --headless --allow-backends podman --session-id run-44 path/to/repo   # refuse any other backend
+shotgun backends                           # this host's backends, availability, version and guarantees
 ```
 
 - **`--session-id <id>`**: 1-64 letters, digits, `-` or `_`, starting with a letter or digit. It names the session record, the container label and, in git mode, the session volume (`shotgun-<repo>-<hash>-<id>`) and branch (`shotgun/<id>`). An id any earlier session already used, in any repo, is refused (exit 2). Without it Shotgun generates one (`20261205-084215-k3f9`).
 - **`--events <path>`**: Shotgun appends one JSON object per line to `path`, which the supervisor names, so the agent keeps the terminal, stdout and stderr to itself. Use `/dev/fd/3` to hand Shotgun a descriptor; the file is refused inside the repo, where the agent could write fake events. Every line has `event`, `schema` (1), `time` and `session_id`. Events: `launch` (just before podman runs: `repo`, `git`, `profile`, `agent`, `image`, `container`, `pid`, `state_volume`, `volume` and `branch` in git mode, `detected_profile`, `profile_source` (`detected`, `.pi-sandbox` or `--profile`), `git_source` (`.pi-sandbox`, `--git` or null), `egress` {`enabled`, `source`, `network`, `hosts`}, `limits` {`memory`, `memory_bytes`, `cpus`, `pids` (null = unlimited), `sources`, `capped`}, `allowed_profiles`, `masked` count and `masked_paths`, `mounts` [{`type`, `source`, `target`, `mode`}]), `started` (`container_id`, once podman has created the container), `state` (see [Agent state](#agent-state-working-blocked-idle)) and `exit` (`exit_code`, `reason`, `agent_exit_status`, `message`, `container_id`). A launch refused before it starts emits only `exit`. New fields and events may be added; ignore what you don't know.
 - **`--allow-profiles <p,…>`**: refuse the launch (exit 2, `refusal: "profile_not_allowed"` on the `exit` event) unless its resolved profile, detected, pinned by `.pi-sandbox` or by `--profile`, is one of these. Only restricts; repeating it intersects. Unattended agents: `--headless --allow-profiles repo`.
+- **`--backend <name>`**: the sandbox backend (default `podman`, the only one today; anything else is refused with exit 2). It is the host's choice: `.pi-sandbox` can never pick one. The summary shows `backend: podman (rootless)`, and the record and `launch` event carry a `backend` object (`name`, `sandbox`, `workspace`); `shotgun sessions` shows it in its BACKEND column, and `stop`, `kill`, `deliver` and `clean` act on a session only through the backend that started it.
+- **`--allow-backends <b,…>`**: refuse the launch (exit 2, `refusal: "backend_not_allowed"` with `backend` and `allowed_backends` on the `exit` event) unless its backend is one of these. Only restricts; repeating it intersects. A launch that needs a guarantee its backend doesn't keep is refused too (`refusal: "backend_lacks_guarantee"`), never downgraded; see [docs/profiles.md](docs/profiles.md#backends-and-their-guarantees).
+- **`shotgun backends`**: lists each backend, whether it runs on this host (with its version, or why not) and the guarantees it keeps. Exit 0.
 - **`--git`**: git mode from the host (your checkout read-only at `/host`, the agent commits in a private clone that `shotgun deliver` lands). It only narrows, so it needs no approval and works with `--headless`; like `.pi-sandbox`'s `git = true` it is refused (exit 2, `refusal: "git_needs_repo_profile"`) on any profile but `repo`.
 - **`--profile <name>`**: pin a profile no wider than the detected one (`compose` → `repo`, `gui-compose` → `gui`, `compose` or `repo`, `gui` → `repo`). It wins over a `.pi-sandbox` pin and needs no approval; a wider one is refused (exit 2, `refusal: "profile_widening"`), never approved. Widening stays a `.pi-sandbox` pin plus your yes.
 - A per-run worktree is a new path, so no approval names it. When `--git` and `--profile` cover everything its `.pi-sandbox` asks for (`git = true`, a narrowing `profile` pin), a headless launch needs none; anything else it asks for (paths, `unmask`, egress hosts, `agent`, `containerfile`) still needs an earlier yes for that path. The summary shows `profile: repo (--profile; detected: compose)` and `git mode: on (--git)`; the record and `launch` event carry `detected_profile`, `profile_source` and `git_source`.
