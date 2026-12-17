@@ -131,6 +131,11 @@ delivered, and `shotgun clean` removes delivered ones (and ones where no
 agent ever ran) after a y/N, or with `--yes`. Undelivered work is removed
 only by `shotgun clean --all` with a `y` typed on a terminal; `--yes` never
 covers it.
+Before you discard an undelivered session, `shotgun clean` names its other
+branches on its row (`other branches: experiment, fix-x`), read from the
+session's branch list through the same read-only upload-pack path delivery
+uses; it never copies the session's commits into your repo, and says `could
+not be read` when the clone isn't safe to read.
 
 Git mode works on a linked worktree (a checkout made with `git worktree
 add`, whose `.git` is a file). The session starts at the worktree's own
