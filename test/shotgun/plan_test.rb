@@ -765,8 +765,9 @@ class Shotgun::PlanTest < Minitest::Test
       plan = Shotgun::Plan.for(File.join(FIXTURES, fixture), [], host: LIMITS_HOST)
       at = plan.argv.index("--memory")
       refute_nil at, fixture
-      assert_equal ["--memory", "16g", "--memory-swap", "16g", "--cpus", "6", "--pids-limit", "4096", "-w", "/workspace"],
-                   plan.argv[at, 10], fixture
+      assert_equal ["--memory", "16g", "--memory-swap", "16g", "--cpus", "6", "--pids-limit", "4096",
+                    "-e", "BASH_ENV=#{Shotgun::Limits::TOOL_OOM_BASH_ENV}", "-w", "/workspace"],
+                   plan.argv[at, 12], fixture
       assert_includes plan.summary, "limits: memory 16g (no swap), cpus 6, pids 4096 (defaults)"
       assert_equal 16 * Shotgun::Limits::GIB, plan.limits.memory
     end

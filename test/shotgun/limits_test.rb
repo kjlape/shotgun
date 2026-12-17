@@ -1,5 +1,6 @@
 require_relative "../test_helper"
 require "tmpdir"
+require "open3"
 
 class Shotgun::LimitsTest < Minitest::Test
   GIB = Shotgun::Limits::GIB
@@ -85,11 +86,38 @@ class Shotgun::LimitsTest < Minitest::Test
 
   def test_args_set_memory_without_extra_swap_cpus_and_pids
     limits = Shotgun::Limits.defaults(HOST)
-    assert_equal ["--memory", "16g", "--memory-swap", "16g", "--cpus", "6", "--pids-limit", "4096"],
+    assert_equal ["--memory", "16g", "--memory-swap", "16g", "--cpus", "6", "--pids-limit", "4096", *TOOL_OOM],
                  Shotgun::Limits.args(limits)
     lifted = Shotgun::Limits.resolve(flags: {"memory" => "max", "cpus" => "max", "pids" => "max"}, host: HOST)
-    assert_equal ["--pids-limit", "-1"], Shotgun::Limits.args(lifted), "podman's own pids default would apply otherwise"
+    assert_equal ["--pids-limit", "-1", *TOOL_OOM], Shotgun::Limits.args(lifted),
+                 "podman's own pids default would apply otherwise"
     assert_equal [], Shotgun::Limits.args(nil)
+  end
+
+  TOOL_OOM = ["-e", "BASH_ENV=#{Shotgun::Limits::TOOL_OOM_BASH_ENV}"].freeze
+
+  # The agent's tool commands outrank the agent for the OOM killer: every
+  # bash the sandbox starts raises its own score as it starts, before it runs
+  # anything, while sh (which starts the agent) never reads BASH_ENV.
+  def test_bash_env_raises_each_bash_s_oom_score_and_sh_ignores_it
+    skip "needs bash and /proc" unless system("bash", "-c", "test -w /proc/self/oom_score_adj")
+    env = {"BASH_ENV" => Shotgun::Limits::TOOL_OOM_BASH_ENV}
+    out, status = Open3.capture2(env, "bash", "-c", "cat /proc/$$/oom_score_adj; bash -lc 'cat /proc/$$/oom_score_adj'")
+    assert status.success?
+    assert_equal "1000\n1000\n", out, "bash -c and bash -lc both raise their score"
+    out, = Open3.capture2(env, "sh", "-c", "cat /proc/$$/oom_score_adj")
+    assert_equal File.read("/proc/self/oom_score_adj"), out, "sh leaves the score alone"
+  end
+
+  # In a new pid namespace under the outer /proc (an agent's own sandbox),
+  # $$ doesn't name the shell; the raise must still land on it.
+  def test_bash_env_raises_the_score_in_a_pid_namespace_without_its_own_proc
+    skip "needs unshare" unless system("unshare", "--user", "--pid", "--fork", "true", err: File::NULL)
+    env = {"BASH_ENV" => Shotgun::Limits::TOOL_OOM_BASH_ENV}
+    out, status = Open3.capture2(env, "unshare", "--user", "--pid", "--fork",
+                                 "bash", "-c", "echo $$; cat /proc/self/oom_score_adj")
+    assert status.success?
+    assert_equal "1\n1000\n", out
   end
 
   def test_summary_line_names_sources_and_caps

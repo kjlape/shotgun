@@ -17,6 +17,7 @@ class Shotgun::ImagesRecipeFixtureTest < Minitest::Test
     assert_equal "[\"#{Shotgun::Images::ENTRYPOINT}\"]", report[:entrypoint]
     assert_includes recipe, "adduser -D -u #{Shotgun::Images::UID} -G #{Shotgun::Images::USER}"
     assert_includes recipe, "addgroup -g #{Shotgun::Images::GID} #{Shotgun::Images::USER}"
+    assert_match(/adduser [^\n]*-s \/bin\/bash /, recipe, "bash as dev's shell, as in the default image")
   end
 
   def test_the_rails_app_recipe_is_a_repo_profile_repo_with_its_containerfile_set

@@ -55,6 +55,11 @@ default_rootless_network_cmd = "slirp4netns"
 # nested containers can mount fresh /proc instances; keep the default sysctls
 # off since some are not settable in the sandbox's user namespace
 default_sysctls = []
+# Nested containers are the first the sandbox's OOM killer takes, before the
+# agent (docs/profiles.md, Resource limits). The agent keeps the score it
+# started with; raising a score needs no privilege, so this works rootless.
+# Same value as Limits::TOOL_OOM_SCORE_ADJ, the agent's shell-run tools'.
+oom_score_adj = 1000
 CONF
 
   ENTRYPOINT_SH = <<-'CONF'
@@ -228,7 +233,7 @@ CONF
     # range (1..65534) and match the launcher's dev uid. The own-uid slot maps
     # here so repo files keep dev ownership.
     RUN addgroup -g #{Shotgun::Images::GID} #{Shotgun::Images::USER} \\
-     && adduser -D -u #{Shotgun::Images::UID} -G #{Shotgun::Images::USER} -h /home/#{Shotgun::Images::USER} #{Shotgun::Images::USER} \\
+     && adduser -D -u #{Shotgun::Images::UID} -G #{Shotgun::Images::USER} -s /bin/bash -h /home/#{Shotgun::Images::USER} #{Shotgun::Images::USER} \\
      && mkdir -p /home/dev/.local/share/containers /home/dev/.pi \\
      && mkdir -p /home/dev/.pi/agent/skills /home/dev/.pi/agent/themes /home/dev/.pi/agent/prompts \\
                   /home/dev/.pi/agent/extensions /home/dev/.pi/agent/sessions /home/dev/.pi/agent/npm \\
