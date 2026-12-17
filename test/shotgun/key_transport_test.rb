@@ -239,4 +239,28 @@ class Shotgun::KeyTransportTest < Minitest::Test
     assert_equal 2, JSON.parse(err.to_json_line)["exit_code"]
     assert_empty podman.calls
   end
+
+  def test_with_session_refuses_a_key_that_expired_since_planning
+    meta = File.join(Shotgun::Signing.dir(@home), Shotgun::Signing::META)
+    File.write(meta, JSON.generate(JSON.parse(File.read(meta)).merge("expires" => (Date.today - 1).iso8601)))
+    podman = FakePodman.new
+    err = assert_raises(Shotgun::SigningRefused) { with_session(podman) { flunk "ran" } }
+    assert_equal "signing_key_expired", err.reason
+    assert_equal (Date.today - 1).iso8601, err.expires
+    assert_match(/expired on #{Date.today - 1} after this launch was planned/, err.message)
+    assert_equal 2, JSON.parse(err.to_json_line)["exit_code"]
+    assert_empty podman.calls
+  end
+
+  def test_with_session_refuses_a_key_record_malformed_since_planning
+    File.write(File.join(Shotgun::Signing.dir(@home), Shotgun::Signing::META), "{ truncated")
+    podman = FakePodman.new
+    err = assert_raises(Shotgun::SigningRefused) { with_session(podman) { flunk "ran" } }
+    assert_equal "signing_key_malformed", err.reason
+    assert_equal "/r", err.repo
+    assert_match(/malformed after this launch was planned.*signing remove/m, err.message)
+    assert_equal "signing_key_malformed", JSON.parse(err.to_json_line)["reason"]
+    assert_equal 2, JSON.parse(err.to_json_line)["exit_code"]
+    assert_empty podman.calls
+  end
 end
