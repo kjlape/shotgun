@@ -510,13 +510,13 @@ class Shotgun::Deliver
   end
 
   # What deliver writes when a session's branch lands: Session.mark_delivered,
-  # plus the verdict counts when the item has one, or "unchecked" and the
-  # reason when the host couldn't verify.
+  # plus the verdict counts when the item has one, or {"unchecked" => reason}
+  # (so "signatures" is always an object) when the host couldn't verify.
   # @param item [Item]  @return [Hash]
   def self.delivered_record(item)
     record = Shotgun::Session.mark_delivered(item.record)
     if unchecked?(item.signatures)
-      return record.merge("signatures" => "unchecked", "signatures_unchecked_reason" => item.signatures[1])
+      return record.merge("signatures" => {"unchecked" => item.signatures[1]})
     end
     return record unless item.signatures.is_a?(Hash)
 

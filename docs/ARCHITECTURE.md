@@ -183,8 +183,8 @@ Deliver.prepare          phase 1, no branches:
                          when the host can't verify or the 60s timeout
                          kills git's process group (never fails or holds
                          back; label "signatures not checked (<reason>)",
-                         record "signatures": "unchecked" plus
-                         "signatures_unchecked_reason"); with a
+                         record "signatures":
+                         {"unchecked": reason}); with a
                          `failures` collector a failing session is isolated
                          (its temp ref removed, one line collected, the rest
                          still prepare); without one the first error removes

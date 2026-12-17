@@ -704,8 +704,7 @@ class Shotgun::DeliverTest < Minitest::Test
     item = Shotgun::Deliver::Item.new(record: Shotgun::Session.new_record(@host, id: "20260927-110000-cccc", base: @base),
                                       commits: 1, signatures: [:unchecked, "ssh-keygen not found"])
     record = Shotgun::Deliver.delivered_record(item)
-    assert_equal "unchecked", record["signatures"]
-    assert_equal "ssh-keygen not found", record["signatures_unchecked_reason"]
+    assert_equal({"unchecked" => "ssh-keygen not found"}, record["signatures"])
     assert_equal "1 commit, signatures not checked (ssh-keygen not found)", Shotgun::Deliver.signature_label(1, item.signatures)
   end
 
