@@ -74,6 +74,15 @@ class Shotgun::CleanIntegrationTest < Minitest::Test
     refute volume?(record)
   end
 
+  # settles `podman unshare git ls-remote` against a real subuid-owned volume
+  def test_dry_run_names_an_undelivered_sessions_other_branches
+    record = launch("git checkout -q -b experiment && git commit -q --allow-empty -m side && git checkout -q -")
+    out, err, status = shotgun("clean", "--dry-run", @repo)
+    assert_equal 0, status.exitstatus, out + err
+    assert_match(/^    #{Regexp.escape(record["id"])}  .*other branches: experiment$/, out)
+    assert volume?(record), "a dry run removes nothing"
+  end
+
   def test_everywhere_dry_run_lists_duplicate_repo_tags_and_changes_nothing
     2.times do
       tag = "localhost/shotgun-cleantest#{SecureRandom.hex(3)}-#{SecureRandom.hex(3)}:repo"

@@ -38,7 +38,9 @@ class Shotgun::Clean
   #   "ended", "dry_run", "orphan", "dangling", "stale", "duplicate"; a kept
   #   entry: "running", "starting", "unknown", "undelivered", "current",
   #   "only_tag")
-  Action = Struct.new(:kind, :target, :session_id, :repo, :reason, :started, keyword_init: true) do
+  # branches: on an undelivered volume, the session's other branches (names)
+  #   or :unreadable; nil when not asked. Never in to_json_h.
+  Action = Struct.new(:kind, :target, :session_id, :repo, :reason, :started, :branches, keyword_init: true) do
     # @return [Hash] for --json
     def to_json_h
       {"kind" => kind, "target" => target, "session_id" => session_id, "repo" => repo, "reason" => reason}
@@ -99,9 +101,12 @@ class Shotgun::Clean
   # @param state_dir [String, nil] the session's agent-state dir when it exists
   # @param session_files [String, nil] its session files dir when it exists
   # @param secret_exists [#call] session id → the key copy's handle, or nil
+  # @param branches [#call, nil] record → Array of other branch names, or
+  #   :unreadable; asked only for an undelivered volume (kept, or removed by
+  #   --all), never for a delivered, running or never-started one
   # @return [Plan]
   def self.session_plan(entry, all:, workspace:, volume_exists:, network_exists:, state_dir: nil, session_files: nil,
-                        secret_exists: ->(_id) { nil })
+                        secret_exists: ->(_id) { nil }, branches: nil)
     record = entry.record
     id = record["id"]
     act = lambda do |kind, target, reason|
@@ -119,7 +124,9 @@ class Shotgun::Clean
         elsif never_started?(entry.exit) then "never_started"
         elsif all then "undelivered"
         end
-      (reason ? actions : kept) << act.call("volume", volume, reason || "undelivered")
+      action = act.call("volume", volume, reason || "undelivered")
+      action.branches = branches.call(record) if branches && (reason.nil? || reason == "undelivered")
+      (reason ? actions : kept) << action
     end
     network = record["egress"].is_a?(Hash) ? record["egress"]["network"] : nil
     actions << act.call("egress", network, "ended") if network.is_a?(String) && network_exists.call(network)
@@ -141,11 +148,12 @@ class Shotgun::Clean
   # @param workspace [#call] see session_plan
   # @return [Plan] every session's plan, in entries' order
   def self.plan(entries, all:, workspace:, volume_exists:, network_exists:, state_dir: ->(_id) { nil },
-                session_files: ->(_id) { nil }, secret_exists: ->(_id) { nil })
+                session_files: ->(_id) { nil }, secret_exists: ->(_id) { nil }, branches: nil)
     entries.map do |entry|
       session_plan(entry, all: all, workspace: workspace, volume_exists: volume_exists,
                           network_exists: network_exists, state_dir: state_dir.call(entry.record["id"]),
-                          session_files: session_files.call(entry.record["id"]), secret_exists: secret_exists)
+                          session_files: session_files.call(entry.record["id"]), secret_exists: secret_exists,
+                          branches: branches)
     end.reduce(EMPTY, :+)
   end
 
@@ -376,8 +384,8 @@ class Shotgun::Clean
              "#{plural(undelivered.size + forced.size, "undelivered volume")}, " \
              "#{plural(held.size, "session")} still running"]
     section(lines, "removable (delivered, not running):", removable, now) { |a| ("never started" if a.reason == "never_started") }
-    section(lines, "undelivered — kept unless you run clean --all (discarding may lose uncommitted work and undelivered commits):", undelivered, now)
-    section(lines, "undelivered — removed by --all (may lose uncommitted work and undelivered commits):", forced, now)
+    section(lines, "undelivered — kept unless you run clean --all (discarding may lose uncommitted work and undelivered commits):", undelivered, now) { |a| branches_note(a) }
+    section(lines, "undelivered — removed by --all (may lose uncommitted work and undelivered commits):", forced, now) { |a| branches_note(a) }
     section(lines, "running — never removed:", held, now) { |a| (a.reason unless a.reason == "running") }
     records = plan.actions.select { |a| a.kind == "record" }
     unless records.empty?
@@ -400,6 +408,26 @@ class Shotgun::Clean
       tags.each { |a| lines << "    #{a.target}  #{a.reason}" }
     end
     lines
+  end
+
+  # The branches a clone holds besides the one HEAD is on, that aren't just
+  # the session's base: pure selection from its branch list (no objects).
+  # @param refs [Hash] SessionRefs.list's result  @param base [String, nil]
+  #   the session's base commit
+  # @return [Array<String>] branch names, sorted
+  def self.other_branches(refs, base)
+    head = refs[:head]
+    refs[:branches].reject { |name, sha| "refs/heads/#{name}" == head || sha == base }.keys.sort
+  end
+
+  # @param action [Action]
+  # @return [String, nil] the "other branches" row note, nil when not asked
+  #   or when there are none
+  def self.branches_note(action)
+    case action.branches
+    when :unreadable then "other branches: could not be read"
+    when Array then "other branches: #{action.branches.map { |n| n.gsub(/[[:cntrl:]]/, "?") }.join(", ")}" unless action.branches.empty?
+    end
   end
 
   # Removes volumes by exact name. A volume podman says is already gone

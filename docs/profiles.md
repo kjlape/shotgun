@@ -131,6 +131,11 @@ delivered, and `shotgun clean` removes delivered ones (and ones where no
 agent ever ran) after a y/N, or with `--yes`. Undelivered work is removed
 only by `shotgun clean --all` with a `y` typed on a terminal; `--yes` never
 covers it.
+Before you discard an undelivered session, `shotgun clean` names its other
+branches on its row (`other branches: experiment, fix-x`), read from the
+session's branch list through the same read-only upload-pack path delivery
+uses; it never copies the session's commits into your repo, and says `could
+not be read` when the clone isn't safe to read.
 
 Git mode works on a linked worktree (a checkout made with `git worktree
 add`, whose `.git` is a file). The session starts at the worktree's own
@@ -173,9 +178,35 @@ and never touches a running session. Delivery:
   your own checkout's uncommitted changes never hold anything back.
   Discarding a held-back session loses its uncommitted work and needs
   `shotgun clean --all`.
+- **keeps the agent's other branches too.** Each other branch in the
+  session's clone that holds commits not on `shotgun/<id>` or the session's
+  starting commit is created as `shotgun/<id>-<name>` (the clone's own
+  `shotgun/<id>`, if the agent switched away from it with commits on it,
+  becomes `shotgun/<id>-shotgun/<id>`). They are listed under the session as
+  `also kept:` and counted in the footer as `extra recoverable`; they are
+  never merged into anything. Branches whose commits are all already
+  covered are left out, and a session with some says so on its own line
+  (`skipped N branches already on shotgun/<id> or the base`); a branch still
+  at the starting commit, like the copy of your branch every clone begins
+  with, is not counted. Tags, stashes and commits on no branch are not
+  kept. A session is marked delivered only once its `shotgun/<id>` and
+  every such branch exist; a branch that lands stays, so a rerun picks up
+  where it left off without duplicating anything. A session whose own
+  checked-out branch has no new commits but whose other branches do gets no
+  `shotgun/<id>`: its row reads `no commits on the checked-out branch`,
+  followed by the extra branches it kept. If any of the clone's branches
+  can't be read (one broken branch ref is enough to make git refuse to
+  list them all), delivery reads only the checked-out commit, still creates
+  `shotgun/<id>` when it has new commits, and prints `other branches could
+  not be read; session left undelivered` under the session: the session
+  stays pending (so `shotgun clean` keeps warning about it and
+  `deliver --clean` keeps its storage), the failure is named on stderr like
+  any other (`shotgun: session <id>: other branches could not be read; left
+  undelivered`) and `shotgun deliver` exits 2.
 - **creates branches only.** It never moves an existing branch (a
-  `shotgun/<id>` that already exists elsewhere is refused, not
-  fast-forwarded), and never touches or checks out the branch you're on.
+  `shotgun/<id>` or `shotgun/<id>-<name>` that already exists elsewhere is
+  refused, not fast-forwarded, and its session stays pending), and never
+  touches or checks out the branch you're on.
 - **runs nothing from the clone.** Before reading it at all, shotgun refuses
   a clone whose `.git` is a file or symlink, contains any symlink, or has a
   `commondir` or `objects/info/alternates` redirect, so nothing can be
@@ -185,16 +216,16 @@ and never touches a running session. Delivery:
   its own configuration and no system or global config, so the clone's
   hooks, fsmonitor, filters, includes and `core.worktree` never run or
   apply; settings it can't honor safely make the check fail rather than
-  pass. Commits then arrive through a `git fetch` that runs none of the
-  clone's hooks, fsmonitor or upload-pack hook, and every fetched object is
-  fsck-checked.
+  pass. Commits then arrive through one `git fetch` of the clone's `HEAD`
+  and branches that runs none of the clone's hooks, fsmonitor or
+  upload-pack hook, and every fetched object is fsck-checked.
 - **fetches nothing from remotes** (submodule recursion is off).
 - **works per session.** A dirty or unreadable session is held back and the
   rest are delivered. A session whose fetch or branch creation fails is
   skipped and stays pending while the others still land; every failure and
   every held-back session is listed together and `shotgun deliver` exits 2.
 
-A session whose workspace is clean and that has no commits of its own is
+A session whose workspace is clean and that has no commits on any branch is
 marked delivered without a word, as is one whose volume is gone. Delivery
 makes no promise about history or files beyond what it checks, and it
 never recovers missing storage; it removes storage only with `--clean`, and
@@ -273,7 +304,10 @@ approval](#overrides-and-approval)).
   key recorded with the session (so a later rotation doesn't change the
   verdict) and adds it to the branch's line: `3 commits, all signed by agent
   key`, `2 commits, 1 unsigned`, `4 commits, 1 unsigned, 1 not signed by
-  agent key`, and so on. Unsigned commits are reported, never held back. If
+  agent key`, and so on. Each other branch kept as `shotgun/<id>-<name>` is
+  checked the same way on the commits its `also kept:` line counts, and
+  that line carries the same wording (`(2 commits, 1 unsigned)`), even when
+  the session has no `shotgun/<id>`. Unsigned commits are reported, never held back. If
   the host can't verify signatures, delivery says `signatures not checked
   (<reason>)`, for example `(ssh-keygen not found)` or `(timed out)`, records
   the reason with the session as `{"unchecked": "<reason>"}`, and still delivers. The check gives up after 60

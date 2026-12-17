@@ -152,7 +152,7 @@ State is never written as "running": `Lifecycle.state` derives it from the runni
 
 ## Cleanup (`shotgun clean`, `deliver --clean`)
 
-Host-side only. Every podman step goes through the session's backend, resolved by name (`Backend.for_session!`); a session whose backend this Shotgun doesn't have, or whose engine turns out missing, is refused with D9's message and left untouched, the rest go on, and the run exits 2. `CLI.clean` resolves a scope (a repo's records, one `--session`, or `--everywhere`'s `Session.records_everywhere`), asks once for running ids, and builds a `Clean::Entry` per record (record, dir, `Lifecycle.read_exit`, `Lifecycle.state`). `Clean.plan` is pure: per session, nothing when it is `running`/`starting`/`unknown`; else its volume when delivered or never started (`Clean.never_started?`: no container id in the launcher's own record; never one `stop` wrote with `launcher_gone`) or under `--all`; its egress network if it still exists (`backend.network_exists?`); its signing key copy (`backend.key_transport.list`); its agent-state dir; its session files; and its record (with `.exit`, `.stop`, index link) once nothing of it is kept. `--everywhere` adds `orphan_state_dirs` (session files too), `orphan_secrets` (key copies no record names), `dangling_index`, the backend's `orphan_networks` (Podman: `Egress.sweepable`) and `image_plan` (per-repo tags from `backend.image_tags`: `known_tags` from records and the approval store). The CLI lists the plan (or `--dry-run`/`--json`), gets consent (a terminal y/N; `--yes` for the safe set; undelivered volumes always need the terminal), and the backend runs it in `ORDER` (`backend.execute_cleanup`; Podman: `Clean.execute`; volume before record, so a failed volume keeps its record). Removals are by exact name or by a path checked to sit where Shotgun puts it (`remove_record`, `remove_state_dir`); tags go by `podman untag <tag> <tag>`. `deliver --clean` (`CLI.clean_delivered`) removes the workspaces (`backend.remove_workspaces`; Podman: the volumes), agent-state dirs and session files of the sessions that deliver run marked delivered.
+Host-side only. Every podman step goes through the session's backend, resolved by name (`Backend.for_session!`); a session whose backend this Shotgun doesn't have, or whose engine turns out missing, is refused with D9's message and left untouched, the rest go on, and the run exits 2. `CLI.clean` resolves a scope (a repo's records, one `--session`, or `--everywhere`'s `Session.records_everywhere`), asks once for running ids, and builds a `Clean::Entry` per record (record, dir, `Lifecycle.read_exit`, `Lifecycle.state`). `Clean.plan` is pure: per session, nothing when it is `running`/`starting`/`unknown`; else its volume when delivered or never started (`Clean.never_started?`: no container id in the launcher's own record; never one `stop` wrote with `launcher_gone`) or under `--all`; its egress network if it still exists (`backend.network_exists?`); its signing key copy (`backend.key_transport.list`); its agent-state dir; its session files; and its record (with `.exit`, `.stop`, index link) once nothing of it is kept. For an undelivered volume (kept, or removed by `--all`) `CLI.clean_branches_probe` asks `SessionRefs.list`, which runs `Deliver.check_clone` and then `git ls-remote --symref` through the same wrapped `upload-pack --strict` as delivery (no objects copied, nothing written to the host repo), and `Clean.other_branches` keeps every branch except `HEAD`'s whose tip isn't the session's base; `Clean.listing` prints them as `other branches: <names>` (`could not be read` on any failure). `Action#branches` is not in `--json`. `--everywhere` adds `orphan_state_dirs` (session files too), `orphan_secrets` (key copies no record names), `dangling_index`, the backend's `orphan_networks` (Podman: `Egress.sweepable`) and `image_plan` (per-repo tags from `backend.image_tags`: `known_tags` from records and the approval store). The CLI lists the plan (or `--dry-run`/`--json`), gets consent (a terminal y/N; `--yes` for the safe set; undelivered volumes always need the terminal), and the backend runs it in `ORDER` (`backend.execute_cleanup`; Podman: `Clean.execute`; volume before record, so a failed volume keeps its record). Removals are by exact name or by a path checked to sit where Shotgun puts it (`remove_record`, `remove_state_dir`); tags go by `podman untag <tag> <tag>`. `deliver --clean` (`CLI.clean_delivered`) removes the workspaces (`backend.remove_workspaces`; Podman: the volumes), agent-state dirs and session files of the sessions that deliver run marked delivered.
 
 ## Delivery (`shotgun deliver`)
 
@@ -173,32 +173,55 @@ Deliver.prepare          phase 1, no branches:
                          caller's `held` collector and is held back whole
                          (never fetched, never marked delivered); the clean
                          ones go on
-  per session            fetch clone HEAD into refs/shotgun-deliver/<id>-<pid>,
-                         count base..HEAD (0 → empty; gone → empty), tip
-                         subject, refuse a shotgun/<id> elsewhere; a record
+  per session            one fetch: clone HEAD and refs/heads/* into the
+                         namespace refs/shotgun-deliver/<id>-<pid>/{HEAD,heads/*}
+                         (if it fails, e.g. one broken branch ref, HEAD
+                         alone the same way → Item#branches_unread: no
+                         extras or skipped count, never empty, never marked
+                         delivered; whatever HEAD has still lands, the CLI
+                         prints Deliver.unread_line under its row and
+                         Deliver.unread_failure on stderr, and exits 2),
+                         count base..HEAD (gone → empty), Deliver.extras:
+                         other branches with commits not reachable from
+                         HEAD or base → Item#extras as shotgun/<id>-<name>
+                         (0 on HEAD and no extras → empty, unless its
+                         branches went unread; 0 on HEAD with extras → an
+                         Item with review: false: no shotgun/<id>, only the
+                         extras, delivered as usual), Deliver.skipped,
+                         tip subject,
+                         refuse a shotgun/<id> or shotgun/<id>-<name>
+                         elsewhere or a name git refuses; a record
                          with "signing": Deliver.signatures checks base..HEAD
-                         on the host (git log %G?/%GF against a 0600
+                         and each extra's tip ^HEAD ^base (Extra#signatures,
+                         shown on its also_kept_line) on the host (git log %G?/%GF against a 0600
                          allowed-signers file built from the record's public
                          key) → agent/unsigned/other, or [:unchecked, reason]
                          when the host can't verify or the 60s timeout
-                         kills git's process group (never fails or holds
+                         (one budget per session, shared by HEAD and
+                         every extra) kills git's process group (never fails or holds
                          back; label "signatures not checked (<reason>)",
                          record "signatures":
                          {"unchecked": reason}); with a
                          `failures` collector a failing session is isolated
-                         (its temp ref removed, one line collected, the rest
-                         still prepare); without one the first error removes
-                         every temp ref and raises
+                         (its temp namespace removed, one line collected, the
+                         rest still prepare); without one the first error
+                         removes every temp namespace and raises
   held back              CLI prints Deliver.held_back_lines after the footer
                          and exits 2; they stay pending, and only a
                          `held_back` hint is added to their record (the
                          launch notice words them apart)
-empty sessions           marked delivered silently
+empty sessions           no commits on any branch: marked delivered silently
+                         (HEAD at base but extras: an Item with review: false,
+                         no shotgun/<id>, only the extras)
 Deliver.create_branches  phase 2: update-ref shotgun/<id> <sha> "" (must not
-                         exist); mark each record delivered as it lands (with
-                         its "signatures" counts when checked); a
-                         session that fails to land is skipped, the rest still
-                         land, and the CLI exits 2 naming the failures
+                         exist), then each extra the same way (already at
+                         <sha> counts as landed); mark a record delivered
+                         only once all its branches exist (with its
+                         "signatures" counts when checked), printing
+                         Deliver.line and an also_kept_line per extra; a
+                         branch that fails to land fails its session (what
+                         landed stays), the rest still land, and the CLI
+                         exits 2 naming the failures
 ```
 
 Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a subordinate uid, so the host user can't even stat the clone. Only the reading side enters podman's user namespace: `check_clone` and `WorkspaceStatus` run their application-owned scripts under `podman unshare`, and the fetch passes `--upload-pack 'podman unshare git upload-pack --strict'`. The fetching git runs as the plain host user, so every object and ref it writes into the host repo keeps the user's ownership. Tests pass `wrap: []` and a plain directory instead.
@@ -250,6 +273,7 @@ Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a su
 | `bin/record-codex-hook-trust` | re-records `CODEX_TRUST` from the image's Codex (its hook-trust hash isn't documented) | after changing `codex_hooks` or Codex's version |
 | `lib/shotgun/lifecycle.rb` | the machine-readable lifecycle: `Events` (`--events`), `launch_fields`, `mounts`, exit codes and `classify`, `.exit`/`.stop` files, `state`, container lookup and `signal` for stop/kill | changing what a supervisor sees or can do |
 | `lib/shotgun/deliver.rb` | `shotgun deliver`: clone redirect checks, per-session preflight (`Problem`, `held_back_lines`), fetch into temp refs through `podman unshare`, atomic `shotgun/<id>` branch creation, the signature verdict for signing sessions (`signatures`, `signature_label`), output lines | changing how agent commits reach the host |
+| `lib/shotgun/session_refs.rb` | `SessionRefs.list`: a clone's branches and `HEAD` target via `ls-remote` through the vetted upload-pack, for `clean`'s other-branches note | changing what clean can read from a session clone |
 | `lib/shotgun/clean.rb` | `shotgun clean`: the pure plan (`session_plan`, `plan`, `orphan_state_dirs`, `dangling_index`, `image_plan`, `known_tags`), `execute` (volume rm, egress stop, signing key copy removal, record/state-dir removal with path checks, `podman untag <tag> <tag>`), listing, confirm | changing what cleanup removes or keeps |
 | `lib/shotgun/workspace_status.rb` | read-only uncommitted-work check of a session clone through a disposable trusted git dir, under `podman unshare` | changing what counts as uncommitted work |
 | `lib/shotgun/version.rb` | `Shotgun::VERSION` | releasing |

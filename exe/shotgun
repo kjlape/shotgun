@@ -661,7 +661,9 @@ module Shotgun
     # @return [Integer] 0, or 2 when anything was held back (a session that is
     #   dirty or uninspectable stays pending, its record untouched, while the
     #   clean ones deliver) or failed, including a landed branch whose record
-    #   could not be marked delivered (reported as landed; the run continues)
+    #   could not be marked delivered (reported as landed; the run continues),
+    #   or a session whose other branches could not be read (its review
+    #   branch lands, the session stays pending)
     def self.deliver(argv)
       argv = argv.reject { |a| a == "--yolo" }
       clean = argv.delete("--clean") ? true : false
@@ -717,14 +719,15 @@ module Shotgun
     #   delivered
     # @return [Integer] deliver's status
     def self.deliver_repo(repo, delivered)
-      created = 0
+      created = 0 # branches created, extras included
+      extra = 0 # of those, the other branches kept beside review branches
       held = [] # dirty or uninspectable sessions: left pending, record untouched
       unmarked = [] # branches that landed but whose record write failed
       failures = [] # per-session prepare failures: those stay pending, the rest land
       # one failure report for every arm: footer for what landed, then the
       # prepare failures, the cause, and the landed-but-unmarked branches
       report = lambda do |cause|
-        puts Shotgun::Deliver.footer(created, repo) if created.positive?
+        puts Shotgun::Deliver.footer(created, repo, extra: extra) if created.positive?
         Shotgun::Deliver.failure_lines([*failures, *cause, *unmarked]).each { |line| warn line }
         2
       end
@@ -788,21 +791,32 @@ module Shotgun
 
         puts Shotgun::Deliver.header(items.size)
         width = Shotgun::Deliver.width(items)
+        # yielded only once the review branch and every kept extra exist
         Shotgun::Deliver.create_branches(repo, items) do |item|
-          created += 1
+          created += (item.review? ? 1 : 0) + item.extras.size
+          extra += item.extras.size
           # the branch already landed: a failed mark must not abort the
-          # remaining sessions or pose as a failed delivery
+          # remaining sessions or pose as a failed delivery. A session whose
+          # other branches couldn't be read is never marked: it stays
+          # pending, so clean keeps warning and --clean keeps its volume
           begin
-            Shotgun::Session.write(dir, Shotgun::Deliver.delivered_record(item))
-            delivered << item.record
+            if item.branches_unread
+              failures << Shotgun::Deliver.unread_failure(item)
+            else
+              Shotgun::Session.write(dir, Shotgun::Deliver.delivered_record(item))
+              delivered << item.record
+            end
           rescue StandardError => e
             unmarked << Shotgun::Deliver.unmarked_line(item, e.message)
           end
           puts Shotgun::Deliver.line(item, width)
+          item.extras.each { |e| puts Shotgun::Deliver.also_kept_line(e, item.record["id"]) }
+          (skipped = Shotgun::Deliver.skipped_line(item)) && puts(skipped)
+          (unread_line = Shotgun::Deliver.unread_line(item)) && puts(unread_line)
         end
         return report.call([]) unless failures.empty? && unmarked.empty?
 
-        puts Shotgun::Deliver.footer(created, repo)
+        puts Shotgun::Deliver.footer(created, repo, extra: extra)
         held.empty? ? 0 : 2
       rescue Shotgun::Error => e
         report.call(e.respond_to?(:failures) ? e.failures : [e.message])
@@ -955,7 +969,8 @@ module Shotgun
                  secret_exists: ->(id) { secrets[id] },
                  volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = backend.workspace_exists?(v) } },
                  network_exists: ->(n) { networks.fetch(n) { networks[n] = backend.network_exists?(n) } },
-                 state_dir: state_dir, session_files: session_files
+                 state_dir: state_dir, session_files: session_files,
+                 branches: clean_branches_probe(backend)
         )
       end.reduce(Shotgun::Clean::EMPTY, :+)
       unswept = []
@@ -965,6 +980,23 @@ module Shotgun
       end
       plan += clean_everywhere(entries, refused, available, networks, secrets, unswept) if opts[:everywhere]
       [plan, scope, refused.size + unswept.size]
+    end
+
+    # The probe behind clean's "other branches" note: a session's clone
+    # branch list through SessionRefs (the vetted upload-pack path), reduced
+    # to the names that hold something besides HEAD's branch and the base.
+    # Any failure means the note says it could not be read.
+    # @return [#call] record → Array of names, or :unreadable
+    def self.clean_branches_probe(backend)
+      lambda do |record|
+        path = backend.workspace_path(backend.workspace_handle(record))
+        return :unreadable unless path
+
+        refs = Shotgun::SessionRefs.list("/", path, wrap: backend.workspace_reader)
+        Shotgun::Clean.other_branches(refs, record["base"])
+      rescue Shotgun::Error, SystemCallError
+        :unreadable
+      end
     end
 
     # --everywhere's extras: orphan agent-state and session files dirs,

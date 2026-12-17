@@ -264,6 +264,7 @@ bundle exec exe/shotgun client-repo
 # The sandbox launches. Pi is isolated. Your $HOME is untouched.
 # Check back later. If things look right, deliver:
 bundle exec exe/shotgun deliver
+# Work the agent left on other branches arrives too, as shotgun/<id>-<name>.
 ```
 
 ### Pattern 2: Iterative Work with Git Mode
@@ -335,13 +336,14 @@ The agent starts on a branch `shotgun/<session-id>` at the commit you checked ou
 
 ### Signed commits
 
-Add `signing = true` next to `git = true` and the agent's commits are signed with a dedicated agent key, under the agent's own name and email, never yours. Create the key once with `shotgun signing create --name NAME --email EMAIL [--expires 30d]` and register the public key it prints on your forge as a signing key; `shotgun signing status` and `shotgun signing remove` manage it. A missing or expired key refuses the launch. `shotgun deliver` then reports each branch's signatures (`3 commits, all signed by agent key`). The key is readable inside the session, so see [docs/profiles.md](docs/profiles.md#signed-agent-commits) for what is handed in, how long the copy lives, and what a signature does and does not mean.
+Add `signing = true` next to `git = true` and the agent's commits are signed with a dedicated agent key, under the agent's own name and email, never yours. Create the key once with `shotgun signing create --name NAME --email EMAIL [--expires 30d]` and register the public key it prints on your forge as a signing key; `shotgun signing status` and `shotgun signing remove` manage it. A missing or expired key refuses the launch. `shotgun deliver` then reports each branch's signatures (`3 commits, all signed by agent key`), the other branches it keeps included. The key is readable inside the session, so see [docs/profiles.md](docs/profiles.md#signed-agent-commits) for what is handed in, how long the copy lives, and what a signature does and does not mean.
 
 ### `shotgun deliver`
 
 Host-side command that collects **ended** sessions and creates `shotgun/<id>` branches on your host repo:
 
 - Creates branches **only** — never moves an existing one
+- Also keeps each other branch in the session that has commits not on `shotgun/<id>` or the session's starting point, as `shotgun/<id>-<name>` (listed as `also kept:` under the session; the footer counts them as `extra recoverable`). It never merges them; tags, stashes and commits on no branch are not kept. A session is marked delivered only once all its branches exist; one whose `shotgun/<id>-<name>` already exists elsewhere stays pending and `deliver` exits 2. If the clone's other branches can't be read (a broken branch ref), only `shotgun/<id>` lands, the session stays pending (`other branches could not be read; session left undelivered`) and `deliver` exits 2
 - Never touches the branch you're currently on
 - **Holds back any session with uncommitted work** (staged, unstaged, deleted, conflicted, or untracked files that aren't ignored) whole, with a reason, while clean sessions still deliver. Held-back records stay undelivered and keep their storage; exits 2 whenever anything is held back or failed
 - Checks workspaces through a disposable git dir of its own, so the clone's hooks, fsmonitor, filters and includes never run

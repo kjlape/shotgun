@@ -64,7 +64,7 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal ["agent 2", "on master"], items.map(&:subject)
     assert_equal rev(two[:clone], "HEAD"), items.first.sha
     assert_equal [none[:record]], empty
-    assert_equal items.map(&:tmp_ref).sort, tmp_refs
+    assert_equal items.map(&:tmp_ns).sort, tmp_namespaces
     assert_equal "shotgun/#{two[:record]["id"]}", items.first.branch
   end
 
@@ -72,7 +72,7 @@ class Shotgun::DeliverTest < Minitest::Test
     s = session("20260927-110000-aaaa", commits: 1)
     @volumes.delete(s[:record]["volume"])
     assert_equal [[], [s[:record]]], prepare([s[:record]])
-    assert_empty tmp_refs
+    assert_empty tmp_namespaces
   end
 
   def test_prepare_holds_back_a_poisoned_clone_and_delivers_the_clean_one
@@ -87,7 +87,7 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_empty empty
     assert_equal [[bad[:record], :inspection_error]], held.map { |p| [p.record, p.kind] }
     assert_match(/commondir/, held.first.detail)
-    assert_equal items.map(&:tmp_ref), tmp_refs, "only the clean session was fetched"
+    assert_equal items.map(&:tmp_ns), tmp_namespaces, "only the clean session was fetched"
   end
 
   def test_prepare_holds_back_dirty_sessions_and_fetches_only_clean_ones
@@ -118,7 +118,7 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal [clean[:clone], empty[:clone]], fetched, "dirty clones are never fetched"
     assert_equal [1] * 5, records.map { |r| lookups[r["volume"]] }, "each volume is looked up once"
     assert_equal before, records, "no record is changed"
-    assert_equal items.map(&:tmp_ref), tmp_refs
+    assert_equal items.map(&:tmp_ns), tmp_namespaces
     assert_empty shotgun_branches
   end
 
@@ -156,7 +156,7 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_nil details[3]
     details.compact.each { |d| refute_match(/session 2026/, d, "the session id is added once, when rendered") }
     assert_equal [corrupt, dirty, clean].map { |s| s[:clone] }, inspected, "an unsafe clone is never inspected"
-    assert_equal items.map(&:tmp_ref), tmp_refs
+    assert_equal items.map(&:tmp_ns), tmp_namespaces
   end
 
   def test_prepare_without_a_held_collector_raises_instead_of_dropping_a_session
@@ -164,7 +164,7 @@ class Shotgun::DeliverTest < Minitest::Test
     File.write(File.join(dirty[:clone], "a.txt"), "x")
     err = assert_raises(Shotgun::Error) { prepare([dirty[:record]]) }
     assert_match(/session 20260927-110000-aaaa: has uncommitted changes; held back/, err.message)
-    assert_empty tmp_refs
+    assert_empty tmp_namespaces
   end
 
   def test_prepare_holds_back_an_existing_mountpoint_without_a_clone
@@ -255,7 +255,7 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal %i[inspection_error inspection_error], held.map(&:kind)
     assert_match(/ENOENT/, held[0].detail)
     assert_match(/KeyError/, held[1].detail)
-    assert_equal items.map(&:tmp_ref), tmp_refs
+    assert_equal items.map(&:tmp_ns), tmp_namespaces
   end
 
   def test_held_back_lines_collapse_prefix_overlapping_volume_names_by_identity
@@ -304,7 +304,7 @@ class Shotgun::DeliverTest < Minitest::Test
     system("git", "-C", @host, "branch", "shotgun/20260927-110000-aaaa", @base, exception: true)
     err = assert_raises(Shotgun::Error) { prepare([s[:record]]) }
     assert_match(/already exists/, err.message)
-    assert_empty tmp_refs
+    assert_empty tmp_namespaces
   end
 
   def test_prepare_isolates_a_session_whose_branch_exists_elsewhere
@@ -321,7 +321,7 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal 1, failures.size
     assert_match(/\Asession 20260927-120000-aaaa: shotgun\/20260927-120000-aaaa already exists/, failures.first)
     assert_equal ["refs/shotgun-deliver/20260927-110000-bbbb-#{Process.pid}",
-                  "refs/shotgun-deliver/20260927-100000-cccc-#{Process.pid}"].sort, tmp_refs.sort
+                  "refs/shotgun-deliver/20260927-100000-cccc-#{Process.pid}"].sort, tmp_namespaces.sort
   end
 
   def bad_base(session)
@@ -341,7 +341,7 @@ class Shotgun::DeliverTest < Minitest::Test
                                       mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: failures)
     assert_equal %w[shotgun/20260927-120000-aaaa shotgun/20260927-100000-cccc], items.map(&:branch)
     assert_equal ["session 20260927-110000-bbbb: ArgumentError: boom"], failures
-    assert_equal items.map(&:tmp_ref).sort, tmp_refs.sort
+    assert_equal items.map(&:tmp_ns).sort, tmp_namespaces.sort
   end
 
   # The two isolation modes together: an unexpected error on one record is a
@@ -361,7 +361,7 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_empty empty
     assert_equal ["session 20260927-110000-bbbb: ArgumentError: boom"], failures
     assert_equal [[dirty[:record], :dirty]], held.map { |p| [p.record, p.kind] }
-    assert_equal items.map(&:tmp_ref).sort, tmp_refs.sort
+    assert_equal items.map(&:tmp_ns).sort, tmp_namespaces.sort
   end
 
   def test_create_branches_raises_structured_single_line_failures
@@ -376,7 +376,7 @@ class Shotgun::DeliverTest < Minitest::Test
     err.failures.each { |f| refute_match(/\n/, f) }
     assert_match(/\Asession 20260927-110000-aaaa: cannot create shotgun\/20260927-110000-aaaa: /, err.failures[0])
     assert_match(/\Asession 20260927-100000-bbbb: cannot create shotgun\/20260927-100000-bbbb: /, err.failures[1])
-    assert_empty tmp_refs
+    assert_empty tmp_namespaces
   end
 
   def test_create_branches_removes_unlanded_temp_refs_even_when_block_raises
@@ -384,7 +384,7 @@ class Shotgun::DeliverTest < Minitest::Test
     b = session("20260927-100000-bbbb", commits: 1)
     items, = prepare([a[:record], b[:record]])
     assert_raises(RuntimeError) { Shotgun::Deliver.create_branches(@host, items.reverse) { raise "boom" } }
-    assert_empty tmp_refs
+    assert_empty tmp_namespaces
   end
 
   def test_create_branch_is_atomic
@@ -403,7 +403,7 @@ class Shotgun::DeliverTest < Minitest::Test
     # one session's failure doesn't stop the others from landing
     assert_equal ["shotgun/20260927-100000-bbbb"], yielded.map(&:branch)
     assert_equal items[1].sha, ref(@host, "refs/heads/shotgun/20260927-100000-bbbb")
-    assert_empty tmp_refs
+    assert_empty tmp_namespaces
 
     # a branch already at <sha> (a concurrent deliver won) counts as delivered
     yielded.clear
@@ -412,7 +412,7 @@ class Shotgun::DeliverTest < Minitest::Test
     system("git", "-C", @host, "update-ref", "refs/heads/shotgun/20260927-100000-bbbb", items.first.sha, exception: true)
     Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
     assert_equal items, yielded
-    assert_empty tmp_refs
+    assert_empty tmp_namespaces
   end
 
   # A caller block that raises (the record write) aborts the batch; no temp ref
@@ -422,9 +422,9 @@ class Shotgun::DeliverTest < Minitest::Test
       a = session("20260927-110000-aaaa", commits: 1)
       b = session("20260927-100000-bbbb", commits: 1)
       items, = prepare([a[:record], b[:record]])
-      assert_equal 2, tmp_refs.size
+      assert_equal 2, tmp_namespaces.size
       assert_raises(error.class) { Shotgun::Deliver.create_branches(@host, items) { |_i| raise error } }
-      assert_empty tmp_refs
+      assert_empty tmp_namespaces
     end
   end
 
@@ -493,7 +493,7 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal records.map { |r| r["branch"] }.sort, results.last.sort
     assert_equal records.map { |r| "refs/heads/#{r["branch"]}" }.sort, shotgun_branches.sort
     sessions.each { |s| assert_equal rev(s[:clone], "HEAD"), rev(@host, s[:record]["branch"]) }
-    assert_empty tmp_refs
+    assert_empty tmp_namespaces
   end
 
   def test_delivers_branches_at_the_clone_head
@@ -501,7 +501,7 @@ class Shotgun::DeliverTest < Minitest::Test
     items, = prepare([a[:record]])
     Shotgun::Deliver.create_branches(@host, items)
     assert_equal rev(a[:clone], "HEAD"), rev(@host, "shotgun/20260927-110000-aaaa")
-    assert_empty tmp_refs
+    assert_empty tmp_namespaces
   end
 
   def test_fetch_runs_no_source_config
@@ -546,6 +546,251 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal '    shotgun/x  1 commit   "Fix \\e[31mit"', Shotgun::Deliver.line(item, 9)
     assert_equal "  delivered 1 branch to /r", Shotgun::Deliver.footer(1, "/r")
     assert_equal "  delivered 2 branches to /r", Shotgun::Deliver.footer(2, "/r")
+  end
+
+  # --- other branches the agent left behind ---------------------------------
+
+  def test_prepare_keeps_a_branch_the_agent_switched_away_from
+    s = session("20260927-110000-aaaa", commits: 1)
+    branch_with(s[:clone], "experiment", commits: 2)
+
+    items, empty = prepare([s[:record]])
+    assert_empty empty
+    assert_equal 1, items.first.commits
+    assert_equal [["experiment", rev(s[:clone], "experiment"), 2]],
+                 items.first.extras.map { |e| [e.name, e.sha, e.commits] }
+    assert_equal "shotgun/20260927-110000-aaaa-experiment", items.first.extras.first.branch("20260927-110000-aaaa")
+  end
+
+  def test_branches_covered_by_head_or_base_are_not_kept
+    system(*GIT, "-C", @host, "commit", "-q", "--allow-empty", "-m", "second", exception: true)
+    @base = rev(@host, "HEAD")
+    s = session("20260927-110000-aaaa", commits: 2)
+    git_in(s[:clone], "branch", "in-head", "HEAD~1")      # contained in HEAD
+    git_in(s[:clone], "branch", "at-tip", "HEAD")         # HEAD's own tip
+    git_in(s[:clone], "branch", "at-base", @base)         # at base
+    git_in(s[:clone], "branch", "under-base", "#{@base}~1") # contained in base
+
+    items, = prepare([s[:record]])
+    assert_equal [], items.first.extras
+  end
+
+  def test_prepare_counts_covered_branches_whose_tip_moved_off_the_base
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 2)
+    branch_with(s[:clone], "experiment", commits: 2)
+    git_in(s[:clone], "branch", "merged-already", "HEAD~1") # moved, every commit on HEAD
+
+    items, = prepare([s[:record]])
+    assert_equal 1, items.first.skipped
+    assert_equal ["experiment"], items.first.extras.map(&:name)
+  end
+
+  def test_prepare_counts_neither_the_base_copy_nor_the_head_branch
+    s = session("20260927-110000-aaaa", commits: 1)
+    git_in(s[:clone], "branch", "at-base", @base)
+    git_in(s[:clone], "branch", "under-base", "#{@base}~0") # same tip as the copied master
+
+    items, = prepare([s[:record]])
+    assert_equal 0, items.first.skipped # master, at-base, under-base all sit at base; HEAD is the review branch
+  end
+
+  def test_a_branch_at_the_head_tip_is_not_counted_as_skipped
+    s = session("20260927-110000-aaaa", commits: 2)
+    git_in(s[:clone], "branch", "twin", "HEAD")
+
+    items, = prepare([s[:record]])
+    assert_equal 0, items.first.skipped
+  end
+
+  def test_skipped_line_text
+    mk = ->(n) { Shotgun::Deliver::Item.new(record: { "id" => "x" }, skipped: n) }
+    assert_equal "      skipped 1 branch already on shotgun/x or the base", Shotgun::Deliver.skipped_line(mk.call(1))
+    assert_equal "      skipped 2 branches already on shotgun/x or the base", Shotgun::Deliver.skipped_line(mk.call(2))
+    assert_nil Shotgun::Deliver.skipped_line(mk.call(0))
+    assert_nil Shotgun::Deliver.skipped_line(mk.call(nil))
+  end
+
+  def test_a_detached_head_keeps_every_named_branch_with_new_commits
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "named", commits: 1)
+    git_in(s[:clone], "switch", "-q", "--detach", "shotgun/#{id}")
+    commit(s[:clone], "detached work")
+
+    items, = prepare([s[:record]])
+    assert_equal rev(s[:clone], "HEAD"), items.first.sha
+    assert_equal ["named"], items.first.extras.map(&:name)
+  end
+
+  def test_the_clones_own_branch_left_behind_is_kept_under_the_literal_name
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    git_in(s[:clone], "switch", "-q", "-c", "experiment", "master")
+    commit(s[:clone], "other work")
+
+    items, = prepare([s[:record]])
+    assert_equal rev(s[:clone], "experiment"), items.first.sha
+    assert_equal ["shotgun/#{id}"], items.first.extras.map(&:name)
+    assert_equal "shotgun/#{id}-shotgun/#{id}", items.first.extras.first.branch(id)
+
+    Shotgun::Deliver.create_branches(@host, items)
+    assert_equal rev(s[:clone], "shotgun/#{id}"), ref(@host, "refs/heads/shotgun/#{id}-shotgun/#{id}")
+    assert_empty tmp_namespaces
+  end
+
+  def test_create_branches_lands_the_review_branch_and_every_extra
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 2)
+    branch_with(s[:clone], "wip", commits: 1)
+    before = [File.read(File.join(@host, ".git", "HEAD")), rev(@host, "master")]
+
+    items, = prepare([s[:record]])
+    assert_operator tmp_namespaces.size, :==, 1
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert_equal rev(s[:clone], "HEAD"), ref(@host, "refs/heads/shotgun/#{id}")
+    assert_equal rev(s[:clone], "experiment"), ref(@host, "refs/heads/shotgun/#{id}-experiment")
+    assert_equal rev(s[:clone], "wip"), ref(@host, "refs/heads/shotgun/#{id}-wip")
+    assert_equal before, [File.read(File.join(@host, ".git", "HEAD")), rev(@host, "master")]
+    assert_empty tmp_namespaces
+  end
+
+  def test_an_extra_already_at_the_same_sha_counts_as_landed
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 2)
+    system("git", "-C", @host, "fetch", "-q", s[:clone], "experiment:shotgun/#{id}-experiment", exception: true)
+
+    items, = prepare([s[:record]])
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert_empty tmp_namespaces
+  end
+
+  def test_prepare_fails_a_session_whose_extra_target_exists_elsewhere
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 2)
+    system("git", "-C", @host, "branch", "shotgun/#{id}-experiment", @base, exception: true)
+
+    failures = []
+    items, empty = Shotgun::Deliver.prepare(@host, [s[:record]], mountpoint: ->(v) { @volumes[v] }, wrap: [], failures: failures)
+    assert_empty items
+    assert_empty empty
+    assert_equal ["session #{id}: shotgun/#{id}-experiment already exists at #{@base[0, 12]}; not moving it"], failures
+    assert_equal @base, rev(@host, "shotgun/#{id}-experiment")
+    assert_nil ref(@host, "refs/heads/shotgun/#{id}")
+    assert_empty tmp_namespaces
+  end
+
+  def test_create_branches_holds_a_session_whose_extra_was_planted_elsewhere
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 2)
+    items, = prepare([s[:record]])
+    system("git", "-C", @host, "branch", "shotgun/#{id}-experiment", @base, exception: true)
+
+    yielded = []
+    err = assert_raises(Shotgun::Deliver::Failed) { Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i } }
+    assert_empty yielded
+    assert_equal ["session #{id}: shotgun/#{id}-experiment already exists at #{@base[0, 12]}; not moving it"], err.failures
+    assert_equal @base, rev(@host, "shotgun/#{id}-experiment"), "a planted branch is never moved"
+    assert_equal rev(s[:clone], "HEAD"), ref(@host, "refs/heads/shotgun/#{id}"), "the review branch that landed stays"
+    assert_empty tmp_namespaces
+
+    # the user moves the clashing branch away; a retry lands the rest
+    system("git", "-C", @host, "branch", "-D", "-q", "shotgun/#{id}-experiment", exception: true)
+    items, = prepare([s[:record]])
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert_equal rev(s[:clone], "experiment"), ref(@host, "refs/heads/shotgun/#{id}-experiment")
+  end
+
+  def test_an_extra_name_git_refuses_fails_the_session
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 1)
+    items, = prepare([s[:record]])
+    # a file/directory clash: shotgun/<id>-experiment can't exist beside it
+    system("git", "-C", @host, "branch", "shotgun/#{id}-experiment/x", @base, exception: true)
+
+    err = assert_raises(Shotgun::Deliver::Failed) { Shotgun::Deliver.create_branches(@host, items) }
+    assert_equal 1, err.failures.size
+    assert_match(/\Asession #{id}: cannot create shotgun\/#{id}-experiment: /, err.failures.first)
+    assert_nil ref(@host, "refs/heads/shotgun/#{id}-experiment")
+    assert_empty tmp_namespaces
+  end
+
+  def test_a_session_with_commits_only_on_other_branches_is_an_item_without_a_review_branch
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    branch_with(s[:clone], "experiment", commits: 2)
+
+    items, empty = prepare([s[:record]])
+    assert_empty empty
+    assert_equal 1, items.size
+    item = items.first
+    refute item.review?
+    assert_equal 0, item.commits
+    assert_equal ["experiment"], item.extras.map(&:name)
+    assert_equal [["shotgun/#{id}-experiment", item.extras.first.sha]], item.targets
+    assert_equal "    shotgun/#{id}  no commits on the checked-out branch", Shotgun::Deliver.line(item, 12)
+    assert_equal 0, Shotgun::Deliver.width([item])
+
+    landed = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| landed << i }
+    assert_equal [item], landed
+    assert_equal item.extras.first.sha, ref(@host, "refs/heads/shotgun/#{id}-experiment")
+    assert_nil ref(@host, "refs/heads/shotgun/#{id}")
+    assert_empty tmp_namespaces
+  end
+
+  def test_a_session_with_no_commits_on_any_branch_is_empty_and_leaves_no_temp_refs
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    git_in(s[:clone], "branch", "untouched")
+
+    items, empty = prepare([s[:record]])
+    assert_empty items
+    assert_equal [s[:record]], empty
+    assert_empty tmp_namespaces
+  end
+
+  def test_fetch_reads_every_branch_in_one_vetted_fetch
+    s = session("20260927-110000-aaaa", commits: 1)
+    poisoned = session("20260927-100000-bbbb", commits: 1)
+    File.write(File.join(poisoned[:clone], ".git", "commondir"), File.join(@host, ".git"))
+    calls = []
+    real = Open3.method(:capture3)
+    held = []
+    Open3.stub(:capture3, ->(*args, **kw) { calls << args; real.call(*args, **kw) }) do
+      Shotgun::Deliver.prepare(@host, [s[:record], poisoned[:record]], mountpoint: ->(v) { @volumes[v] },
+                                                                       wrap: [], failures: [], held: held)
+    end
+    fetches = calls.select { |c| c.include?("fetch") }
+    assert_equal 1, fetches.size, "only the clean clone is fetched"
+    argv = fetches.first
+    ns = "refs/shotgun-deliver/20260927-110000-aaaa-#{Process.pid}"
+    assert_equal [File.join(s[:clone], ".git"), "+HEAD:#{ns}/HEAD", "+refs/heads/*:#{ns}/heads/*"], argv.last(3)
+    assert_equal "git upload-pack --strict", argv[argv.index("--upload-pack") + 1]
+    assert_equal [poisoned[:record]], held.map(&:record)
+    # no other host git command names either clone
+    git_on_clone = calls.select { |c| c.first == "git" && c.any? { |a| a.to_s.start_with?(s[:clone], poisoned[:clone]) } }
+    assert_equal fetches, git_on_clone
+  end
+
+  def test_also_kept_line_and_footer_with_extras
+    extra = Shotgun::Deliver::Extra.new(name: "experiment", sha: "x", commits: 2)
+    assert_equal "      also kept: shotgun/x-experiment  (2 commits)", Shotgun::Deliver.also_kept_line(extra, "x")
+    one = Shotgun::Deliver::Extra.new(name: "evil\e]0;t\a", sha: "x", commits: 1)
+    assert_equal "      also kept: shotgun/x-evil?]0;t?  (1 commit)", Shotgun::Deliver.also_kept_line(one, "x")
+    assert_equal "  delivered 2 branches (1 extra recoverable) to /r", Shotgun::Deliver.footer(2, "/r", extra: 1)
+    assert_equal "  delivered 3 branches (2 extra recoverable) to /r", Shotgun::Deliver.footer(3, "/r", extra: 2)
+    assert_equal "  delivered 1 branch to /r", Shotgun::Deliver.footer(1, "/r", extra: 0)
   end
 
   def test_prepare_strips_control_characters_from_the_subject
@@ -700,6 +945,162 @@ class Shotgun::DeliverTest < Minitest::Test
     refute Shotgun::Deliver.delivered_record(plain_item).key?("signatures")
   end
 
+  # --- signatures on the other branches ---------------------------------------
+
+  # Each extra is checked on its own uncovered commits (tip ^review ^base),
+  # on the host, and its also-kept row carries the review row's wording.
+  def test_a_signing_session_checks_each_extras_uncovered_commits
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    home = File.join(@tmp, "home1")
+    key = SigningHelper.with_signing_key(home)
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    signed_in(s[:clone], home, "review work")
+    git_in(s[:clone], "switch", "-q", "-c", "experiment")
+    signed_in(s[:clone], home, "try one")
+    commit(s[:clone], "try two")
+    git_in(s[:clone], "switch", "-q", "shotgun/#{id}")
+    branch_with(s[:clone], "all-signed", commits: 0)
+    git_in(s[:clone], "switch", "-q", "all-signed")
+    signed_in(s[:clone], home, "signed only")
+    git_in(s[:clone], "switch", "-q", "shotgun/#{id}")
+    s[:record]["signing"] = key.to_record
+
+    item = prepare([s[:record]]).first.first
+    assert_equal({agent: 1, unsigned: 0, other: 0}, item.signatures)
+    by_name = item.extras.to_h { |e| [e.name, e.signatures] }
+    assert_equal({"all-signed" => {agent: 1, unsigned: 0, other: 0},
+                  "experiment" => {agent: 1, unsigned: 1, other: 0}}, by_name)
+    assert_equal ["      also kept: shotgun/#{id}-all-signed  (1 commit, signed by agent key)",
+                  "      also kept: shotgun/#{id}-experiment  (2 commits, 1 unsigned)"],
+                 item.extras.map { |e| Shotgun::Deliver.also_kept_line(e, id) }
+  end
+
+  # The 60s bound is per session: the review check and every extra's check
+  # draw on one budget, so an agent can't multiply it by making branches.
+  def test_the_review_and_extra_checks_share_one_session_timeout
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "a", commits: 1)
+    branch_with(s[:clone], "b", commits: 1)
+    s[:record]["signing"] = {"public_key" => "k", "fingerprint" => "f"}
+    timeouts = []
+    spy = lambda do |*_args, timeout:, **_kw|
+      timeouts << timeout
+      sleep 0.05
+      [:unchecked, "timed out"]
+    end
+    Shotgun::Deliver.stub(:signatures, spy) { prepare([s[:record]]) }
+    assert_equal 3, timeouts.size
+    assert_operator timeouts.first, :<=, Shotgun::Deliver::SIGNATURE_TIMEOUT
+    timeouts.each_cons(2) { |a, b| assert_operator b, :<, a }
+    assert_operator timeouts.last, :<=, Shotgun::Deliver::SIGNATURE_TIMEOUT - 0.1
+  end
+
+  def test_without_a_review_branch_each_extra_still_gets_its_verdict
+    skip "ssh-keygen not on PATH" unless SigningHelper.ssh_keygen?
+    home = File.join(@tmp, "home1")
+    key = SigningHelper.with_signing_key(home)
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    git_in(s[:clone], "switch", "-q", "-c", "experiment")
+    signed_in(s[:clone], home, "try one")
+    git_in(s[:clone], "switch", "-q", "shotgun/#{id}")
+    s[:record]["signing"] = key.to_record
+
+    item = prepare([s[:record]]).first.first
+    refute item.review?
+    assert_nil item.signatures
+    assert_equal "      also kept: shotgun/#{id}-experiment  (1 commit, signed by agent key)",
+                 Shotgun::Deliver.also_kept_line(item.extras.first, id)
+  end
+
+  def test_extras_of_an_unsigned_session_carry_no_verdict
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 1)
+    item = prepare([s[:record]]).first.first
+    assert_nil item.extras.first.signatures
+    assert_equal "      also kept: shotgun/#{id}-experiment  (1 commit)", Shotgun::Deliver.also_kept_line(item.extras.first, id)
+  end
+
+  def test_also_kept_line_with_an_unchecked_verdict
+    extra = Shotgun::Deliver::Extra.new(name: "experiment", sha: "x", commits: 2, signatures: [:unchecked, "timed out"])
+    assert_equal "      also kept: shotgun/x-experiment  (2 commits, signatures not checked (timed out))", Shotgun::Deliver.also_kept_line(extra, "x")
+  end
+
+  # --- a clone with a broken branch ref ---------------------------------------
+
+  # One unreadable branch ref makes upload-pack refuse the all-branches fetch
+  # ("not our ref 0000…"); HEAD alone still reads, so the review branch lands
+  # and the item says its other branches weren't read.
+  def test_a_broken_branch_ref_falls_back_to_a_head_only_fetch
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 1)
+    branch_with(s[:clone], "experiment", commits: 1)
+    File.write(File.join(s[:clone], ".git", "refs", "heads", "bad"), "zzzz\n")
+    calls = []
+    real = Open3.method(:capture3)
+    items = nil
+    Open3.stub(:capture3, ->(*args, **kw) { calls << args; real.call(*args, **kw) }) do
+      items, empty = prepare([s[:record]])
+      assert_empty empty
+    end
+    fetches = calls.select { |c| c.include?("fetch") }
+    ns = "refs/shotgun-deliver/#{id}-#{Process.pid}"
+    assert_equal 2, fetches.size
+    assert_equal [File.join(s[:clone], ".git"), "+HEAD:#{ns}/HEAD"], fetches.last.last(2)
+    assert_equal "git upload-pack --strict", fetches.last[fetches.last.index("--upload-pack") + 1]
+    assert_includes fetches.last, "transfer.fsckObjects=true"
+
+    item = items.first
+    assert item.branches_unread
+    assert_equal rev(s[:clone], "HEAD"), item.sha
+    assert_equal [], item.extras
+    assert_equal 0, item.skipped
+    assert_equal [["shotgun/#{id}", item.sha]], item.targets
+    assert_equal "      other branches could not be read; session left undelivered", Shotgun::Deliver.unread_line(item)
+
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert_equal rev(s[:clone], "HEAD"), ref(@host, "refs/heads/shotgun/#{id}")
+    assert_empty tmp_namespaces
+
+    # a retry finds the review branch already there at the same SHA: landed again
+    items, = prepare([s[:record]])
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert items.first.branches_unread
+    assert_empty tmp_namespaces
+  end
+
+  def test_a_broken_branch_ref_with_nothing_on_head_is_an_item_that_lands_nothing
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 0)
+    branch_with(s[:clone], "experiment", commits: 1)
+    File.write(File.join(s[:clone], ".git", "refs", "heads", "bad"), "zzzz\n")
+
+    items, empty = prepare([s[:record]])
+    assert_empty empty, "unread branches may hold work: never taken for an empty session"
+    item = items.first
+    refute item.review?
+    assert item.branches_unread
+    assert_equal [], item.targets
+    yielded = []
+    Shotgun::Deliver.create_branches(@host, items) { |i| yielded << i }
+    assert_equal items, yielded
+    assert_empty shotgun_branches
+    assert_empty tmp_namespaces
+  end
+
+  def test_unread_line_is_nil_when_every_branch_was_read
+    assert_nil Shotgun::Deliver.unread_line(Shotgun::Deliver::Item.new(record: { "id" => "x" }))
+    assert_equal "session x\e: other branches could not be read; left undelivered".sub("\e", "?"),
+                 Shotgun::Deliver.unread_failure(Shotgun::Deliver::Item.new(record: { "id" => "x\e" }))
+  end
+
   def test_delivered_record_stores_the_unchecked_reason
     item = Shotgun::Deliver::Item.new(record: Shotgun::Session.new_record(@host, id: "20260927-110000-cccc", base: @base),
                                       commits: 1, signatures: [:unchecked, "ssh-keygen not found"])
@@ -714,6 +1115,11 @@ class Shotgun::DeliverTest < Minitest::Test
   # plus the host-side record that points at it.
   def signed(home, message)
     system(*GIT, "-C", @host, "-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(home)}",
+           "commit", "-q", "--allow-empty", "-S", "-m", message, exception: true)
+  end
+
+  def signed_in(dir, home, message)
+    system(*GIT, "-C", dir, "-c", "gpg.format=ssh", "-c", "user.signingkey=#{Shotgun::Signing.private_key_path(home)}",
            "commit", "-q", "--allow-empty", "-S", "-m", message, exception: true)
   end
 
@@ -735,6 +1141,19 @@ class Shotgun::DeliverTest < Minitest::Test
     result
   end
 
+  # a branch `name` from the clone's current HEAD with `commits` commits, then
+  # back to where HEAD was
+  def branch_with(clone, name, commits:)
+    back = IO.popen(["git", "-C", clone, "symbolic-ref", "--short", "-q", "HEAD"], &:read).strip
+    git_in(clone, "switch", "-q", "-c", name)
+    commits.times { |i| commit(clone, "#{name} #{i + 1}") }
+    git_in(clone, "switch", "-q", back)
+  end
+
+  def git_in(dir, *args)
+    system("git", "-C", dir, *args, exception: true)
+  end
+
   def commit(dir, message)
     system(*GIT, "-C", dir, "commit", "-q", "--allow-empty", "-m", message, exception: true)
   end
@@ -748,8 +1167,8 @@ class Shotgun::DeliverTest < Minitest::Test
     status.success? ? out.strip : nil
   end
 
-  def tmp_refs
-    IO.popen(["git", "-C", @host, "for-each-ref", "--format=%(refname)", Shotgun::Deliver::TMP], &:read).split
+  def tmp_namespaces
+    IO.popen(["git", "-C", @host, "for-each-ref", "--format=%(refname)", Shotgun::Deliver::TMP], &:read).split.map { |r| r.split("/").first(3).join("/") }.uniq
   end
 
   def shotgun_branches
