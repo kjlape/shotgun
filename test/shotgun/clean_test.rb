@@ -340,6 +340,59 @@ class Shotgun::CleanTest < Minitest::Test
     ], Shotgun::Clean.listing(plan, now: now)
   end
 
+  def test_other_branches_names_what_head_and_the_base_do_not_cover
+    base = "a" * 40
+    refs = {head: "refs/heads/shotgun/u", branches: {"shotgun/u" => "b" * 40, "master" => base, "zeta" => "c" * 40,
+                                                     "experiment" => "d" * 40}}
+    assert_equal %w[experiment zeta], Shotgun::Clean.other_branches(refs, base)
+    assert_equal %w[experiment master shotgun/u zeta], Shotgun::Clean.other_branches(refs.merge(head: nil), "e" * 40)
+  end
+
+  def test_listing_names_other_branches_on_undelivered_rows_in_both_sections
+    now = Time.utc(2026, 9, 28, 12, 0, 0)
+    probe = ->(rec) { rec["id"] == "u" ? %w[experiment fix-x] : :unreadable }
+    kept = Shotgun::Clean.plan([entry(record("u", started: "2026-09-28T07:00:00+00:00")),
+                                entry(record("v", started: "2026-09-28T07:00:00+00:00"))],
+                               all: false, workspace: WORKSPACE, volume_exists: ->(_) { true },
+                               network_exists: ->(_) { false }, branches: probe)
+    lines = Shotgun::Clean.listing(kept, now: now)
+    assert_includes lines, "    u  5 hours ago  other branches: experiment, fix-x"
+    assert_includes lines, "    v  5 hours ago  other branches: could not be read"
+    forced = Shotgun::Clean.plan([entry(record("u", started: "2026-09-28T07:00:00+00:00"))],
+                                 all: true, workspace: WORKSPACE, volume_exists: ->(_) { true },
+                                 network_exists: ->(_) { false }, branches: probe)
+    assert_includes Shotgun::Clean.listing(forced, now: now), "    u  5 hours ago  other branches: experiment, fix-x"
+  end
+
+  def test_listing_prints_no_note_for_an_undelivered_session_with_no_other_branches_or_no_probe
+    now = Time.utc(2026, 9, 28, 12, 0, 0)
+    none = Shotgun::Clean.plan([entry(record("u", started: "2026-09-28T07:00:00+00:00"))],
+                               all: false, workspace: WORKSPACE, volume_exists: ->(_) { true },
+                               network_exists: ->(_) { false }, branches: ->(_) { [] })
+    assert_includes Shotgun::Clean.listing(none, now: now), "    u  5 hours ago"
+    assert_includes Shotgun::Clean.listing(plan_of([entry(record("u", started: "2026-09-28T07:00:00+00:00"))]), now: now),
+                    "    u  5 hours ago"
+  end
+
+  def test_the_branch_names_are_printable
+    action = Shotgun::Clean::Action.new(kind: "volume", branches: ["a\e[31mb"])
+    assert_equal "other branches: a?[31mb", Shotgun::Clean.branches_note(action)
+  end
+
+  def test_the_probe_runs_only_for_undelivered_volumes_and_json_is_unchanged
+    asked = []
+    probe = ->(rec) { asked << rec["id"]; %w[x] }
+    exit = Shotgun::Lifecycle.exit_record(code: 3, reason: "launch_failed")
+    plan = Shotgun::Clean.plan([entry(record("d", delivered: true)), entry(record("r"), state: "running"),
+                                entry(record("n"), exit: exit), entry(record("u")), entry(record("g"))],
+                               all: true, workspace: WORKSPACE, volume_exists: ->(v) { v != "vol-g" },
+                               network_exists: ->(_) { false }, branches: probe)
+    assert_equal %w[u], asked
+    action = plan.actions.find { |a| a.session_id == "u" && a.kind == "volume" }
+    assert_equal %w[x], action.branches
+    assert_equal %w[kind target session_id repo reason], action.to_json_h.keys
+  end
+
   def test_remove_shells_out_to_podman_volume_rm_once_per_name
     ran = []
     removed = Shotgun::Clean.remove(%w[vol-a vol-b], runner: ->(argv) { ran << argv; 0 })

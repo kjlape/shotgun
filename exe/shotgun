@@ -950,7 +950,8 @@ module Shotgun
                  secret_exists: ->(id) { secrets[id] },
                  volume_exists: ->(v) { volumes.fetch(v) { volumes[v] = backend.workspace_exists?(v) } },
                  network_exists: ->(n) { networks.fetch(n) { networks[n] = backend.network_exists?(n) } },
-                 state_dir: state_dir, session_files: session_files
+                 state_dir: state_dir, session_files: session_files,
+                 branches: clean_branches_probe(backend)
         )
       end.reduce(Shotgun::Clean::EMPTY, :+)
       unswept = []
@@ -960,6 +961,23 @@ module Shotgun
       end
       plan += clean_everywhere(entries, refused, available, networks, secrets, unswept) if opts[:everywhere]
       [plan, scope, refused.size + unswept.size]
+    end
+
+    # The probe behind clean's "other branches" note: a session's clone
+    # branch list through SessionRefs (the vetted upload-pack path), reduced
+    # to the names that hold something besides HEAD's branch and the base.
+    # Any failure means the note says it could not be read.
+    # @return [#call] record → Array of names, or :unreadable
+    def self.clean_branches_probe(backend)
+      lambda do |record|
+        path = backend.workspace_path(backend.workspace_handle(record))
+        return :unreadable unless path
+
+        refs = Shotgun::SessionRefs.list("/", path, wrap: backend.workspace_reader)
+        Shotgun::Clean.other_branches(refs, record["base"])
+      rescue Shotgun::Error, SystemCallError
+        :unreadable
+      end
     end
 
     # --everywhere's extras: orphan agent-state and session files dirs,
