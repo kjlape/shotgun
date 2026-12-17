@@ -264,6 +264,7 @@ bundle exec exe/shotgun client-repo
 # The sandbox launches. Pi is isolated. Your $HOME is untouched.
 # Check back later. If things look right, deliver:
 bundle exec exe/shotgun deliver
+# Work the agent left on other branches arrives too, as shotgun/<id>-<name>.
 ```
 
 ### Pattern 2: Iterative Work with Git Mode
@@ -342,6 +343,7 @@ Add `signing = true` next to `git = true` and the agent's commits are signed wit
 Host-side command that collects **ended** sessions and creates `shotgun/<id>` branches on your host repo:
 
 - Creates branches **only** — never moves an existing one
+- Also keeps each other branch in the session that has commits not on `shotgun/<id>` or the session's starting point, as `shotgun/<id>-<name>` (listed as `also kept:` under the session; the footer counts them as `extra recoverable`). It never merges them; tags, stashes and commits on no branch are not kept. A session is marked delivered only once all its branches exist; one whose `shotgun/<id>-<name>` already exists elsewhere stays pending and `deliver` exits 2
 - Never touches the branch you're currently on
 - **Holds back any session with uncommitted work** (staged, unstaged, deleted, conflicted, or untracked files that aren't ignored) whole, with a reason, while clean sessions still deliver. Held-back records stay undelivered and keep their storage; exits 2 whenever anything is held back or failed
 - Checks workspaces through a disposable git dir of its own, so the clone's hooks, fsmonitor, filters and includes never run
