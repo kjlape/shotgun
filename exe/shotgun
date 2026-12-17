@@ -798,6 +798,7 @@ module Shotgun
           end
           puts Shotgun::Deliver.line(item, width)
           item.extras.each { |e| puts Shotgun::Deliver.also_kept_line(e, item.record["id"]) }
+          (skipped = Shotgun::Deliver.skipped_line(item)) && puts(skipped)
         end
         return report.call([]) unless failures.empty? && unmarked.empty?
 

@@ -575,6 +575,42 @@ class Shotgun::DeliverTest < Minitest::Test
     assert_equal [], items.first.extras
   end
 
+  def test_prepare_counts_covered_branches_whose_tip_moved_off_the_base
+    id = "20260927-110000-aaaa"
+    s = session(id, commits: 2)
+    branch_with(s[:clone], "experiment", commits: 2)
+    git_in(s[:clone], "branch", "merged-already", "HEAD~1") # moved, every commit on HEAD
+
+    items, = prepare([s[:record]])
+    assert_equal 1, items.first.skipped
+    assert_equal ["experiment"], items.first.extras.map(&:name)
+  end
+
+  def test_prepare_counts_neither_the_base_copy_nor_the_head_branch
+    s = session("20260927-110000-aaaa", commits: 1)
+    git_in(s[:clone], "branch", "at-base", @base)
+    git_in(s[:clone], "branch", "under-base", "#{@base}~0") # same tip as the copied master
+
+    items, = prepare([s[:record]])
+    assert_equal 0, items.first.skipped # master, at-base, under-base all sit at base; HEAD is the review branch
+  end
+
+  def test_a_branch_at_the_head_tip_is_not_counted_as_skipped
+    s = session("20260927-110000-aaaa", commits: 2)
+    git_in(s[:clone], "branch", "twin", "HEAD")
+
+    items, = prepare([s[:record]])
+    assert_equal 0, items.first.skipped
+  end
+
+  def test_skipped_line_text
+    mk = ->(n) { Shotgun::Deliver::Item.new(record: { "id" => "x" }, skipped: n) }
+    assert_equal "      skipped 1 branch already on shotgun/x or the base", Shotgun::Deliver.skipped_line(mk.call(1))
+    assert_equal "      skipped 2 branches already on shotgun/x or the base", Shotgun::Deliver.skipped_line(mk.call(2))
+    assert_nil Shotgun::Deliver.skipped_line(mk.call(0))
+    assert_nil Shotgun::Deliver.skipped_line(mk.call(nil))
+  end
+
   def test_a_detached_head_keeps_every_named_branch_with_new_commits
     id = "20260927-110000-aaaa"
     s = session(id, commits: 1)
