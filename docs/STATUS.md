@@ -86,13 +86,9 @@ Branch `cycle/unattended-app-readiness`, driven by [enhancements/unattended-app-
 
 ## Open bugs (tracked in `bugs/`)
 
-- [signing-key-expiry-not-rechecked-at-handover](bugs/signing-key-expiry-not-rechecked-at-handover.md) (low): a key that expires while the approval prompt waits is still handed to the session.
-- [signing-key-malformed-at-handover-exits-3](bugs/signing-key-malformed-at-handover-exits-3.md) (low): a malformed `key.json` at handover is a launch failure (exit 3), not a signing refusal (exit 2).
-- [signing-remove-without-key-skips-secret-sweep](bugs/signing-remove-without-key-skips-secret-sweep.md) (low): `signing remove` with no key leaves orphaned `shotgun-signing-*` copies until `clean --everywhere`.
-- [deliver-signatures-not-checked-hides-reason](bugs/deliver-signatures-not-checked-hides-reason.md) (low): `signatures not checked` doesn't say why. Left unfixed by choice this cycle.
-- [deliver-signature-check-has-no-cap-or-timeout](bugs/deliver-signature-check-has-no-cap-or-timeout.md) (low): signature verification has no cap or timeout. Left unfixed by choice this cycle.
+No open bugs.
 
-Fixed bugs are in `bugs/archive/`.
+Fixed bugs are in `bugs/archive/`. Five signing follow-up bugs were fixed 2026-12-17 on `cycle/signing-bug-fixes` (expired or malformed key refused at handover, `signing remove` sweeps with no key, deliver signature check has a 60s timeout and states why it was unchecked) and archived.
 
 ---
 
