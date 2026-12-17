@@ -114,8 +114,7 @@ module Shotgun
       out, err, status = Open3.capture3({"HOME" => @home, "PATH" => empty_path}, exe, "deliver", @repo)
       assert_equal 0, status.exitstatus, err
       assert_includes out, "1 commit, signatures not checked (ssh-keygen not found)"
-      assert_equal "unchecked", record(id)["signatures"]
-      assert_equal "ssh-keygen not found", record(id)["signatures_unchecked_reason"]
+      assert_equal({"unchecked" => "ssh-keygen not found"}, record(id)["signatures"])
       assert_equal rev(clone(id), "HEAD"), rev(@repo, "shotgun/#{id}")
     end
 
