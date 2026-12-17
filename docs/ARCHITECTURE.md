@@ -175,13 +175,18 @@ Deliver.prepare          phase 1, no branches:
                          namespace refs/shotgun-deliver/<id>-<pid>/{HEAD,heads/*}
                          (if it fails, e.g. one broken branch ref, HEAD
                          alone the same way → Item#branches_unread: no
-                         extras, never empty, never marked delivered; the
-                         CLI prints Deliver.unread_line and exits 2),
+                         extras or skipped count, never empty, never marked
+                         delivered; whatever HEAD has still lands, the CLI
+                         prints Deliver.unread_line under its row and
+                         Deliver.unread_failure on stderr, and exits 2),
                          count base..HEAD (gone → empty), Deliver.extras:
                          other branches with commits not reachable from
                          HEAD or base → Item#extras as shotgun/<id>-<name>
-                         (0 on HEAD and no extras → empty; 0 on HEAD with
-                         extras → a failure, left pending), tip subject,
+                         (0 on HEAD and no extras → empty, unless its
+                         branches went unread; 0 on HEAD with extras → an
+                         Item with review: false: no shotgun/<id>, only the
+                         extras, delivered as usual), Deliver.skipped,
+                         tip subject,
                          refuse a shotgun/<id> or shotgun/<id>-<name>
                          elsewhere or a name git refuses; a record
                          with "signing": Deliver.signatures checks base..HEAD
