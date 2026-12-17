@@ -171,28 +171,38 @@ Deliver.prepare          phase 1, no branches:
                          caller's `held` collector and is held back whole
                          (never fetched, never marked delivered); the clean
                          ones go on
-  per session            fetch clone HEAD into refs/shotgun-deliver/<id>-<pid>,
-                         count base..HEAD (0 → empty; gone → empty), tip
-                         subject, refuse a shotgun/<id> elsewhere; a record
+  per session            one fetch: clone HEAD and refs/heads/* into the
+                         namespace refs/shotgun-deliver/<id>-<pid>/{HEAD,heads/*},
+                         count base..HEAD (gone → empty), Deliver.extras:
+                         other branches with commits not reachable from
+                         HEAD or base → Item#extras as shotgun/<id>-<name>
+                         (0 on HEAD and no extras → empty; 0 on HEAD with
+                         extras → a failure, left pending), tip subject,
+                         refuse a shotgun/<id> or shotgun/<id>-<name>
+                         elsewhere or a name git refuses; a record
                          with "signing": Deliver.signatures checks base..HEAD
                          on the host (git log %G?/%GF against a 0600
                          allowed-signers file built from the record's public
                          key) → agent/unsigned/other, or :unchecked when the
                          host can't verify (never fails or holds back); with a
                          `failures` collector a failing session is isolated
-                         (its temp ref removed, one line collected, the rest
-                         still prepare); without one the first error removes
-                         every temp ref and raises
+                         (its temp namespace removed, one line collected, the
+                         rest still prepare); without one the first error
+                         removes every temp namespace and raises
   held back              CLI prints Deliver.held_back_lines after the footer
                          and exits 2; they stay pending, and only a
                          `held_back` hint is added to their record (the
                          launch notice words them apart)
 empty sessions           marked delivered silently
 Deliver.create_branches  phase 2: update-ref shotgun/<id> <sha> "" (must not
-                         exist); mark each record delivered as it lands (with
-                         its "signatures" counts when checked); a
-                         session that fails to land is skipped, the rest still
-                         land, and the CLI exits 2 naming the failures
+                         exist), then each extra the same way (already at
+                         <sha> counts as landed); mark a record delivered
+                         only once all its branches exist (with its
+                         "signatures" counts when checked), printing
+                         Deliver.line and an also_kept_line per extra; a
+                         branch that fails to land fails its session (what
+                         landed stays), the rest still land, and the CLI
+                         exits 2 naming the failures
 ```
 
 Rootless podman keeps a volume under `volumes/<name>/`, a 0700 dir owned by a subordinate uid, so the host user can't even stat the clone. Only the reading side enters podman's user namespace: `check_clone` and `WorkspaceStatus` run their application-owned scripts under `podman unshare`, and the fetch passes `--upload-pack 'podman unshare git upload-pack --strict'`. The fetching git runs as the plain host user, so every object and ref it writes into the host repo keeps the user's ownership. Tests pass `wrap: []` and a plain directory instead.

@@ -173,9 +173,23 @@ and never touches a running session. Delivery:
   your own checkout's uncommitted changes never hold anything back.
   Discarding a held-back session loses its uncommitted work and needs
   `shotgun clean --all`.
+- **keeps the agent's other branches too.** Each other branch in the
+  session's clone that holds commits not on `shotgun/<id>` or the session's
+  starting commit is created as `shotgun/<id>-<name>` (the clone's own
+  `shotgun/<id>`, if the agent switched away from it with commits on it,
+  becomes `shotgun/<id>-shotgun/<id>`). They are listed under the session as
+  `also kept:` and counted in the footer as `extra recoverable`; they are
+  never merged into anything. Branches whose commits are all already
+  covered are left out. Tags, stashes and commits on no branch are not
+  kept. A session is marked delivered only once its `shotgun/<id>` and
+  every such branch exist; a branch that lands stays, so a rerun picks up
+  where it left off without duplicating anything. A session whose own
+  checked-out branch has no new commits but whose other branches do is not
+  delivered yet and is reported as a failure, keeping its storage.
 - **creates branches only.** It never moves an existing branch (a
-  `shotgun/<id>` that already exists elsewhere is refused, not
-  fast-forwarded), and never touches or checks out the branch you're on.
+  `shotgun/<id>` or `shotgun/<id>-<name>` that already exists elsewhere is
+  refused, not fast-forwarded, and its session stays pending), and never
+  touches or checks out the branch you're on.
 - **runs nothing from the clone.** Before reading it at all, shotgun refuses
   a clone whose `.git` is a file or symlink, contains any symlink, or has a
   `commondir` or `objects/info/alternates` redirect, so nothing can be
@@ -185,9 +199,9 @@ and never touches a running session. Delivery:
   its own configuration and no system or global config, so the clone's
   hooks, fsmonitor, filters, includes and `core.worktree` never run or
   apply; settings it can't honor safely make the check fail rather than
-  pass. Commits then arrive through a `git fetch` that runs none of the
-  clone's hooks, fsmonitor or upload-pack hook, and every fetched object is
-  fsck-checked.
+  pass. Commits then arrive through one `git fetch` of the clone's `HEAD`
+  and branches that runs none of the clone's hooks, fsmonitor or
+  upload-pack hook, and every fetched object is fsck-checked.
 - **fetches nothing from remotes** (submodule recursion is off).
 - **works per session.** A dirty or unreadable session is held back and the
   rest are delivered. A session whose fetch or branch creation fails is
