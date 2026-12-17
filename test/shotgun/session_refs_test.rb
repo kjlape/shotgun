@@ -59,7 +59,7 @@ class Shotgun::SessionRefsTest < Minitest::Test
     i = seen.index("--upload-pack")
     assert_equal "env git upload-pack --strict", seen[i + 1]
     assert_equal File.join(@clone, ".git"), seen.last
-    assert_equal %w[-C], seen[1, 1]
+    assert_equal [Shotgun::GitDir::CLEAN_ENV, "git", "-C"], seen[0, 3], "the same clean git env as the rest of shotgun"
   end
 
   def test_parse_ignores_everything_but_head_and_branches
